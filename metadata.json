@@ -1,0 +1,10 @@
+{
+  "name": "Remix منظومة الأمن والسلامة - إدارة الورديات والحضور والمساعد الذكي",
+  "description": "منظومة متكاملة لإدارة الأمن والسلامة بإشراف المدير حسن داحش محرزي مع نظام مصادقة آمن بكلمة مرور مشفرة ورموز تفعيل، إدارة وحذف الورديات، حضور وانصراف GPS، ومساعد ذكي مدعوم بـ Gemini.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

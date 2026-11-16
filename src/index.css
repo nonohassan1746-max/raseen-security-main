@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Tajawal', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --brand-primary: #0a2540;
+    --brand-primary-mid: #08223d;
+    --brand-primary-dark: #061a30;
+    --brand-secondary: #0891b2;
+    --brand-secondary-light: #22d3ee;
+  }
+  
+  body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* Dynamic White-Label Brand Utilities */
+.brand-header-bg {
+  background-image: linear-gradient(to left, var(--brand-primary), var(--brand-primary-mid), var(--brand-primary-dark));
+  border-bottom-color: color-mix(in srgb, var(--brand-secondary-light) 50%, transparent);
+}
+
+.brand-footer-bg {
+  background-image: linear-gradient(to left, var(--brand-primary), var(--brand-primary-mid), var(--brand-primary-dark));
+  border-top-color: color-mix(in srgb, var(--brand-secondary-light) 50%, transparent);
+}
+
+.brand-primary-btn {
+  background-color: var(--brand-secondary);
+}
+
+.brand-primary-btn:hover {
+  background-color: color-mix(in srgb, var(--brand-secondary) 86%, black);
+}
+
+.brand-active-nav {
+  background-image: linear-gradient(to left, var(--brand-secondary), color-mix(in srgb, var(--brand-secondary) 72%, var(--brand-secondary-light)));
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--brand-secondary) 28%, transparent);
+}
+
+.brand-table-head {
+  background-color: var(--brand-primary);
+}
+
+.dark .brand-table-head {
+  background-color: var(--brand-primary-dark);
+}
+
+.brand-accent-text {
+  color: var(--brand-secondary);
+}
+
+.dark .brand-accent-text {
+  color: var(--brand-secondary-light);
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(156, 163, 175, 0.4);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(156, 163, 175, 0.7);
+}
