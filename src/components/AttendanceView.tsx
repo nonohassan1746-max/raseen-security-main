@@ -1,201 +1,79 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import {
-  MapPin,
   Clock,
   CheckCircle2,
   AlertCircle,
-  Navigation,
-  Compass,
-  Calendar,
   User,
   ShieldCheck,
   RefreshCw,
   Search,
   Users,
-  TrendingUp,
   Activity,
-  Check,
-  Filter,
   X,
   AlertTriangle,
-  ArrowUpRight,
+  Fingerprint,
 } from "lucide-react";
-import { AttendanceRecord, Shift } from "../types";
+import { AttendanceRecord } from "../types";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
+import { useSyncRefresh } from "../utils/syncBus";
 
 export const AttendanceView: React.FC = () => {
   const { user } = useAuth();
   const { branding } = useSettings();
   const [attendanceList, setAttendanceList] = useState<AttendanceRecord[]>([]);
-  const [shifts, setShifts] = useState<Shift[]>([]);
   const [liveStats, setLiveStats] = useState<any>(null);
   const [absentList, setAbsentList] = useState<any[]>([]);
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [gpsLoading, setGpsLoading] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterStatus, setFilterStatus] = useState<string>("all");
 
   const [toast, setToast] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
-  const [branchInfo, setBranchInfo] = useState<{ id: string; lat: number; lng: number; radiusMeters: number }>({
-    id: "branch-jeddah-hq",
-    lat: 21.5433,
-    lng: 39.1728,
-    radiusMeters: 50,
-  });
-  const [gpsError, setGpsError] = useState<string | null>(null);
-  const watchIdRef = useRef<number | null>(null);
-
   const isManager = user?.role === "manager";
-  const today = new Date().toISOString().slice(0, 10);
-
-  const calculateHaversineMeters = (
-    c1: { lat: number; lng: number },
-    c2: { lat: number; lng: number }
-  ) => {
-    const R = 6371000;
-    const toRad = (deg: number) => (deg * Math.PI) / 180;
-    const dLat = toRad(c2.lat - c1.lat);
-    const dLng = toRad(c2.lng - c1.lng);
-    const lat1 = toRad(c1.lat);
-    const lat2 = toRad(c2.lat);
-    const a =
-      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return Math.round(R * c);
+  const getClientTimeZone = () => {
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return tz && tz.toUpperCase() !== "UTC" ? tz : "Asia/Riyadh";
+    } catch {
+      return "Asia/Riyadh";
+    }
   };
+  const today = new Date().toLocaleDateString("en-CA");
 
   const fetchAttendance = async () => {
+    setLoading(true);
     try {
-      const [attRes, shiftsRes, branchesRes] = await Promise.all([
-        fetch("/api/attendance"),
-        fetch("/api/shifts"),
-        fetch("/api/radar/branches"),
-      ]);
+      const attRes = await fetch(
+        `/api/attendance?timeZone=${encodeURIComponent(getClientTimeZone())}`,
+        { cache: "no-store" }
+      );
       const attData = await attRes.json();
-      const shiftsData = await shiftsRes.json();
-      const branchesData = branchesRes.ok ? await branchesRes.json() : null;
 
       setAttendanceList(attData.attendance || []);
-      setShifts(shiftsData.shifts || []);
       if (attData.stats) {
         setLiveStats(attData.stats);
         setAbsentList(attData.stats.absentUsers || []);
       }
-      const officialLoc = branchesData?.officialLocation;
-      if (officialLoc && typeof officialLoc.lat === "number" && typeof officialLoc.lng === "number") {
-        setBranchInfo({
-          id: officialLoc.id || "branch-jeddah-hq",
-          lat: officialLoc.lat,
-          lng: officialLoc.lng,
-          radiusMeters: officialLoc.radiusMeters || 50,
-        });
-      } else if (branchesData && Array.isArray(branchesData.branches) && branchesData.branches.length > 0) {
-        const defaultBranch =
-          branchesData.branches.find((b: any) => b.id === branchesData.defaultBranchId) ||
-          branchesData.branches[0];
-        setBranchInfo({
-          id: defaultBranch.id || "branch-jeddah-hq",
-          lat: defaultBranch.lat,
-          lng: defaultBranch.lng,
-          radiusMeters: defaultBranch.radiusMeters || 50,
-        });
-      }
     } catch (e: any) {
       console.error("Fetch attendance error:", e);
+    } finally {
+      setLoading(false);
     }
   };
 
-  const getGpsPosition = () => {
-    setGpsLoading(true);
-    setGpsError(null);
-
-    if (!navigator.geolocation) {
-      setCoords(null);
-      setGpsError("المتصفح لا يدعم تحديد الموقع الجغرافي GPS.");
-      setGpsLoading(false);
-      return;
-    }
-
-    if (watchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-      watchIdRef.current = null;
-    }
-
-    const onSuccess = (position: GeolocationPosition) => {
-      setCoords({
-        lat: position.coords.latitude,
-        lng: position.coords.longitude,
-      });
-      setGpsError(null);
-      setGpsLoading(false);
-    };
-
-    const onError = () => {
-      setCoords(null);
-      setGpsError("تعذر التقاط موقع GPS. يرجى تفعيل خدمات الموقع في الجهاز.");
-      setGpsLoading(false);
-    };
-
-    navigator.geolocation.getCurrentPosition(onSuccess, onError, {
-      enableHighAccuracy: true,
-      timeout: 10000,
-      maximumAge: 0,
-    });
-
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      onSuccess,
-      () => {
-        // Keep last valid coords if temporary signal drop
-      },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 }
-    );
-  };
+  useSyncRefresh(
+    ["attendance", "radar", "branches", "settings", "shifts", "schedules", "employees"],
+    () => {
+      void fetchAttendance();
+    },
+    true
+  );
 
   useEffect(() => {
-    fetchAttendance();
-    getGpsPosition();
-
-    let es: EventSource | null = null;
-    try {
-      es = new EventSource("/api/radar/stream");
-      es.addEventListener("branch_location_updated", (ev: MessageEvent) => {
-        try {
-          const parsed = JSON.parse(ev.data || "{}");
-          const updated = parsed?.branch;
-          if (updated) {
-            setBranchInfo((prev) =>
-              updated.id === prev.id || updated.isDefault
-                ? {
-                    id: updated.id || prev.id,
-                    lat: Number(updated.lat),
-                    lng: Number(updated.lng),
-                    radiusMeters: Number(updated.radiusMeters) || prev.radiusMeters,
-                  }
-                : prev
-            );
-          }
-        } catch {
-          // ignore
-        }
-      });
-    } catch {
-      // ignore SSE setup failures
-    }
-
-    return () => {
-      es?.close();
-      if (watchIdRef.current !== null && navigator.geolocation) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-      }
-    };
+    void fetchAttendance();
   }, []);
-
-  const liveDistanceMeters = coords ? calculateHaversineMeters(coords, branchInfo) : null;
-  const isInsideRadar = liveDistanceMeters !== null && liveDistanceMeters <= branchInfo.radiusMeters;
 
   const showToast = (type: "success" | "error", text: string) => {
     setToast({ type, text });
@@ -204,30 +82,22 @@ export const AttendanceView: React.FC = () => {
 
   const handleCheckIn = async () => {
     if (!user) return;
-    if (!coords) {
-      showToast("error", "تعذر تسجيل الحضور: يجب تفعيل خدمة الموقع (GPS) أولاً.");
-      getGpsPosition();
-      return;
-    }
-    if (!isInsideRadar) {
-      showToast(
-        "error",
-        `مرفوض: موقعك الحالي خارج النطاق الجغرافي المعتمد للمنشأة (${liveDistanceMeters}م من أصل ${branchInfo.radiusMeters}م).`
-      );
-      return;
-    }
     setActionLoading(true);
     try {
       const res = await fetch("/api/attendance/check-in", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: user.id, coords, branchId: branchInfo.id }),
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-id": user.id,
+          "x-user-role": user.role,
+        },
+        body: JSON.stringify({ userId: user.id, timeZone: getClientTimeZone() }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
-      showToast("success", "تم تسجيل حضورك الجغرافي (GPS) بنجاح!");
-      fetchAttendance();
+      showToast("success", data.message || "تم تسجيل حضورك الإلكتروني بنجاح!");
+      void fetchAttendance();
     } catch (err: any) {
       showToast("error", err?.message || "فشل تسجيل الحضور.");
     } finally {
@@ -237,23 +107,22 @@ export const AttendanceView: React.FC = () => {
 
   const handleCheckOut = async () => {
     if (!user) return;
-    if (!coords) {
-      showToast("error", "تعذر تسجيل الانصراف: يجب تفعيل خدمة الموقع (GPS) أولاً.");
-      getGpsPosition();
-      return;
-    }
     setActionLoading(true);
     try {
       const res = await fetch("/api/attendance/check-out", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: user.id, coords, branchId: branchInfo.id }),
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-id": user.id,
+          "x-user-role": user.role,
+        },
+        body: JSON.stringify({ userId: user.id, timeZone: getClientTimeZone() }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
-      showToast("success", "تم تسجيل انصرافك الجغرافي (GPS) بنجاح!");
-      fetchAttendance();
+      showToast("success", data.message || "تم تسجيل انصرافك الإلكتروني بنجاح!");
+      void fetchAttendance();
     } catch (err: any) {
       showToast("error", err?.message || "فشل تسجيل الانصراف.");
     } finally {
@@ -261,7 +130,7 @@ export const AttendanceView: React.FC = () => {
     }
   };
 
-  const yesterdayStr = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const yesterdayStr = new Date(Date.now() - 24 * 60 * 60 * 1000).toLocaleDateString("en-CA");
   const myOpenShiftRecord = attendanceList.find(
     (a) =>
       a.userId === user?.id &&
@@ -274,22 +143,22 @@ export const AttendanceView: React.FC = () => {
     attendanceList.find((a) => a.userId === user?.id && a.date === today);
 
   // Dynamic Calculation of Attendance & Schedule Indicators
-  const totalForce = liveStats?.totalForce ?? (attendanceList.length > 0 ? new Set(attendanceList.map(a => a.userId)).size : 0);
+  const totalForce =
+    liveStats?.totalForce ??
+    (attendanceList.length > 0 ? new Set(attendanceList.map((a) => a.userId)).size : 0);
   const totalScheduledToday = liveStats?.totalScheduledToday ?? totalForce;
-  const totalPresentToday = liveStats?.presentToday ?? attendanceList.filter((a) => a.date === today).length;
-  const onTimeCount = liveStats?.onTimeCount ?? attendanceList.filter((a) => a.date === today && a.status === "present").length;
-  const lateCount = liveStats?.lateCount ?? attendanceList.filter((a) => a.date === today && a.status === "late").length;
-  const absentCount = liveStats?.absentCount ?? absentList.length;
-  const attendanceRate = totalScheduledToday > 0 ? Math.round((totalPresentToday / totalScheduledToday) * 100) : 0;
-  const todayCheckInRecords = attendanceList.filter((a) => a.date === today && a.checkInTime);
-  const insideGpsCheckIns = todayCheckInRecords.filter((rec) => {
-    if (!rec.checkInCoords) return false;
-    return calculateHaversineMeters(rec.checkInCoords, branchInfo) <= branchInfo.radiusMeters;
-  }).length;
-  const gpsComplianceRate =
-    todayCheckInRecords.length > 0
-      ? Math.round((insideGpsCheckIns / todayCheckInRecords.length) * 100)
-      : 0;
+  const totalPresentToday =
+    liveStats?.presentToday ?? attendanceList.filter((a) => a.date === today).length;
+  const onTimeCount =
+    liveStats?.onTimeCount ??
+    attendanceList.filter((a) => a.date === today && a.status === "present").length;
+  const lateCount =
+    liveStats?.lateCount ??
+    attendanceList.filter((a) => a.date === today && a.status === "late").length;
+  const attendanceRate =
+    totalScheduledToday > 0 ? Math.round((totalPresentToday / totalScheduledToday) * 100) : 0;
+  const onTimeRate =
+    totalPresentToday > 0 ? Math.round((onTimeCount / totalPresentToday) * 100) : 0;
 
   // Dynamic shift-by-shift counts
   const morningCount = attendanceList.filter(
@@ -347,28 +216,25 @@ export const AttendanceView: React.FC = () => {
           </div>
           <div>
             <h1 className="text-lg lg:text-xl font-black text-white flex flex-wrap items-center gap-2">
-              <span>نسب الحضور والانضباط الميداني (GPS)</span>
+              <span>نسب الحضور والانضباط الميداني</span>
               <span className="text-xs font-semibold text-cyan-200">
                 · {branding.organizationName}
               </span>
             </h1>
             <p className="text-xs text-cyan-200/90 mt-1">
-              رصد لحظي لمؤشرات حضور وانصراف منسوبي الأمن والسلامة والتحقق الجغرافي داخل نطاق المنشأة
+              رصد لحظي لمؤشرات حضور وانصراف منسوبي الأمن والسلامة وجداول المناوبات اليومية
             </p>
           </div>
         </div>
 
         <button
-          onClick={() => {
-            fetchAttendance();
-            getGpsPosition();
-          }}
-          disabled={gpsLoading}
+          onClick={() => void fetchAttendance()}
+          disabled={loading}
           className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-white rounded-xl border border-white/20 text-xs font-bold flex items-center gap-1.5 transition-all self-start md:self-auto cursor-pointer"
           title="تحديث البيانات"
         >
-          <RefreshCw className={`w-4 h-4 ${gpsLoading ? "animate-spin text-cyan-300" : "text-cyan-300"}`} />
-          <span>تحديث الإحداثيات</span>
+          <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-cyan-300" : "text-cyan-300"}`} />
+          <span>تحديث السجل</span>
         </button>
       </div>
 
@@ -382,7 +248,7 @@ export const AttendanceView: React.FC = () => {
               <span>مؤشر الحضور اليومي العام</span>
             </span>
             <span className="text-[11px] font-bold text-[#0891b2] dark:text-cyan-300">
-              رصد GPS مباشر
+              رصد مباشر
             </span>
           </div>
 
@@ -462,12 +328,12 @@ export const AttendanceView: React.FC = () => {
             </div>
 
             <div className="bg-cyan-50/70 dark:bg-cyan-950/50 border border-cyan-200 dark:border-cyan-500/35 p-3 rounded-xl">
-              <span className="text-[11px] text-cyan-900 dark:text-cyan-200 block font-bold">التزام نطاق GPS</span>
+              <span className="text-[11px] text-cyan-900 dark:text-cyan-200 block font-bold">الانضباط بالموعد</span>
               <p className="text-xl font-black text-[#0891b2] dark:text-cyan-300 mt-1 tabular-nums">
-                {totalPresentToday > 0 ? `${gpsComplianceRate}%` : "0%"}
+                {totalPresentToday > 0 ? `${onTimeRate}%` : "0%"}
               </p>
               <span className="text-[10px] text-cyan-800 dark:text-cyan-300/80">
-                {totalPresentToday > 0 ? "داخل محيط المبنى" : "لا توجد بيانات"}
+                {totalPresentToday > 0 ? "نسبة الالتزام الزمني" : "لا توجد بيانات"}
               </span>
             </div>
           </div>
@@ -510,7 +376,7 @@ export const AttendanceView: React.FC = () => {
         </div>
       </div>
 
-      {/* 2. USER GPS CHECK-IN / CHECK-OUT ACTION CARD (Employees only) / SUPERVISION NOTICE (Manager) */}
+      {/* 2. USER CHECK-IN / CHECK-OUT ACTION CARD (Employees only) / SUPERVISION NOTICE (Manager) */}
       {isManager ? (
         <div className="bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-cyan-500/25 rounded-2xl p-5 shadow-xs">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -520,7 +386,7 @@ export const AttendanceView: React.FC = () => {
                 <span>وضع الإشراف والمتابعة الإدارية (للاطلاع فقط)</span>
               </div>
               <h2 className="text-base sm:text-lg font-black text-[#0a2540] dark:text-white">
-                {user?.name || "حسن داحش محرزي"}
+                {user?.name || "المدير العام"}
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
                 حساب المدير العام مخصص للاطلاع ومراقبة انضباط منسوبي الأمن والسلامة فقط، ومعفى تلقائياً من بصمة الدخول والانصراف وجداول الورديات.
@@ -539,92 +405,46 @@ export const AttendanceView: React.FC = () => {
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
             <div>
               <div className="flex items-center gap-2 text-xs font-bold text-[#0891b2] dark:text-cyan-300 mb-1">
-                <ShieldCheck className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
-                <span>تسجيل الدوام الجغرافي الفوري للمستخدم الحالي</span>
+                <Fingerprint className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
+                <span>تسجيل البصمة الإلكترونية الفورية للموظف</span>
               </div>
               <h2 className="text-base sm:text-lg font-black text-[#0a2540] dark:text-white">
                 {user?.name || "المستخدم الحالي"}
               </h2>
-              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                الرقم الوظيفي:{" "}
-                <span className="font-mono font-bold text-[#0891b2] dark:text-cyan-300">
-                  {user?.employeeId || "-"}
-                </span>{" "}
-                · {user?.title || "موظف أمن وسلامة"}
-              </div>
-
-              <div className="mt-2.5 flex flex-wrap items-center gap-3 text-xs bg-[#f7fbfe] dark:bg-[#0b2540] p-2.5 rounded-xl border border-slate-200 dark:border-[#163d61]">
-                <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
-                  <MapPin className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
-                  {coords ? (
-                    <>
-                      <span>
-                        خط العرض:{" "}
-                        <strong className="font-mono text-slate-900 dark:text-white">
-                          {coords.lat.toFixed(5)}
-                        </strong>
-                      </span>
-                      <span>·</span>
-                      <span>
-                        خط الطول:{" "}
-                        <strong className="font-mono text-slate-900 dark:text-white">
-                          {coords.lng.toFixed(5)}
-                        </strong>
-                      </span>
-                    </>
-                  ) : (
-                    <span className="text-amber-700 dark:text-amber-300 font-semibold">
-                      {gpsError || "جاري رصد إحداثيات GPS التلقائية..."}
-                    </span>
-                  )}
-                </div>
-                {liveDistanceMeters !== null ? (
-                  <span
-                    className={`text-[10px] px-2.5 py-0.5 rounded-lg font-bold border tabular-nums ${
-                      isInsideRadar
-                        ? "text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-500/35"
-                        : "text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-500/35"
-                    }`}
-                  >
-                    {isInsideRadar
-                      ? `✓ داخل النطاق المعتمد (${liveDistanceMeters}م من أصل ${branchInfo.radiusMeters}م)`
-                      : `✗ خارج النطاق المعتمد (${liveDistanceMeters}م من أصل ${branchInfo.radiusMeters}م)`}
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
+                <span>
+                  الرقم الوظيفي:{" "}
+                  <span className="font-mono font-bold text-[#0891b2] dark:text-cyan-300">
+                    {user?.employeeId || "-"}
                   </span>
-                ) : (
-                  <span className="text-[10px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-2.5 py-0.5 rounded-lg font-bold border border-amber-200 dark:border-amber-500/35">
-                    التحقق الجغرافي التلقائي GPS (نطاق {branchInfo.radiusMeters}م)
+                </span>
+                <span>·</span>
+                <span>{user?.title || "موظف أمن وسلامة"}</span>
+              </div>
+              <div className="mt-2.5 inline-flex items-center gap-2 text-xs bg-[#f7fbfe] dark:bg-[#0b2540] px-3 py-2 rounded-xl border border-slate-200 dark:border-[#163d61]">
+                <User className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
+                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                  التاريخ: <span className="font-mono">{today}</span>
+                </span>
+                {myTodayRecord?.checkInTime && (
+                  <span className="text-emerald-700 dark:text-emerald-300 font-bold">
+                    • حضور: {myTodayRecord.checkInTime}
+                  </span>
+                )}
+                {myTodayRecord?.checkOutTime && (
+                  <span className="text-cyan-700 dark:text-cyan-300 font-bold">
+                    • انصراف: {myTodayRecord.checkOutTime}
                   </span>
                 )}
               </div>
-
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
-                <span className="font-bold text-[#0a2540] dark:text-cyan-300">الموقع الرسمي المثبّت للمنشأة:</span>
-                <span className="font-mono bg-slate-100 dark:bg-[#06182c] px-2 py-0.5 rounded border border-slate-200 dark:border-[#163d61]" dir="ltr">
-                  {branchInfo.lat.toFixed(5)}, {branchInfo.lng.toFixed(5)}
-                </span>
-                <span className="text-[#0891b2] dark:text-cyan-300 font-bold tabular-nums">
-                  (النطاق المعتمد: {branchInfo.radiusMeters}م)
-                </span>
-              </div>
-
-              {!myTodayRecord?.checkInTime && (!coords || !isInsideRadar) && (
-                <div className="mt-2.5 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/45 border border-rose-200 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 text-xs font-bold flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                  <span>
-                    {!coords
-                      ? "تم إيقاف زر تسجيل الحضور مؤقتاً لحين التقاط إشارة GPS والتحقق من وجودك داخل النطاق المعتمد."
-                      : `تعذر تسجيل الحضور: موقعك الحالي خارج النطاق المعتمد (${liveDistanceMeters}م من أصل ${branchInfo.radiusMeters}م).`}
-                  </span>
-                </div>
-              )}
             </div>
 
             <div className="flex flex-col sm:flex-row flex-wrap items-center gap-2.5 shrink-0">
               <button
-                onClick={handleCheckIn}
-                disabled={actionLoading || !!myTodayRecord?.checkInTime || !coords || !isInsideRadar}
+                onClick={() => void handleCheckIn()}
+                disabled={actionLoading || !!myTodayRecord?.checkInTime}
                 className={`w-full sm:w-auto px-5 h-11 rounded-xl text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-2 ${
-                  myTodayRecord?.checkInTime || !coords || !isInsideRadar
+                  myTodayRecord?.checkInTime
                     ? "bg-slate-100 dark:bg-[#0b2540] text-slate-400 dark:text-slate-500 cursor-not-allowed border border-slate-200 dark:border-[#163d61]"
                     : "bg-[#0891b2] hover:bg-[#0284c7] text-white cursor-pointer active:scale-95"
                 }`}
@@ -633,15 +453,15 @@ export const AttendanceView: React.FC = () => {
                 <span>
                   {myTodayRecord?.checkInTime
                     ? `تم الحضور (${myTodayRecord.checkInTime})`
-                    : "تسجيل حضور (GPS)"}
+                    : "تسجيل حضور"}
                 </span>
               </button>
 
               <button
-                onClick={handleCheckOut}
-                disabled={actionLoading || !myTodayRecord?.checkInTime || !!myTodayRecord?.checkOutTime || !coords}
+                onClick={() => void handleCheckOut()}
+                disabled={actionLoading || !myTodayRecord?.checkInTime || !!myTodayRecord?.checkOutTime}
                 className={`w-full sm:w-auto px-5 h-11 rounded-xl text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-2 ${
-                  myTodayRecord?.checkOutTime || !myTodayRecord?.checkInTime || !coords
+                  myTodayRecord?.checkOutTime || !myTodayRecord?.checkInTime
                     ? "bg-slate-100 dark:bg-[#0b2540] text-slate-400 dark:text-slate-500 cursor-not-allowed border border-slate-200 dark:border-[#163d61]"
                     : "bg-[#0a2540] hover:bg-[#0e3257] dark:bg-cyan-500 dark:hover:bg-cyan-400 text-white dark:text-slate-950 border border-cyan-400/40 cursor-pointer active:scale-95"
                 }`}
@@ -650,7 +470,7 @@ export const AttendanceView: React.FC = () => {
                 <span>
                   {myTodayRecord?.checkOutTime
                     ? `تم الانصراف (${myTodayRecord.checkOutTime})`
-                    : "تسجيل انصراف (GPS)"}
+                    : "تسجيل انصراف"}
                 </span>
               </button>
             </div>
@@ -764,7 +584,7 @@ export const AttendanceView: React.FC = () => {
                 <th className="py-2.5 px-3 font-bold">الحضور</th>
                 <th className="py-2.5 px-3 font-bold">الانصراف</th>
                 <th className="py-2.5 px-3 font-bold">التأخير</th>
-                <th className="py-2.5 px-3 font-bold">نطاق GPS</th>
+                <th className="py-2.5 px-3 font-bold">طريقة التوثيق</th>
                 <th className="py-2.5 px-3 font-bold">الحالة</th>
               </tr>
             </thead>
@@ -811,7 +631,7 @@ export const AttendanceView: React.FC = () => {
                       {rec.checkOutTime || "--:--"}
                     </td>
                     <td className="py-2.5 px-3">
-                      {rec.status === "late" ? (
+                      {rec.status === "late" || (rec.delayMinutes || 0) > 0 ? (
                         <span className="text-amber-800 dark:text-amber-300 font-bold bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 rounded border border-amber-200 dark:border-amber-500/35 text-[10px] tabular-nums">
                           تأخر {rec.delayMinutes || 0} د
                         </span>
@@ -824,28 +644,16 @@ export const AttendanceView: React.FC = () => {
                       )}
                     </td>
                     <td className="py-2.5 px-3 text-[11px]">
-                      {(() => {
-                        if (!rec.checkInCoords) {
-                          return (
-                            <span className="text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-[#0b2540] px-2 py-0.5 rounded border border-slate-200 dark:border-[#163d61] text-[10px] font-semibold">
-                              لا توجد بيانات GPS
-                            </span>
-                          );
-                        }
-                        const dist = calculateHaversineMeters(rec.checkInCoords, branchInfo);
-                        const inside = dist <= branchInfo.radiusMeters;
-                        return (
-                          <span
-                            className={`px-2 py-0.5 rounded border text-[10px] font-semibold tabular-nums ${
-                              inside
-                                ? "text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-500/35"
-                                : "text-rose-800 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-500/35"
-                            }`}
-                          >
-                            {inside ? `داخل النطاق (${dist}م)` : `خارج النطاق (${dist}م)`}
-                          </span>
-                        );
-                      })()}
+                      {rec.verificationMethod === "camera_auto" ||
+                      rec.notes?.includes("تلقائي") ? (
+                        <span className="text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-500/35 text-[10px] font-semibold">
+                          تلقائي عند الاستلام/التسليم
+                        </span>
+                      ) : (
+                        <span className="text-[#0891b2] dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/50 px-2 py-0.5 rounded border border-cyan-200 dark:border-cyan-500/35 text-[10px] font-semibold">
+                          بصمة إلكترونية
+                        </span>
+                      )}
                     </td>
                     <td className="py-2.5 px-3">
                       <span

@@ -14,9 +14,11 @@ import {
   RefreshCw,
   Sparkles,
   Medal,
+  Pencil,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { EmployeeAchievement } from "../types";
+import { useSyncRefresh } from "../utils/syncBus";
 
 export const AchievementsView: React.FC = () => {
   const { user } = useAuth();
@@ -30,6 +32,8 @@ export const AchievementsView: React.FC = () => {
 
   // Modal State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [editingAchievement, setEditingAchievement] = useState<EmployeeAchievement | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState<
@@ -47,12 +51,12 @@ export const AchievementsView: React.FC = () => {
     setTimeout(() => setToast(null), 4000);
   };
 
-  const loadData = async () => {
+  const loadData = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const [achRes, empRes] = await Promise.all([
-        fetch("/api/achievements"),
-        fetch("/api/employees"),
+        fetch("/api/achievements", { cache: "no-store" }),
+        fetch("/api/employees", { cache: "no-store" }),
       ]);
       const achData = await achRes.json();
       const empData = await empRes.json();
@@ -61,61 +65,110 @@ export const AchievementsView: React.FC = () => {
       if (empData.employees) setEmployees(empData.employees.filter((e: any) => e.status === "active"));
     } catch (e: any) {
       console.error(e);
-      showToast("error", "فشل جلب سجل الأعمال المتميزة.");
+      if (!silent) showToast("error", "فشل جلب سجل الأعمال المتميزة.");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, []);
 
-  const handleCreateAchievement = async (e: React.FormEvent) => {
+  useSyncRefresh(
+    ["achievements", "employees"],
+    () => {
+      loadData(true);
+    },
+    true
+  );
+
+  const openCreateModal = () => {
+    setEditingAchievement(null);
+    setSelectedEmployeeId("");
+    setTitle("");
+    setCategory("يقظة أمنية");
+    setBonusPoints(10);
+    setDate(new Date().toISOString().slice(0, 10));
+    setDescription("");
+    setIsAddModalOpen(true);
+  };
+
+  const openEditModal = (ach: EmployeeAchievement) => {
+    setEditingAchievement(ach);
+    setSelectedEmployeeId(ach.employeeId);
+    setTitle(ach.title);
+    setCategory(ach.category);
+    setBonusPoints(ach.bonusPoints || 10);
+    setDate(ach.date || new Date().toISOString().slice(0, 10));
+    setDescription(ach.description || "");
+    setIsAddModalOpen(true);
+  };
+
+  const handleCreateOrUpdateAchievement = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedEmployeeId || !title.trim() || !description.trim()) {
+    if ((!editingAchievement && !selectedEmployeeId) || !title.trim() || !description.trim()) {
       showToast("error", "يرجى تعبئة كافة الحقول المطلوبة.");
       return;
     }
 
     setSubmitting(true);
     try {
-      const res = await fetch("/api/achievements", {
-        method: "POST",
+      const endpoint = editingAchievement
+        ? `/api/achievements/${encodeURIComponent(editingAchievement.id)}`
+        : "/api/achievements";
+      const method = editingAchievement ? "PUT" : "POST";
+      const res = await fetch(endpoint, {
+        method,
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "employee",
           "x-user-id": user?.id || "",
         },
-        body: JSON.stringify({
-          employeeId: selectedEmployeeId,
-          title,
-          category,
-          bonusPoints,
-          date,
-          description,
-        }),
+        body: JSON.stringify(
+          editingAchievement
+            ? {
+                title: title.trim(),
+                category,
+                bonusPoints,
+                date,
+                description: description.trim(),
+              }
+            : {
+                employeeId: selectedEmployeeId,
+                title: title.trim(),
+                category,
+                bonusPoints,
+                date,
+                description: description.trim(),
+              }
+        ),
       });
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
-      showToast("success", data.message || "تم توثيق العمل المتميز بنجاح.");
+      showToast(
+        "success",
+        editingAchievement
+          ? "تم تعديل العمل المتميز ومزامنته مع التقييم الشهري للجميع."
+          : data.message || "تم توثيق العمل المتميز بنجاح."
+      );
       setIsAddModalOpen(false);
+      setEditingAchievement(null);
       setTitle("");
       setDescription("");
-      loadData();
+      loadData(true);
     } catch (err: any) {
-      showToast("error", err?.message || "فشل تسجيل العمل المتميز.");
+      showToast("error", err?.message || "فشل حفظ العمل المتميز.");
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("هل أنت متأكد من حذف هذا العمل المتميز؟")) return;
     try {
-      const res = await fetch(`/api/achievements/${id}`, {
+      const res = await fetch(`/api/achievements/${encodeURIComponent(id)}`, {
         method: "DELETE",
         headers: {
           "x-user-role": user?.role || "employee",
@@ -124,8 +177,9 @@ export const AchievementsView: React.FC = () => {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
+      setConfirmDeleteId(null);
       showToast("success", "تم حذف السجل وتحديث التقييم الشهري.");
-      loadData();
+      loadData(true);
     } catch (err: any) {
       showToast("error", err?.message || "فشل الحذف.");
     }
@@ -181,7 +235,7 @@ export const AchievementsView: React.FC = () => {
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
           <button
-            onClick={loadData}
+            onClick={() => loadData(false)}
             disabled={loading}
             className="p-2.5 rounded-xl bg-white/10 border border-white/15 text-cyan-100 hover:text-white hover:bg-white/20 transition-colors cursor-pointer"
             title="تحديث البيانات"
@@ -191,7 +245,7 @@ export const AchievementsView: React.FC = () => {
 
           {isManager && (
             <button
-              onClick={() => setIsAddModalOpen(true)}
+              onClick={openCreateModal}
               className="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white font-bold text-xs shadow-sm active:scale-95 transition-all cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -307,15 +361,39 @@ export const AchievementsView: React.FC = () => {
 
                 <div className="flex items-center gap-2">
                   <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">معتمد من: {ach.recognizedBy}</span>
-                  {isManager && (
-                    <button
-                      onClick={() => handleDelete(ach.id)}
-                      className="p-1.5 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
-                      title="حذف"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                  {isManager && confirmDeleteId === ach.id ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => handleDelete(ach.id)}
+                        className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        تأكيد الحذف
+                      </button>
+                      <button
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  ) : isManager ? (
+                    <>
+                      <button
+                        onClick={() => openEditModal(ach)}
+                        className="p-1.5 rounded-lg text-[#0891b2] dark:text-cyan-300 hover:bg-cyan-50 dark:hover:bg-cyan-500/15 transition-colors cursor-pointer"
+                        title="تعديل"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => setConfirmDeleteId(ach.id)}
+                        className="p-1.5 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
+                        title="حذف"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -323,37 +401,45 @@ export const AchievementsView: React.FC = () => {
         )}
       </div>
 
-      {/* Add Achievement Modal */}
+      {/* Add / Edit Achievement Modal */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in">
           <div className="bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-cyan-500/30 rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden">
             <div className="bg-gradient-to-l from-[#0a2540] via-[#08223d] to-[#061a30] px-6 py-4 flex items-center justify-between border-b border-cyan-400/35 text-white">
               <div className="flex items-center gap-2">
                 <Trophy className="w-5 h-5 text-cyan-300" />
-                <h3 className="text-base font-bold">تسجيل وتكريم عمل متميز</h3>
+                <h3 className="text-base font-bold">
+                  {editingAchievement ? `تعديل العمل المتميز (${editingAchievement.code})` : "تسجيل وتكريم عمل متميز"}
+                </h3>
               </div>
               <button onClick={() => setIsAddModalOpen(false)} className="text-cyan-200 hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateAchievement} className="p-6 space-y-3.5 text-xs">
-              <div className="space-y-1">
-                <label className="font-semibold text-slate-700 dark:text-slate-300">اسم الموظف المتميز:</label>
-                <select
-                  required
-                  value={selectedEmployeeId}
-                  onChange={(e) => setSelectedEmployeeId(e.target.value)}
-                  className="w-full bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl p-2.5 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
-                >
-                  <option value="">-- اختر الموظف --</option>
-                  {employees.map((emp) => (
-                    <option key={emp.id} value={emp.id}>
-                      {emp.name} ({emp.employeeId})
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <form onSubmit={handleCreateOrUpdateAchievement} className="p-6 space-y-3.5 text-xs">
+              {!editingAchievement ? (
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700 dark:text-slate-300">اسم الموظف المتميز:</label>
+                  <select
+                    required
+                    value={selectedEmployeeId}
+                    onChange={(e) => setSelectedEmployeeId(e.target.value)}
+                    className="w-full bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl p-2.5 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
+                  >
+                    <option value="">-- اختر الموظف --</option>
+                    {employees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.name} ({emp.employeeId})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="p-2.5 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] font-bold text-slate-800 dark:text-slate-200">
+                  الموظف: {editingAchievement.employeeName} ({editingAchievement.employeeNumber})
+                </div>
+              )}
 
               <div className="space-y-1">
                 <label className="font-semibold text-slate-700 dark:text-slate-300">عنوان العمل المتميز / المبادرة:</label>
@@ -423,7 +509,13 @@ export const AchievementsView: React.FC = () => {
                   className="px-6 py-2.5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white font-bold flex items-center gap-2 shadow-sm cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
-                  <span>{submitting ? "جاري التوثيق..." : "اعتماد وتوثيق العمل المتميز"}</span>
+                  <span>
+                    {submitting
+                      ? "جاري الحفظ..."
+                      : editingAchievement
+                      ? "حفظ التعديلات"
+                      : "اعتماد وتوثيق العمل المتميز"}
+                  </span>
                 </button>
               </div>
             </form>

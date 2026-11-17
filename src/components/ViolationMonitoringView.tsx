@@ -34,6 +34,7 @@ import {
   VehiclePlateBadge,
   compressViolationPhoto,
 } from "./ParkingViolationBadge";
+import { useSyncRefresh } from "../utils/syncBus";
 
 interface ViolationMonitoringViewProps {
   onBack?: () => void;
@@ -138,17 +139,18 @@ export const ViolationMonitoringView: React.FC<ViolationMonitoringViewProps> = (
     "x-user-id": user?.id || "",
   };
 
-  const loadData = async () => {
+  const loadData = async (silent = false) => {
     if (!user) return;
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const requests: Promise<Response>[] = [
         fetch(`/api/violations?role=${encodeURIComponent(user.role)}&userId=${encodeURIComponent(user.id)}`, {
+          cache: "no-store",
           headers: authHeaders,
         }),
       ];
       if (isManager) {
-        requests.push(fetch("/api/employees"));
+        requests.push(fetch("/api/employees", { cache: "no-store" }));
       }
       const [vRes, eRes] = await Promise.all(requests);
       if (vRes.ok) {
@@ -161,6 +163,9 @@ export const ViolationMonitoringView: React.FC<ViolationMonitoringViewProps> = (
               (v) => v.employeeId === user.id || (user.employeeId && v.employeeNumber === user.employeeId)
             );
         setViolations(scopedList);
+        setDetailViolation((prev) =>
+          prev ? scopedList.find((v) => v.id === prev.id) || null : null
+        );
       }
       if (eRes && eRes.ok) {
         const eData = await eRes.json();
@@ -173,15 +178,23 @@ export const ViolationMonitoringView: React.FC<ViolationMonitoringViewProps> = (
         }
       }
     } catch {
-      showToast("تعذر تحميل سجل المخالفات.", "error");
+      if (!silent) showToast("تعذر تحميل سجل المخالفات.", "error");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, [user?.id, user?.role]);
+
+  useSyncRefresh(
+    ["violations", "employees", "branding"],
+    () => {
+      loadData(true);
+    },
+    Boolean(user?.id)
+  );
 
   // Deep-link from push notification or header bell notification
   useEffect(() => {
@@ -386,7 +399,7 @@ export const ViolationMonitoringView: React.FC<ViolationMonitoringViewProps> = (
             vehiclePlate: composedPlate,
             description: formDescription.trim(),
             notes: formNotes.trim(),
-            reportedBy: user?.name || "حسن داحش محرزي",
+            reportedBy: user?.name || "إدارة الأمن والسلامة",
             attachments: formAttachments,
             autoIssueWarning: payloadEmployeeId !== "external" ? formAutoWarning : false,
           }),

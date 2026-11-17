@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   Users,
   UserPlus,
@@ -31,11 +31,16 @@ import {
   Archive,
   UserCheck,
   UserX,
+  AtSign,
+  ScanFace,
+  ShieldOff,
 } from "lucide-react";
 import { AuthUser, Shift, PasswordResetRequest } from "../types";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
 import { ParkingViolationIcon, VehiclePlateBadge } from "./ParkingViolationBadge";
+import { useSyncRefresh } from "../utils/syncBus";
+import { safeReadJson, extractApiErrorMessage } from "../utils/fetchSessionInterceptor";
 
 interface EmployeesViewProps {
   onBack?: () => void;
@@ -47,6 +52,8 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
   const isManager = user?.role === "manager";
   const [mainTab, setMainTab] = useState<"active" | "archived">("active");
   const [confirmDeleteEmp, setConfirmDeleteEmp] = useState<AuthUser | null>(null);
+  const [confirmRejectEmp, setConfirmRejectEmp] = useState<AuthUser | null>(null);
+  const [isRejecting, setIsRejecting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
 
@@ -90,11 +97,13 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
 
   // Form fields for single
   const [name, setName] = useState("");
+  const [username, setUsername] = useState("");
   const [employeeId, setEmployeeId] = useState("");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [title, setTitle] = useState("فرد أمن");
   const [shiftId, setShiftId] = useState("");
+  const [accountStatus, setAccountStatus] = useState<"active" | "pending_activation" | "suspended">("active");
 
   // Newly generated activation modal
   const [newActivation, setNewActivation] = useState<{
@@ -107,32 +116,67 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
   // Bulk generated results modal
   const [bulkResults, setBulkResults] = useState<any[] | null>(null);
 
-  const fetchData = async () => {
-    setIsLoading(true);
-    try {
-      const [empRes, shiftsRes, resetsRes] = await Promise.all([
-        fetch("/api/employees"),
-        fetch("/api/shifts"),
-        fetch("/api/password-resets"),
-      ]);
+  const fetchInFlightRef = useRef<boolean>(false);
+  const pendingFetchRef = useRef<boolean>(false);
+  const lastSelfMutationAtRef = useRef<number>(0);
+  const actionBusyRef = useRef<boolean>(false);
 
-      const empData = await empRes.json();
-      const shiftsData = await shiftsRes.json();
-      const resetsData = await resetsRes.json();
-
-      setEmployees(empData.employees || []);
-      setShifts(shiftsData.shifts || []);
-      setResetRequests(resetsData.requests || []);
-    } catch (err: any) {
-      setError(err?.message || "فشل تحميل بيانات الموظفين.");
-    } finally {
-      setIsLoading(false);
+  const fetchData = useCallback(async (silent = false) => {
+    if (fetchInFlightRef.current) {
+      pendingFetchRef.current = true;
+      return;
     }
-  };
+    fetchInFlightRef.current = true;
+    if (!silent) setIsLoading(true);
+    try {
+      const overviewRes = await fetch("/api/employees/overview", { cache: "no-store" });
+      const overviewData = await safeReadJson<any>(overviewRes, {});
+
+      if (!overviewRes.ok) {
+        const msg = extractApiErrorMessage(overviewRes, overviewData, "فشل تحميل بيانات الموظفين.");
+        if (!silent) setError(msg);
+        return;
+      }
+
+      const nextList: AuthUser[] = Array.isArray(overviewData.employees) ? overviewData.employees : [];
+      setEmployees(nextList);
+      setViewingProfileEmp((prev) =>
+        prev ? nextList.find((e) => e.id === prev.id) || null : null
+      );
+      if (Array.isArray(overviewData.shifts)) {
+        setShifts(overviewData.shifts);
+      }
+      if (Array.isArray(overviewData.requests)) {
+        setResetRequests(overviewData.requests);
+      }
+      setError(null);
+    } catch (err: any) {
+      if (!silent) setError(err?.message || "فشل تحميل بيانات الموظفين.");
+    } finally {
+      fetchInFlightRef.current = false;
+      if (!silent) setIsLoading(false);
+      if (pendingFetchRef.current) {
+        pendingFetchRef.current = false;
+        window.setTimeout(() => {
+          void fetchData(true);
+        }, 250);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    void fetchData(false);
+  }, [fetchData]);
+
+  useSyncRefresh(
+    ["employees", "shifts", "auth"],
+    () => {
+      // Skip duplicate echo refetch right after our own mutation on this device; always sync updates from other devices
+      if (Date.now() - lastSelfMutationAtRef.current < 1400) return;
+      void fetchData(true);
+    },
+    true
+  );
 
   const showToast = (msg: string) => {
     setSuccess(msg);
@@ -148,11 +192,13 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
   const handleOpenCreateSingle = () => {
     setEditingEmp(null);
     setName("");
+    setUsername("");
     setEmployeeId(`SEC-${Math.floor(100 + Math.random() * 900)}`);
     setPhone("");
     setPassword("");
     setTitle("فرد أمن");
     setShiftId(shifts[0]?.id || "");
+    setAccountStatus("active");
     setIsModalOpen(true);
   };
 
@@ -166,11 +212,13 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
   const handleOpenEdit = (emp: AuthUser) => {
     setEditingEmp(emp);
     setName(emp.name);
+    setUsername(emp.username || "");
     setEmployeeId(emp.employeeId);
     setPhone(emp.phone);
     setPassword("");
     setTitle(emp.title);
     setShiftId(emp.shiftId || "");
+    setAccountStatus(emp.status || "active");
     setIsModalOpen(true);
   };
 
@@ -182,15 +230,15 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
       const [vRes, wRes, aRes, eRes] = await Promise.all([
         fetch(`/api/violations?role=${encodeURIComponent(user?.role || "")}&userId=${encodeURIComponent(user?.id || "")}`, {
           headers: { "x-user-role": user?.role || "", "x-user-id": user?.id || "" },
-        }),
-        fetch("/api/warnings"),
-        fetch("/api/achievements"),
-        fetch("/api/evaluations"),
+        }).catch(() => null),
+        fetch("/api/warnings").catch(() => null),
+        fetch("/api/achievements").catch(() => null),
+        fetch("/api/evaluations").catch(() => null),
       ]);
-      const vData = vRes.ok ? await vRes.json() : { violations: [] };
-      const wData = wRes.ok ? await wRes.json() : { warnings: [] };
-      const aData = aRes.ok ? await aRes.json() : { achievements: [] };
-      const eData = eRes.ok ? await eRes.json() : { evaluations: [] };
+      const vData = vRes?.ok ? await safeReadJson(vRes, { violations: [] }) : { violations: [] };
+      const wData = wRes?.ok ? await safeReadJson(wRes, { warnings: [] }) : { warnings: [] };
+      const aData = aRes?.ok ? await safeReadJson(aRes, { achievements: [] }) : { achievements: [] };
+      const eData = eRes?.ok ? await safeReadJson(eRes, { evaluations: [] }) : { evaluations: [] };
 
       setProfileData({
         violations: (vData.violations || []).filter((v: any) => v.employeeId === emp.id || v.employeeName === emp.name),
@@ -207,6 +255,8 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
 
   const handleSaveSingleEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     try {
       const url = editingEmp ? `/api/employees/${editingEmp.id}` : "/api/employees";
       const method = editingEmp ? "PUT" : "POST";
@@ -216,23 +266,31 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "manager",
-          "x-user-id": user?.id || "mgr-001",
+          "x-user-id": user?.id || "",
         },
         body: JSON.stringify({
           name,
+          username: username.trim() ? username.trim().toLowerCase() : null,
           employeeId,
           phone,
           title,
           shiftId: shiftId || null,
           password: password.trim() ? password.trim() : undefined,
+          ...(editingEmp
+            ? { status: accountStatus }
+            : { initialStatus: accountStatus === "pending_activation" ? "pending_activation" : "active" }),
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "فشل حفظ بيانات الموظف."));
 
       setIsModalOpen(false);
-      showToast(editingEmp ? "تم تعديل بيانات الموظف بنجاح وحفظها بشكل دائم." : "تم إنشاء حساب الموظف وحفظه في المنظومة بنجاح.");
+      showToast(
+        editingEmp
+          ? "تم تعديل بيانات الموظف بنجاح وحفظها بشكل دائم."
+          : data.message || "تم إنشاء حساب الموظف وحفظه في المنظومة بنجاح."
+      );
 
       if (!editingEmp) {
         setNewActivation({
@@ -243,9 +301,12 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
         });
       }
 
-      fetchData();
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
     } catch (err: any) {
       setError(err?.message || "فشل حفظ بيانات الموظف.");
+    } finally {
+      actionBusyRef.current = false;
     }
   };
 
@@ -254,6 +315,8 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
     if (!bulkText.trim()) {
       return setError("الرجاء إدخال قائمة الأسماء أولاً.");
     }
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
 
     try {
       const res = await fetch("/api/employees/batch", {
@@ -261,7 +324,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "manager",
-          "x-user-id": user?.id || "mgr-001",
+          "x-user-id": user?.id || "",
         },
         body: JSON.stringify({
           textList: bulkText,
@@ -269,27 +332,32 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "فشل حفظ قائمة الأسماء."));
 
       setIsBulkModalOpen(false);
       showToast(data.message || "تمت إضافة قائمة الأسماء وحفظها بنجاح.");
       if (Array.isArray(data.employees)) {
         setBulkResults(data.employees);
       }
-      fetchData();
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
     } catch (err: any) {
       setError(err?.message || "فشل حفظ قائمة الأسماء.");
+    } finally {
+      actionBusyRef.current = false;
     }
   };
 
   const handleClearAllEmployees = async () => {
     if (
       !confirm(
-        "تحذير: هل أنت متأكد من حذف كافة أسماء الموظفين من المنظومة نهائياً؟ (سيبقى حساب المدير حسن داحش محرزي فقط)"
+        "تحذير: هل أنت متأكد من حذف كافة أسماء الموظفين من المنظومة نهائياً؟ (سيبقى حساب المدير العام فقط)"
       )
     )
       return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
 
     try {
       const res = await fetch("/api/employees/clear-all", {
@@ -297,22 +365,27 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "manager",
-          "x-user-id": user?.id || "mgr-001",
+          "x-user-id": user?.id || "",
         },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "فشل حذف الأسماء."));
 
       showToast(data.message);
-      fetchData();
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
     } catch (err: any) {
       setError(err?.message || "فشل حذف الأسماء.");
+    } finally {
+      actionBusyRef.current = false;
     }
   };
 
   const handleToggleStatus = async (emp: AuthUser) => {
     const action = emp.status === "suspended" ? "إعادة تفعيل" : "تعطيل";
     if (!confirm(`هل أنت متأكد من ${action} حساب الموظف: ${emp.name}؟`)) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
 
     try {
       const res = await fetch(`/api/employees/${emp.id}/toggle-status`, {
@@ -320,21 +393,26 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "manager",
-          "x-user-id": user?.id || "mgr-001",
+          "x-user-id": user?.id || "",
         },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "فشل تعديل حالة الحساب."));
 
       showToast(data.message);
-      fetchData();
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
     } catch (err: any) {
       setError(err?.message || "فشل تعديل حالة الحساب.");
+    } finally {
+      actionBusyRef.current = false;
     }
   };
 
   const handleRegenerateCode = async (emp: AuthUser) => {
     if (!confirm(`هل ترغب في توليد رمز تفعيل جديد للموظف: ${emp.name}؟`)) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
 
     try {
       const res = await fetch(`/api/employees/${emp.id}/regenerate-code`, {
@@ -342,11 +420,11 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "manager",
-          "x-user-id": user?.id || "mgr-001",
+          "x-user-id": user?.id || "",
         },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "فشل توليد رمز التفعيل."));
 
       setNewActivation({
         name: emp.name,
@@ -354,9 +432,12 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
         code: data.activationCode,
       });
       showToast("تم توليد رمز تفعيل جديد بنجاح.");
-      fetchData();
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
     } catch (err: any) {
       setError(err?.message || "فشل توليد رمز التفعيل.");
+    } finally {
+      actionBusyRef.current = false;
     }
   };
 
@@ -369,6 +450,8 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
     ) {
       return;
     }
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
 
     try {
       const res = await fetch(`/api/employees/${emp.id}/reset-default-password`, {
@@ -376,16 +459,96 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "manager",
-          "x-user-id": user?.id || "mgr-001",
+          "x-user-id": user?.id || "",
         },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "فشل إعادة تعيين كلمة المرور."));
 
       showToast(data.message || `تم تعيين كلمة المرور إلى 123456 وتفعيل الحساب بنجاح.`);
-      fetchData();
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
     } catch (err: any) {
       setError(err?.message || "فشل إعادة تعيين كلمة المرور.");
+    } finally {
+      actionBusyRef.current = false;
+    }
+  };
+
+  const handleApproveEmployeeAccount = async (emp: AuthUser, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    try {
+      const res = await fetch(`/api/employees/${emp.id}/approve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-role": user?.role || "manager",
+          "x-user-id": user?.id || "",
+        },
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "تعذر اعتماد حساب الموظف."));
+      showToast(data.message || `تم اعتماد حساب الموظف (${emp.name}) بنجاح.`);
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
+    } catch (err: any) {
+      setError(err?.message || "تعذر اعتماد حساب الموظف.");
+    } finally {
+      actionBusyRef.current = false;
+    }
+  };
+
+  const handleConfirmRejectEmployee = async () => {
+    if (!confirmRejectEmp || actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setIsRejecting(true);
+    try {
+      const res = await fetch(`/api/employees/${confirmRejectEmp.id}/reject`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-role": user?.role || "manager",
+          "x-user-id": user?.id || "",
+        },
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "تعذر رفض طلب التفعيل."));
+      showToast(data.message || `تم رفض طلب تفعيل حساب (${confirmRejectEmp.name}).`);
+      setConfirmRejectEmp(null);
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
+    } catch (err: any) {
+      setError(err?.message || "تعذر رفض طلب التفعيل.");
+    } finally {
+      setIsRejecting(false);
+      actionBusyRef.current = false;
+    }
+  };
+
+  const handleRevokeEmployeeBiometrics = async (emp: AuthUser, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    try {
+      const res = await fetch(`/api/employees/${emp.id}/revoke-biometric`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-role": user?.role || "manager",
+          "x-user-id": user?.id || "",
+        },
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "تعذر إلغاء صلاحية البصمة."));
+      showToast(data.message || `تم إلغاء مفاتيح البصمة لحساب (${emp.name}).`);
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
+    } catch (err: any) {
+      setError(err?.message || "تعذر إلغاء صلاحية البصمة.");
+    } finally {
+      actionBusyRef.current = false;
     }
   };
 
@@ -397,7 +560,8 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
 
   // Confirm soft delete & archival
   const handleConfirmDelete = async () => {
-    if (!confirmDeleteEmp) return;
+    if (!confirmDeleteEmp || actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setIsDeleting(true);
     try {
       const res = await fetch(`/api/employees/${confirmDeleteEmp.id}`, {
@@ -405,25 +569,29 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "manager",
-          "x-user-id": user?.id || "mgr-001",
+          "x-user-id": user?.id || "",
         },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "فشل حذف الموظف."));
 
       showToast(data.message || `تم حذف وأرشفة الموظف (${confirmDeleteEmp.name}) وإيقاف حسابه بنجاح.`);
       setConfirmDeleteEmp(null);
-      fetchData();
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
     } catch (err: any) {
       setError(err?.message || "فشل حذف الموظف.");
     } finally {
       setIsDeleting(false);
+      actionBusyRef.current = false;
     }
   };
 
   // Restore archived employee to active roster
   const handleRestoreEmployee = async (emp: AuthUser, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setIsRestoring(true);
     try {
       const res = await fetch(`/api/employees/${emp.id}/restore`, {
@@ -431,18 +599,20 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "manager",
-          "x-user-id": user?.id || "mgr-001",
+          "x-user-id": user?.id || "",
         },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "فشل استرجاع الموظف."));
 
       showToast(data.message || `تم استرجاع الموظف (${emp.name}) بنجاح وإعادة تفعيل حسابه.`);
-      fetchData();
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
     } catch (err: any) {
       setError(err?.message || "فشل استرجاع الموظف.");
     } finally {
       setIsRestoring(false);
+      actionBusyRef.current = false;
     }
   };
 
@@ -450,77 +620,96 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
   const handlePermanentDelete = async (emp: AuthUser, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     if (!confirm(`تحذير نهائي: هل أنت متأكد من مسح بيانات الموظف (${emp.name}) نهائياً من قاعدة البيانات؟ لا يمكن التراجع عن هذا الإجراء.`)) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     try {
       const res = await fetch(`/api/employees/${emp.id}?permanent=true`, {
         method: "DELETE",
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "manager",
-          "x-user-id": user?.id || "mgr-001",
+          "x-user-id": user?.id || "",
         },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "فشل الحذف النهائي."));
 
       showToast(data.message || "تم الحذف النهائي للموظف بنجاح.");
-      fetchData();
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
     } catch (err: any) {
       setError(err?.message || "فشل الحذف النهائي.");
+    } finally {
+      actionBusyRef.current = false;
     }
   };
 
   const handleApproveReset = async (requestId: string) => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     try {
       const res = await fetch(`/api/password-resets/${requestId}/approve`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "manager",
-          "x-user-id": user?.id || "mgr-001",
+          "x-user-id": user?.id || "",
         },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "فشل الموافقة على الطلب."));
 
       showToast(`تمت الموافقة! رمز إعادة التعيين: ${data.resetCode}`);
-      fetchData();
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
     } catch (err: any) {
       setError(err?.message || "فشل الموافقة على الطلب.");
+    } finally {
+      actionBusyRef.current = false;
     }
   };
 
   const handleRejectReset = async (requestId: string) => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     try {
       const res = await fetch(`/api/password-resets/${requestId}/reject`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "manager",
-          "x-user-id": user?.id || "mgr-001",
+          "x-user-id": user?.id || "",
         },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) throw new Error(extractApiErrorMessage(res, data, "فشل رفض الطلب."));
 
       showToast("تم رفض الطلب.");
-      fetchData();
+      lastSelfMutationAtRef.current = Date.now();
+      await fetchData(true);
     } catch (err: any) {
       setError(err?.message || "فشل رفض الطلب.");
+    } finally {
+      actionBusyRef.current = false;
     }
   };
 
-  const nonManagerEmployees = employees.filter((e) => e.role !== "manager");
+  const nonManagerEmployees = employees.filter((e) => e.role !== "manager" && e.role !== "owner");
   const activeEmployees = nonManagerEmployees.filter((e) => !e.isArchived);
   const archivedEmployees = nonManagerEmployees.filter((e) => !!e.isArchived);
+  const pendingActivationRequests = activeEmployees.filter((e) => e.status === "pending_activation");
 
   const displayedList = mainTab === "active" ? activeEmployees : archivedEmployees;
   const pendingResets = resetRequests.filter((r) => r.status === "pending");
 
   const filteredEmployees = displayedList.filter((emp) => {
+    const q = search.trim().toLowerCase();
     const matchesSearch =
-      emp.name.includes(search) ||
-      emp.employeeId.includes(search.toUpperCase()) ||
-      emp.phone.includes(search);
+      !q ||
+      (emp.name || "").toLowerCase().includes(q) ||
+      (emp.username || "").toLowerCase().includes(q) ||
+      (emp.employeeId || "").toLowerCase().includes(q) ||
+      (emp.phone || "").includes(q);
     const matchesStatus =
       filterStatus === "all" ||
       (filterStatus === "active" && emp.status === "active") ||
@@ -559,9 +748,18 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
 
       {/* Alerts */}
       {error && (
-        <div className="mb-4 p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-500/40 rounded-xl text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between">
+        <div className="mb-4 p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-500/40 rounded-xl text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2">
           <span>{error}</span>
-          <button onClick={() => setError(null)} className="font-bold cursor-pointer">✕</button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void fetchData(false)}
+              className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
+            >
+              إعادة المحاولة
+            </button>
+            <button onClick={() => setError(null)} className="font-bold cursor-pointer">✕</button>
+          </div>
         </div>
       )}
 
@@ -569,6 +767,69 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
         <div className="mb-4 p-3 bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-200 dark:border-cyan-500/40 rounded-xl text-xs text-[#0369a1] dark:text-cyan-200 flex items-center gap-2">
           <Check className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
           <span>{success}</span>
+        </div>
+      )}
+
+      {/* Pending Self-Registration & Activation Requests (Manager Approval Required) */}
+      {isManager && pendingActivationRequests.length > 0 && (
+        <div className="mb-4 p-4 bg-cyan-50 dark:bg-cyan-950/35 border border-cyan-300 dark:border-cyan-500/40 rounded-2xl shadow-xs">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2 font-black text-[#0a2540] dark:text-cyan-100 text-xs sm:text-sm">
+              <UserCheck className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
+              <span>طلبات تفعيل الحسابات الجديدة (بانتظار موافقة المدير: {pendingActivationRequests.length})</span>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {pendingActivationRequests.map((emp) => (
+              <div
+                key={emp.id}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 bg-white dark:bg-[#081d33] rounded-xl border border-cyan-200 dark:border-cyan-500/30"
+              >
+                <div className="space-y-0.5 text-right">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                      {emp.name}
+                    </span>
+                    {emp.username && (
+                      <span className="text-[11px] font-mono text-[#0891b2] dark:text-cyan-300 font-bold" dir="ltr">
+                        @{emp.username}
+                      </span>
+                    )}
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#0b2540] text-slate-600 dark:text-slate-300">
+                      {emp.employeeId}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {emp.registrationSource === "self_registration" ? "تسجيل ذاتي جديد" : "حساب قيد الاعتماد"} •{" "}
+                    {new Date(emp.createdAt).toLocaleString("ar-SA", {
+                      month: "short",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={(e) => handleApproveEmployeeAccount(emp, e)}
+                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span>موافقة وتفعيل الحساب</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRejectEmp(emp)}
+                    className="px-3.5 py-2 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-600 hover:text-white text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/35 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <UserX className="w-3.5 h-3.5" />
+                    <span>رفض الطلب</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -693,7 +954,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
                     <Users className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
                     <div className="font-bold text-sm text-[#0a2540] dark:text-white">قائمة الموظفين فارغة حالياً</div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm mx-auto mb-4">
-                      يمكنك كمدير عام (حسن داحش محرزي) البدء بإضافة أسماء موظفيك إما بلصق قائمة كاملة دفعة واحدة أو إدخال كل اسم على حدة.
+                      يمكنك كمدير عام البدء بإضافة أسماء موظفيك إما بلصق قائمة كاملة دفعة واحدة أو إدخال كل اسم على حدة.
                     </p>
                     <div className="flex items-center justify-center gap-2">
                       <button
@@ -760,6 +1021,18 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
                             >
                               <KeyRound className="w-4 h-4" />
                             </button>
+
+                            {emp.status === "pending_activation" && (
+                              <button
+                                type="button"
+                                onClick={(e) => handleApproveEmployeeAccount(emp, e)}
+                                title="اعتماد وموافقة المشرف على الحساب"
+                                className="px-2.5 py-1.5 text-emerald-700 dark:text-emerald-200 hover:text-white hover:bg-emerald-600 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-500/35 text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer"
+                              >
+                                <UserCheck className="w-3.5 h-3.5" />
+                                <span>اعتماد</span>
+                              </button>
+                            )}
                           </div>
                         )}
 
@@ -819,7 +1092,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
                   {/* Right: Info & Avatar */}
                   <div className="flex items-center gap-3">
                     <div className="text-right">
-                      <div className="flex items-center gap-2 justify-end">
+                      <div className="flex flex-wrap items-center gap-1.5 justify-end">
                         <h4 className="text-xs sm:text-sm font-bold text-[#0a2540] dark:text-white leading-tight">
                           {emp.name}
                         </h4>
@@ -829,12 +1102,34 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
                           </span>
                         )}
                         {!emp.isArchived && emp.status === "pending_activation" && (
-                          <span className="text-[10px] bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-semibold px-2 py-0.5 rounded-full">
-                            بانتظار التفعيل
+                          <span className="text-[10px] bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-semibold px-2 py-0.5 rounded-full border border-amber-200 dark:border-amber-500/35">
+                            بانتظار اعتماد المشرف
+                          </span>
+                        )}
+                        {!emp.isArchived && emp.status === "suspended" && (
+                          <span className="text-[10px] bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 font-semibold px-2 py-0.5 rounded-full">
+                            موقوف
+                          </span>
+                        )}
+                        {!emp.isArchived && emp.biometricEnabled && (
+                          <span
+                            title="المصادقة ببصمة الوجه/الإصبع مفعلة على جهاز الموظف"
+                            className="inline-flex items-center gap-1 text-[10px] bg-cyan-50 dark:bg-cyan-950/60 text-[#0891b2] dark:text-cyan-300 font-semibold px-2 py-0.5 rounded-full border border-cyan-200 dark:border-cyan-500/30"
+                          >
+                            <ScanFace className="w-3 h-3" />
+                            <span>بصمة مفعلة</span>
                           </span>
                         )}
                       </div>
                       <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5 justify-end">
+                        {emp.username && (
+                          <>
+                            <span className="font-mono text-slate-600 dark:text-slate-300" dir="ltr">
+                              @{emp.username}
+                            </span>
+                            <span>•</span>
+                          </>
+                        )}
                         <span className="font-mono text-[#0891b2] dark:text-cyan-300 font-semibold">{emp.employeeId}</span>
                         <span>•</span>
                         <span>{emp.title || "فرد أمن"}</span>
@@ -906,7 +1201,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
               قائمة الموظفين فارغة حالياً
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto mt-1 mb-6">
-              تم حذف كافة الأسماء السابقة. يمكنك كمدير (حسن داحش محرزي) إضافة الأسماء الخاصة بك سواءً بلصق قائمة أسماء دفعة واحدة أو إدخال كل موظف على حدة.
+              تم حذف كافة الأسماء السابقة. يمكنك كمدير إضافة الأسماء الخاصة بك سواءً بلصق قائمة أسماء دفعة واحدة أو إدخال كل موظف على حدة.
             </p>
             <div className="flex items-center justify-center gap-3">
               <button
@@ -966,7 +1261,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
                       </td>
 
                       <td className="py-3.5 px-4 font-mono text-slate-700 dark:text-slate-300" dir="ltr">
-                        {emp.phone}
+                        {emp.phone || (emp.username ? `@${emp.username}` : "غير مسجل")}
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -1299,6 +1594,23 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  اسم المستخدم لتسجيل الدخول (اختياري)
+                </label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="مثال: marwan.sec (حروف إنجليزية وأرقام)"
+                    className="w-full px-3.5 pl-9 py-2 rounded-xl border border-[#cadce9] dark:border-[#184468] bg-white dark:bg-[#06182c] text-slate-900 dark:text-slate-100 text-sm font-mono focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
+                  />
+                  <AtSign className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   {editingEmp ? "تعيين أو تحديث كلمة المرور (اختياري)" : "كلمة المرور للموظف (افتراضياً 123456)"}
                 </label>
                 <input
@@ -1310,8 +1622,25 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
                   className="w-full px-3.5 py-2 rounded-xl border border-[#cadce9] dark:border-[#184468] bg-white dark:bg-[#06182c] text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
                 />
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  * كلمة المرور الافتراضية لجميع الموظفين الجدد هي <span className="font-bold text-[#0891b2] dark:text-cyan-300">123456</span> ويستطيع الموظف الدخول بها مباشرة برقم جواله أو رقمه الوظيفي.
+                  * أول دخول للموظف يكون باسم المستخدم/الجوال وكلمة المرور، ثم يمكنه تفعيل البصمة أو Face ID بعد اعتماد الحساب.
                 </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  حالة اعتماد المشرف على الحساب
+                </label>
+                <select
+                  value={accountStatus}
+                  onChange={(e) =>
+                    setAccountStatus(e.target.value as "active" | "pending_activation" | "suspended")
+                  }
+                  className="w-full px-3.5 py-2 rounded-xl border border-[#cadce9] dark:border-[#184468] bg-white dark:bg-[#06182c] text-slate-900 dark:text-slate-100 text-sm font-bold focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
+                >
+                  <option value="active">معتمد ونشط (يسمح بالدخول وتفعيل البصمة لاحقاً)</option>
+                  <option value="pending_activation">بانتظار اعتماد المشرف (يمنع الدخول والبصمة حتى الاعتماد)</option>
+                  {editingEmp && <option value="suspended">موقوف مؤقتاً من المشرف</option>}
+                </select>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-200 dark:border-[#143554]">
@@ -1637,9 +1966,37 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
                               <span className="font-medium text-slate-900 dark:text-white">إدارة الأمن والسلامة - فرع جدة</span>
                             </div>
                             <div className="flex justify-between">
-                              <span className="text-slate-500 dark:text-slate-400">حالة الحساب:</span>
-                              <span className="text-emerald-700 dark:text-emerald-300 font-bold">
-                                {viewingProfileEmp.status === "active" ? "مفعّل ونشط" : "بانتظار التفعيل"}
+                              <span className="text-slate-500 dark:text-slate-400">اسم المستخدم:</span>
+                              <span className="font-mono font-bold text-[#0891b2] dark:text-cyan-300" dir="ltr">
+                                {viewingProfileEmp.username || "غير محدد"}
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-slate-500 dark:text-slate-400">اعتماد المشرف:</span>
+                              <span
+                                className={`font-bold ${
+                                  viewingProfileEmp.status === "active"
+                                    ? "text-emerald-700 dark:text-emerald-300"
+                                    : viewingProfileEmp.status === "suspended"
+                                    ? "text-rose-700 dark:text-rose-300"
+                                    : "text-amber-700 dark:text-amber-300"
+                                }`}
+                              >
+                                {viewingProfileEmp.status === "active"
+                                  ? "معتمد ونشط"
+                                  : viewingProfileEmp.status === "suspended"
+                                  ? "موقوف من المشرف"
+                                  : "بانتظار اعتماد المشرف"}
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-slate-500 dark:text-slate-400">المصادقة بالبصمة:</span>
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {viewingProfileEmp.biometricEnabled
+                                  ? `مفعلة (${viewingProfileEmp.biometricDevicesCount || 1} جهاز)`
+                                  : viewingProfileEmp.hasPasswordLoginCompleted
+                                  ? "متاحة للتفعيل من حساب الموظف"
+                                  : "بانتظار أول دخول بكلمة المرور"}
                               </span>
                             </div>
                           </div>
@@ -1670,11 +2027,11 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
                         </div>
                       </div>
 
-                      <div className="bg-[#f7fbfe] dark:bg-[#0b2540] p-3.5 rounded-xl border border-slate-200 dark:border-[#163d61]">
-                        <span className="text-[11px] text-[#0891b2] dark:text-cyan-300 font-bold block mb-2">رمز التفعيل أو كلمة المرور للموظف</span>
+                      <div className="bg-[#f7fbfe] dark:bg-[#0b2540] p-3.5 rounded-xl border border-slate-200 dark:border-[#163d61] space-y-2.5">
+                        <span className="text-[11px] text-[#0891b2] dark:text-cyan-300 font-bold block">صلاحية الدخول والمصادقة البيومترية (إدارة المشرف)</span>
                         <div className="flex items-center justify-between p-2.5 rounded-lg bg-white dark:bg-[#06182c] border border-slate-200 dark:border-[#163d61]">
                           <div>
-                            <span className="text-[10px] text-slate-500 dark:text-slate-400 block">رمز التفعيل المستلم من الإدارة:</span>
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400 block">رمز التفعيل / حالة كلمة المرور:</span>
                             <span className="font-mono tabular-nums text-[#0891b2] dark:text-cyan-300 font-bold text-sm">
                               {viewingProfileEmp.activationCode || "تم تعيين كلمة مرور شخصية"}
                             </span>
@@ -1689,6 +2046,30 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
                             </button>
                           )}
                         </div>
+                        {isManager && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {viewingProfileEmp.status !== "active" && (
+                              <button
+                                type="button"
+                                onClick={() => handleApproveEmployeeAccount(viewingProfileEmp)}
+                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <UserCheck className="w-3.5 h-3.5" />
+                                <span>اعتماد وتفعيل الحساب الآن</span>
+                              </button>
+                            )}
+                            {viewingProfileEmp.biometricEnabled && (
+                              <button
+                                type="button"
+                                onClick={() => handleRevokeEmployeeBiometrics(viewingProfileEmp)}
+                                className="px-3 py-1.5 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-600 text-rose-700 dark:text-rose-200 hover:text-white border border-rose-200 dark:border-rose-500/35 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                              >
+                                <ShieldOff className="w-3.5 h-3.5" />
+                                <span>إلغاء صلاحية البصمة والوجه</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1995,6 +2376,41 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({ onBack }) => {
                     <span>تأكيد الحذف</span>
                   </>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* MODAL 6: REJECT PENDING SELF-REGISTRATION CONFIRMATION */}
+      {confirmRejectEmp && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#081d33] border border-rose-200 dark:border-rose-500/40 rounded-3xl w-full max-w-md p-6 shadow-2xl text-right">
+            <div className="w-12 h-12 rounded-2xl bg-rose-100 dark:bg-rose-950/80 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-3 border border-rose-200 dark:border-rose-500/40">
+              <UserX className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-bold text-[#0a2540] dark:text-white text-center mb-1">
+              رفض طلب تفعيل الحساب
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300 text-center mb-4 leading-relaxed">
+              هل تريد رفض طلب تفعيل حساب <strong>{confirmRejectEmp.name}</strong>
+              {confirmRejectEmp.username ? ` (@${confirmRejectEmp.username})` : ""}؟ سيتم إغلاق الطلب ومنع الحساب من دخول المنظومة.
+            </p>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                disabled={isRejecting}
+                onClick={() => setConfirmRejectEmp(null)}
+                className="flex-1 h-10 bg-slate-100 hover:bg-slate-200 dark:bg-[#0b2540] dark:hover:bg-[#123960] text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={isRejecting}
+                onClick={handleConfirmRejectEmployee}
+                className="flex-1 h-10 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+              >
+                {isRejecting ? "جارٍ الرفض..." : "تأكيد الرفض"}
               </button>
             </div>
           </div>

@@ -30,6 +30,7 @@ import {
   isPrimaryManagerUser,
   getPermissionLabel,
 } from "../utils/permissions";
+import { useSyncRefresh } from "../utils/syncBus";
 
 interface ManagersPermissionsViewProps {
   onBack?: () => void;
@@ -71,14 +72,15 @@ export const ManagersPermissionsView: React.FC<ManagersPermissionsViewProps> = (
   // Delete confirmation modal
   const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<AuthUser | null>(null);
 
-  const fetchManagersData = async () => {
+  const fetchManagersData = async (silent = false) => {
     if (!user || !isPrimary) {
-      setLoading(false);
+      if (!silent) setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const res = await fetch("/api/managers", {
+        cache: "no-store",
         headers: {
           "x-user-id": user.id,
           "x-user-role": user.role,
@@ -86,21 +88,29 @@ export const ManagersPermissionsView: React.FC<ManagersPermissionsViewProps> = (
       });
       const data = await res.json();
       if (!res.ok) {
-        setFeedback({ type: "error", text: data.error || "تعذر تحميل بيانات المدراء." });
+        if (!silent) setFeedback({ type: "error", text: data.error || "تعذر تحميل بيانات المدراء." });
       } else {
         setManagers(Array.isArray(data.managers) ? data.managers : []);
         setAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
       }
     } catch {
-      setFeedback({ type: "error", text: "فشل الاتصال بالخادم أثناء تحميل المدراء." });
+      if (!silent) setFeedback({ type: "error", text: "فشل الاتصال بالخادم أثناء تحميل المدراء." });
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchManagersData();
+    fetchManagersData(false);
   }, [user?.id, isPrimary]);
+
+  useSyncRefresh(
+    ["managers", "employees"],
+    () => {
+      fetchManagersData(true);
+    },
+    Boolean(user?.id && isPrimary)
+  );
 
   const primaryManager = useMemo(
     () => managers.find((m) => m.isPrimaryManager || m.id === "mgr-001"),
@@ -392,7 +402,7 @@ export const ManagersPermissionsView: React.FC<ManagersPermissionsViewProps> = (
         <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
-            onClick={fetchManagersData}
+            onClick={() => fetchManagersData(false)}
             className="px-3.5 py-2 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-cyan-300 ${loading ? "animate-spin" : ""}`} />

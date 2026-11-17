@@ -4,12 +4,25 @@ export type ResponseTone = "concise" | "balanced" | "creative";
 
 export type ThemeMode = "light" | "dark" | "system";
 
+export type BiometricModality = "face_id" | "fingerprint" | "platform_biometric";
+
+export interface BiometricCredentialSummary {
+  id: string;
+  modality: BiometricModality;
+  deviceLabel: string;
+  platform: "ios" | "android" | "desktop";
+  createdAt: string;
+  lastUsedAt?: string | null;
+}
+
 export interface AuthUser {
   id: string;
   name: string;
+  username?: string | null;
   employeeId: string;
   phone: string;
-  role: "manager" | "employee";
+  role: "owner" | "manager" | "employee";
+  email?: string | null;
   title: string;
   avatarUrl?: string | null;
   shiftId: string | null;
@@ -26,6 +39,12 @@ export interface AuthUser {
   lastModifiedByUserId?: string | null;
   lastModifiedByName?: string | null;
   lastModifiedAt?: string | null;
+  hasPasswordLoginCompleted?: boolean;
+  biometricEnabled?: boolean;
+  biometricModalities?: BiometricModality[];
+  biometricCredentialsSummary?: BiometricCredentialSummary[];
+  biometricDevicesCount?: number;
+  registrationSource?: "manager_created" | "self_registration";
 }
 
 export type ShiftType = "morning" | "evening" | "night" | "custom" | "off";
@@ -117,6 +136,7 @@ export interface AttendanceRecord {
   scheduledEnd?: string;
   delayMinutes?: number;
   isOffDayAttendance?: boolean;
+  verificationMethod?: "camera_auto" | "manual";
   notes?: string;
 }
 
@@ -136,8 +156,51 @@ export interface SystemSettings {
   systemName: string;
   managerName: string;
   organizationName: string;
+  departmentName?: string;
+  slogan?: string;
   geofenceRadiusMeters: number;
   hqCoords: { lat: number; lng: number };
+  systemInstruction?: string;
+  operationalInstructions?: string;
+  notificationsEnabled?: boolean;
+  selectedModel?: ModelId;
+  responseTone?: ResponseTone;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface SafetyEquipment {
+  id: string;
+  code: string;
+  name: string;
+  type: string;
+  location: string;
+  floor: string;
+  quantity?: number;
+  description?: string;
+  lastInspection: string;
+  expiryDate: string;
+  status: "صالح" | "يحتاج فحص" | "يحتاج صيانة" | "منتهي الصلاحية";
+  pressureLevel: "طبيعي" | "منخفض" | "مرتفع";
+  notes?: string;
+  updatedAt?: string;
+}
+
+export interface EquipmentOrder {
+  id: string;
+  code: string;
+  equipmentId?: string | null;
+  itemName: string;
+  quantity: number;
+  notes?: string;
+  requestedByUserId: string;
+  requestedByName: string;
+  requestedByEmployeeId: string;
+  status: "pending" | "approved" | "rejected";
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  reviewNote?: string | null;
+  createdAt: string;
 }
 
 export interface ChatMessage {
@@ -195,9 +258,15 @@ export interface HandoverParty {
   phone?: string;
   title?: string;
   time: string;
-  coords: { lat: number; lng: number };
-  distanceMeters: number;
-  isWithinRadar: boolean;
+  coords?: { lat: number; lng: number } | null;
+  distanceMeters?: number;
+  isWithinRadar?: boolean;
+  photo?: string;
+  additionalPhoto?: string | null;
+  captureSource?: "live_camera";
+  capturedAt?: string;
+  timeZone?: string;
+  date?: string;
 }
 
 export interface ShiftHandover {
@@ -220,6 +289,10 @@ export interface ShiftHandover {
   };
   createdAt: string;
   completedAt?: string;
+  managerReviewStatus?: "pending" | "approved" | "flagged";
+  managerReviewNote?: string | null;
+  managerReviewedBy?: string | null;
+  managerReviewedAt?: string | null;
   workflowStatus?: ProcedureWorkflowStatus;
   reviewedByUserId?: string | null;
   reviewedByName?: string | null;
@@ -230,6 +303,9 @@ export interface ShiftHandover {
   editGrantedBy?: string | null;
   editGrantedAt?: string | null;
   workflowHistory?: ProcedureHistoryEntry[];
+  referenceSignId?: string;
+  referenceSignTitle?: string;
+  referenceSignImage?: string;
 }
 
 export interface RadarNotification {
@@ -253,7 +329,11 @@ export interface RadarNotification {
     | "ai_hazard_alert"
     | "ai_equipment_alert"
     | "control_task_assigned"
-    | "control_task_update";
+    | "control_task_update"
+    | "handover_delayed"
+    | "ministry_geofence_exit"
+    | "ministry_geofence_return"
+    | "account_activation_request";
   timestamp: string;
   employeeName: string;
   branchName: string;
@@ -387,6 +467,10 @@ export interface AppSettings {
   responseTone: ResponseTone;
   systemInstruction: string;
   geofenceRadiusMeters: number;
+  notificationsEnabled?: boolean;
+  operationalInstructions?: string;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export type CircularPriority = "عاجل وهام" | "هام" | "عادي" | "سري وعاجل";
@@ -428,10 +512,23 @@ export interface PushSubscriptionRecord {
   subscribedAt: string;
 }
 
+export type SiteOperationStatus = "تم الاستلام" | "تم التسليم" | "لم يتم التسليم";
+
 export interface SiteHandoverRecord {
   id: string;
   code: string;
   actionType: "takeover" | "handover";
+  operationStatus?: SiteOperationStatus;
+  pairedTakeoverId?: string | null;
+  handedOverRecordId?: string | null;
+  handedOverAt?: string | null;
+  handedOverDate?: string | null;
+  handedOverTime?: string | null;
+  durationMinutes?: number | null;
+  durationFormatted?: string | null;
+  isDelayed?: boolean;
+  delayMinutes?: number;
+  delayAlertSent?: boolean;
   branchId: string;
   branchName: string;
   userId: string;
@@ -440,9 +537,17 @@ export interface SiteHandoverRecord {
   date: string;
   time: string;
   timestamp: string;
-  coords: { lat: number; lng: number };
-  distanceMeters: number;
-  allowedRadius: number;
+  photo?: string;
+  additionalPhoto?: string | null;
+  captureSource?: "live_camera";
+  capturedAt?: string;
+  timeZone?: string;
+  referenceSignId?: string;
+  referenceSignTitle?: string;
+  referenceSignImage?: string;
+  coords?: { lat: number; lng: number } | null;
+  distanceMeters?: number;
+  allowedRadius?: number;
   notes?: string;
   attachments?: string[];
   checklist?: {
@@ -452,6 +557,10 @@ export interface SiteHandoverRecord {
     emergencyExitsClear?: boolean;
     camerasFunctional?: boolean;
   };
+  managerReviewStatus?: "pending" | "approved" | "flagged";
+  managerReviewNote?: string | null;
+  managerReviewedBy?: string | null;
+  managerReviewedAt?: string | null;
   workflowStatus?: ProcedureWorkflowStatus;
   reviewedByUserId?: string | null;
   reviewedByName?: string | null;
@@ -464,6 +573,73 @@ export interface SiteHandoverRecord {
   workflowHistory?: ProcedureHistoryEntry[];
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface SiteHandoverCycleItem {
+  id: string;
+  code: string;
+  userId: string;
+  employeeName: string;
+  employeeId: string;
+  branchId: string;
+  branchName: string;
+  takeoverRecordId?: string | null;
+  handoverRecordId?: string | null;
+  takeoverDate?: string | null;
+  takeoverTime?: string | null;
+  takeoverCapturedAt?: string | null;
+  takeoverPhoto?: string | null;
+  takeoverNotes?: string | null;
+  handoverDate?: string | null;
+  handoverTime?: string | null;
+  handoverCapturedAt?: string | null;
+  handoverPhoto?: string | null;
+  handoverNotes?: string | null;
+  operationStatus: SiteOperationStatus;
+  durationMinutes: number;
+  durationFormatted: string;
+  isOngoing: boolean;
+  isDelayed: boolean;
+  delayMinutes: number;
+  isIncomplete: boolean;
+  incompleteReason?: string | null;
+  managerReviewStatus?: "pending" | "approved" | "flagged";
+}
+
+export interface SiteHandoverEmployeeDailySummary {
+  userId: string;
+  employeeName: string;
+  employeeId: string;
+  operationsCount: number;
+  takeoversCount: number;
+  handoversCount: number;
+  incompleteCount: number;
+  delayedCount: number;
+  hasActiveTakeover: boolean;
+  totalWorkMinutes: number;
+  totalWorkFormatted: string;
+  latestOperationStatus: SiteOperationStatus;
+  latestTakeoverTime?: string | null;
+  latestTakeoverDate?: string | null;
+  latestHandoverTime?: string | null;
+  latestHandoverDate?: string | null;
+}
+
+export interface SiteHandoverDailyReport {
+  date: string;
+  shiftLimitMinutes: number;
+  summary: {
+    totalEmployeesActive: number;
+    totalCycles: number;
+    completedCount: number;
+    activeTakenOverCount: number;
+    incompleteCount: number;
+    delayedCount: number;
+  };
+  employees: SiteHandoverEmployeeDailySummary[];
+  cycles: SiteHandoverCycleItem[];
+  incompleteOperations: SiteHandoverCycleItem[];
+  delayedAlerts: SiteHandoverCycleItem[];
 }
 
 export interface FireExtinguisherRecord {
@@ -1039,6 +1215,7 @@ export interface ControlCenterZoneEmployee {
   userName: string;
   employeeId: string;
   title?: string;
+  shiftName?: string;
   zoneStatus: "inside" | "outside" | "untracked";
   distanceMeters?: number | null;
   branchName?: string;
@@ -1185,6 +1362,7 @@ export type ManagerPermissionKey =
   | "dashboard"
   | "employees"
   | "attendance"
+  | "ministry_geofence"
   | "leave_permissions"
   | "fingerprint_corrections"
   | "shifts"
@@ -1442,6 +1620,8 @@ export type NotificationCategory =
   | "radar"
   | "circulars"
   | "returned"
+  | "equipment_alert"
+  | "ministry_geofence"
   | "system";
 
 export type NotificationDirection =
@@ -1474,6 +1654,423 @@ export interface UnifiedNotification {
   readBy: string[];
   read?: boolean;
 }
+
+// ============================================================
+// Owner Center Types (Strictly Isolated Owner Console)
+// ============================================================
+
+export type OwnerChangeCategory =
+  | "feature"
+  | "enhancement"
+  | "bugfix"
+  | "security"
+  | "database"
+  | "ui"
+  | "api";
+
+export interface OwnerChangeLogEntry {
+  id: string;
+  code: string;
+  title: string;
+  category: OwnerChangeCategory;
+  description: string;
+  affectedModules: string[];
+  versionTag?: string | null;
+  executedByUserId: string;
+  executedByName: string;
+  date: string;
+  time: string;
+  timestamp: string;
+  source: "manual" | "auto_system";
+}
+
+export type AppVersionChannel = "production" | "staging" | "hotfix" | "beta";
+export type AppVersionStatus = "active" | "archived" | "planned";
+
+export interface AppVersionRecord {
+  id: string;
+  version: string;
+  title: string;
+  channel: AppVersionChannel;
+  status: AppVersionStatus;
+  releaseNotes: string;
+  releasedByUserId: string;
+  releasedByName: string;
+  releaseDate: string;
+  releaseTime: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface DatabaseBackupRecord {
+  id: string;
+  code: string;
+  label: string;
+  note?: string;
+  triggerType: "manual" | "auto_pre_restore";
+  fileName: string;
+  sizeBytes: number;
+  checksumSha256: string;
+  createdByUserId: string;
+  createdByName: string;
+  createdDate: string;
+  createdTime: string;
+  createdAt: string;
+  counts: {
+    users: number;
+    employees: number;
+    managers: number;
+    shifts: number;
+    attendance: number;
+    incidents: number;
+    violations: number;
+    risks: number;
+    equipment: number;
+    leavePermissions: number;
+    fingerprintCorrections: number;
+    circulars: number;
+    unifiedNotifications: number;
+  };
+}
+
+export interface OwnerSecurityLogRecord {
+  id: string;
+  actionType:
+    | "owner_initialized"
+    | "owner_login"
+    | "owner_login_failed"
+    | "unauthorized_owner_api_attempt"
+    | "owner_profile_updated"
+    | "owner_password_rotated"
+    | "backup_created"
+    | "backup_downloaded"
+    | "backup_restored"
+    | "backup_deleted"
+    | "version_released"
+    | "version_activated"
+    | "changelog_recorded";
+  actorUserId?: string | null;
+  actorName: string;
+  actorRole: string;
+  details: string;
+  ip?: string | null;
+  date: string;
+  time: string;
+  timestamp: string;
+  severity: "info" | "success" | "warning" | "critical";
+}
+
+export type OwnerActivitySourceCategory =
+  | "owner_security"
+  | "code_changes"
+  | "versions"
+  | "backups"
+  | "managers_permissions"
+  | "profile_changes"
+  | "location_radar"
+  | "branding"
+  | "requests_approvals"
+  | "control_operations"
+  | "attendance"
+  | "incidents"
+  | "violations";
+
+export interface OwnerUnifiedActivityItem {
+  id: string;
+  timestamp: string;
+  date: string;
+  time: string;
+  sourceCategory: OwnerActivitySourceCategory;
+  sourceLabel: string;
+  actionType: string;
+  actorName: string;
+  actorRole: string;
+  summary: string;
+  severity: "info" | "success" | "warning" | "critical";
+}
+
+export interface OwnerDashboardOverview {
+  activeVersion: AppVersionRecord | null;
+  counts: {
+    totalManagers: number;
+    activeManagers: number;
+    totalEmployees: number;
+    activeEmployees: number;
+    totalShifts: number;
+    totalAttendance: number;
+    totalIncidents: number;
+    openIncidents: number;
+    totalViolations: number;
+    pendingRequests: number;
+    totalChangelogs: number;
+    totalVersions: number;
+    totalBackups: number;
+    totalUnifiedActivities: number;
+    unauthorizedAttemptsCount: number;
+  };
+  latestBackup: DatabaseBackupRecord | null;
+  databaseFileSizeBytes: number;
+  recentActivities: OwnerUnifiedActivityItem[];
+  recentChangelogs: OwnerChangeLogEntry[];
+}
+
+export type ReleaseGateStatus = "staging_pending" | "approved_live" | "changes_requested";
+
+export interface StagedChangeItem {
+  id: string;
+  title: string;
+  category:
+    | "gps_removal"
+    | "camera_handover"
+    | "permissions"
+    | "sync"
+    | "ui"
+    | "settings"
+    | "security";
+  description: string;
+  affectedModules: string[];
+  targetTab?: string;
+  status: "pending_review" | "tested" | "approved" | "rejected";
+  testedBy?: string | null;
+  testedAt?: string | null;
+  notes?: string | null;
+}
+
+export interface ReleaseDiagnosticItem {
+  id: string;
+  severity: "critical" | "warning" | "ok";
+  category: string;
+  title: string;
+  description: string;
+  targetTab?: string;
+}
+
+export interface ReleaseDiagnosticsReport {
+  ranAt: string;
+  criticalCount: number;
+  warningCount: number;
+  passedCount: number;
+  canPublish: boolean;
+  items: ReleaseDiagnosticItem[];
+}
+
+export interface ReleaseReviewAuditEntry {
+  id: string;
+  action:
+    | "staging_initialized"
+    | "diagnostics_run"
+    | "item_tested"
+    | "staging_mode_toggled"
+    | "approved_published"
+    | "rejected_held"
+    | "draft_settings_saved";
+  actorUserId: string;
+  actorName: string;
+  summary: string;
+  version: string;
+  timestamp: string;
+  date: string;
+  time: string;
+}
+
+export interface ReleaseGovernanceState {
+  status: ReleaseGateStatus;
+  publishedVersion: string;
+  stagingVersion: string;
+  stagingTitle: string;
+  stagingSummary: string;
+  holdUpdatesFromEmployees: boolean;
+  stagedSettings: Partial<AppSettings> | null;
+  stagedChanges: StagedChangeItem[];
+  stagingCreatedAt: string;
+  lastDiagnosticsAt?: string | null;
+  lastApprovedAt?: string | null;
+  lastApprovedBy?: string | null;
+  lastRejectedAt?: string | null;
+  lastRejectedBy?: string | null;
+  lastRejectedReason?: string | null;
+  history: ReleaseReviewAuditEntry[];
+}
+
+export interface ManagerReviewEmployeeSummary {
+  id: string;
+  name: string;
+  employeeId: string;
+  phone: string;
+  title?: string;
+  status: "active" | "suspended" | "pending_activation";
+  isArchived?: boolean;
+  shiftName?: string | null;
+  hasSchedule: boolean;
+  attendanceCount: number;
+  siteHandoversCount: number;
+  hasOpenTakeover: boolean;
+  lastAttendanceDate?: string | null;
+}
+
+export interface ManagerReviewManagerSummary {
+  id: string;
+  name: string;
+  employeeId: string;
+  phone: string;
+  title?: string;
+  status: "active" | "suspended" | "pending_activation";
+  isPrimaryManager: boolean;
+  permissions: ManagerPermissionKey[];
+  permissionsCount: number;
+}
+
+export interface ManagerReviewCenterResponse {
+  releaseGovernance: ReleaseGovernanceState;
+  diagnostics: ReleaseDiagnosticsReport;
+  operationsFeed: OwnerUnifiedActivityItem[];
+  changelogs: OwnerChangeLogEntry[];
+  versions: AppVersionRecord[];
+  accountsReview: {
+    employees: ManagerReviewEmployeeSummary[];
+    managers: ManagerReviewManagerSummary[];
+    counts: {
+      activeEmployees: number;
+      pendingActivationEmployees: number;
+      suspendedEmployees: number;
+      archivedEmployees: number;
+      unassignedShiftEmployees: number;
+      activeManagers: number;
+      suspendedManagers: number;
+    };
+  };
+  dataIntegrity: {
+    databaseFileSizeBytes: number;
+    usersCount: number;
+    shiftsCount: number;
+    schedulesCount: number;
+    attendanceCount: number;
+    siteHandoversCount: number;
+    incidentsCount: number;
+    risksCount: number;
+    equipmentCount: number;
+    circularsCount: number;
+    violationsCount: number;
+    backupsCount: number;
+    latestBackupAt?: string | null;
+  };
+  livePublishedSettings: AppSettings;
+  stagedDraftSettings: AppSettings;
+}
+
+// ============================================================
+// التحقق من مغادرة نطاق الوزارة (Ministry Perimeter Geofence)
+// ============================================================
+
+export type MinistryGeofenceStatus =
+  | "inside_ministry"
+  | "outside_ministry"
+  | "location_unavailable"
+  | "stopped";
+
+export interface MinistryGeofenceConfig {
+  enabled: boolean;
+  isTrialOnly: boolean;
+  ministryName: string;
+  ministryCoords: { lat: number; lng: number };
+  radiusMeters: number; // Default: 50m (manually editable)
+  enforceShiftHoursOnly: boolean;
+  staleTimeoutSeconds: number;
+  trialPublishedAt?: string | null;
+  trialPublishedBy?: string | null;
+  updatedAt: string;
+  updatedBy?: string | null;
+}
+
+export interface MinistryGeofenceEmployeeState {
+  userId: string;
+  userName: string;
+  employeeId: string;
+  title?: string;
+  date: string;
+  shiftId: string | null;
+  shiftName: string;
+  scheduledStart: string;
+  scheduledEnd: string;
+  checkInTime: string;
+  checkOutTime: string | null;
+  checkInPhoto?: string | null;
+  monitoringActive: boolean;
+  withinShiftHours: boolean;
+  stoppedReason?: "checked_out" | "outside_shift_hours" | "manual_stop" | null;
+  status: MinistryGeofenceStatus;
+  coords: { lat: number; lng: number } | null;
+  accuracyMeters?: number | null;
+  distanceMeters: number | null;
+  lastValidLocationAt: string | null;
+  lastPingAt: string;
+  unavailableReason?: string | null;
+  devicePlatform?: "ios" | "android" | "desktop" | "unknown";
+  isStandalonePWA?: boolean;
+  activeDepartureLogId?: string | null;
+  activeDepartureTime?: string | null;
+  isTrialTest?: boolean;
+}
+
+export interface MinistryGeofenceEventLog {
+  id: string;
+  code: string;
+  userId: string;
+  userName: string;
+  employeeId: string;
+  date: string;
+  shiftName: string;
+  eventType:
+    | "check_in_verified"
+    | "left_perimeter"
+    | "returned_perimeter"
+    | "location_unavailable"
+    | "check_out_stopped"
+    | "outside_shift_stopped";
+  statusAtEvent: MinistryGeofenceStatus;
+  checkInTime?: string | null;
+  departureTime?: string | null;
+  departureTimestamp?: string | null;
+  returnTime?: string | null;
+  returnTimestamp?: string | null;
+  awayDurationMinutes?: number | null;
+  awayDurationFormatted?: string | null;
+  distanceMeters?: number | null;
+  allowedRadiusMeters: number;
+  coords?: { lat: number; lng: number } | null;
+  reason?: string | null;
+  devicePlatform?: string;
+  supervisorNotified?: boolean;
+  isTrialTest?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface MinistryGeofenceDashboardResponse {
+  config: MinistryGeofenceConfig;
+  canAccessFeature: boolean;
+  myState: MinistryGeofenceEmployeeState | null;
+  myShiftWindow: {
+    hasShiftToday: boolean;
+    withinShiftHours: boolean;
+    shiftName: string;
+    scheduledStart: string;
+    scheduledEnd: string;
+    reasonIfInactive?: string | null;
+  };
+  employeesStates: MinistryGeofenceEmployeeState[];
+  summary: {
+    insideCount: number;
+    outsideCount: number;
+    unavailableCount: number;
+    activeMonitoredCount: number;
+    todayDeparturesCount: number;
+    todayReturnsCount: number;
+  };
+  logs: MinistryGeofenceEventLog[];
+}
+
+
 
 
 

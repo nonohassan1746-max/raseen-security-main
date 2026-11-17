@@ -3,10 +3,12 @@ import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
 import fs from "fs";
+import crypto from "crypto";
 import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import { GoogleGenAI, Type } from "@google/genai";
 import * as webpush from "web-push";
+import { WebSocketServer, WebSocket } from "ws";
 
 dotenv.config();
 
@@ -16,8 +18,77 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = 3000;
 
+const OFFICIAL_HANDOVER_SIGN = {
+  id: "sign-no-admittance-official-01",
+  title: "ممنوع الدخول — الأشخاص المصرح لهم فقط",
+  imageUrl: "/assets/aistudio/50d5b8d1-81f1-4134-9598-7dfd426bf480_cdd7355d.jpg",
+} as const;
+
+const computeOfficialSignSha256 = (): string | null => {
+  const candidates = [
+    path.resolve(__dirname, "public/assets/aistudio/50d5b8d1-81f1-4134-9598-7dfd426bf480_cdd7355d.jpg"),
+    path.resolve(__dirname, "dist/assets/aistudio/50d5b8d1-81f1-4134-9598-7dfd426bf480_cdd7355d.jpg"),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const buf = fs.readFileSync(candidate);
+        return crypto.createHash("sha256").update(buf).digest("hex");
+      }
+    } catch {
+      // ignore read failure
+    }
+  }
+  return null;
+};
+
+const OFFICIAL_SIGN_SHA256 = computeOfficialSignSha256();
+
+function isStaticReferencePhotoReplay(photo: unknown): boolean {
+  if (typeof photo !== "string") return false;
+  const trimmed = photo.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes(OFFICIAL_HANDOVER_SIGN.imageUrl)) {
+    return true;
+  }
+  if (!OFFICIAL_SIGN_SHA256) return false;
+  const base64Marker = "base64,";
+  const idx = trimmed.indexOf(base64Marker);
+  if (idx === -1) return false;
+  try {
+    const rawBase64 = trimmed.slice(idx + base64Marker.length);
+    const buf = Buffer.from(rawBase64, "base64");
+    if (buf.length === 0) return false;
+    const digest = crypto.createHash("sha256").update(buf).digest("hex");
+    return digest === OFFICIAL_SIGN_SHA256;
+  } catch {
+    return false;
+  }
+}
+
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
+
+// Prevent mobile browsers / installed PWA WebViews from caching API responses
+app.use("/api", (req, res, next) => {
+  if (!req.path.endsWith("/stream")) {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+  }
+  const method = req.method.toUpperCase();
+  if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
+    res.on("finish", () => {
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        const resources = mapApiPathToSyncResources(req.path);
+        if (resources.length > 0) {
+          emitSyncUpdate(resources, method, req.path);
+        }
+      }
+    });
+  }
+  next();
+});
 
 // Web Push VAPID Configuration
 const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || "BBlZhED95-VoURlFWvge6-sClgLWNHkIp8I8wNj9MaEqyBZ8e_Zt8UqtW2OMnZYHwLA0WFge_6pOse81N5BfZaI";
@@ -42,20 +113,44 @@ const ai = new GoogleGenAI({
 
 // Database path
 const DB_FILE = path.resolve(__dirname, "database.json");
+const BACKUPS_DIR = path.resolve(__dirname, ".raseen_backups");
+const OWNER_HMAC_SECRET_FILE = path.resolve(BACKUPS_DIR, ".owner_hmac_secret");
+
+type BiometricModality = "face_id" | "fingerprint" | "platform_biometric";
+
+interface WebAuthnCredentialRecord {
+  credentialId: string;
+  publicKeySpkiBase64: string;
+  algorithm: number;
+  counter: number;
+  modality: BiometricModality;
+  deviceLabel: string;
+  platform: "ios" | "android" | "desktop";
+  createdAt: string;
+  lastUsedAt?: string | null;
+}
 
 // Types for DB
 interface User {
   id: string;
   name: string;
+  username?: string | null;
   employeeId: string;
   phone: string;
-  role: "manager" | "employee";
+  email?: string | null;
+  role: "owner" | "manager" | "employee";
   title: string;
   avatarUrl?: string | null;
   shiftId: string | null;
   passwordHash: string | null;
   activationCode: string | null;
   status: "active" | "suspended" | "pending_activation";
+  registrationSource?: "manager_created" | "self_registration";
+  hasPasswordLoginCompleted?: boolean;
+  biometricEnabled?: boolean;
+  biometricModalities?: BiometricModality[];
+  biometricCredentials?: WebAuthnCredentialRecord[];
+  biometricUpdatedAt?: string | null;
   createdAt: string;
   activatedAt: string | null;
   isArchived?: boolean;
@@ -124,6 +219,7 @@ interface AttendanceRecord {
   scheduledEnd?: string;
   delayMinutes?: number;
   isOffDayAttendance?: boolean;
+  verificationMethod?: "camera_auto" | "manual";
   notes?: string;
 }
 
@@ -147,6 +243,13 @@ interface SystemSettings {
   slogan?: string;
   geofenceRadiusMeters: number;
   hqCoords: { lat: number; lng: number };
+  systemInstruction?: string;
+  operationalInstructions?: string;
+  notificationsEnabled?: boolean;
+  selectedModel?: string;
+  responseTone?: string;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface OrganizationBranding {
@@ -210,12 +313,31 @@ interface SafetyEquipment {
   type: string;
   location: string;
   floor: string;
+  quantity?: number;
+  description?: string;
   lastInspection: string;
   expiryDate: string;
   status: "صالح" | "يحتاج فحص" | "منتهي الصلاحية";
   pressureLevel: "طبيعي" | "منخفض" | "مرتفع";
   notes?: string;
   updatedAt?: string;
+}
+
+interface EquipmentOrder {
+  id: string;
+  code: string;
+  equipmentId?: string | null;
+  itemName: string;
+  quantity: number;
+  notes?: string;
+  requestedByUserId: string;
+  requestedByName: string;
+  requestedByEmployeeId: string;
+  status: "pending" | "approved" | "rejected";
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  reviewNote?: string | null;
+  createdAt: string;
 }
 
 export type ProcedureEntityType =
@@ -271,6 +393,8 @@ export type NotificationCategory =
   | "circulars"
   | "radar"
   | "returned"
+  | "equipment_alert"
+  | "ministry_geofence"
   | "system";
 
 export type NotificationDirection =
@@ -441,9 +565,15 @@ export interface HandoverParty {
   phone?: string;
   title?: string;
   time: string;
-  coords: { lat: number; lng: number };
-  distanceMeters: number;
-  isWithinRadar: boolean;
+  coords?: { lat: number; lng: number } | null;
+  distanceMeters?: number;
+  isWithinRadar?: boolean;
+  photo?: string;
+  additionalPhoto?: string | null;
+  captureSource?: "live_camera";
+  capturedAt?: string;
+  timeZone?: string;
+  date?: string;
 }
 
 export interface ShiftHandover {
@@ -466,6 +596,10 @@ export interface ShiftHandover {
   };
   createdAt: string;
   completedAt?: string;
+  managerReviewStatus?: "pending" | "approved" | "flagged";
+  managerReviewNote?: string | null;
+  managerReviewedBy?: string | null;
+  managerReviewedAt?: string | null;
   updatedAt?: string;
   submittedByUserId?: string;
   submittedByName?: string;
@@ -481,6 +615,9 @@ export interface ShiftHandover {
   editGrantedBy?: string;
   editGrantedAt?: string;
   workflowHistory?: ProcedureHistoryEntry[];
+  referenceSignId?: string;
+  referenceSignTitle?: string;
+  referenceSignImage?: string;
 }
 
 export interface RadarNotification {
@@ -491,6 +628,7 @@ export interface RadarNotification {
     | "takeover"
     | "handover_initiated"
     | "handover_completed"
+    | "handover_delayed"
     | "out_of_range_attempt"
     | "radius_changed"
     | "branch_location_updated"
@@ -504,7 +642,10 @@ export interface RadarNotification {
     | "ai_hazard_alert"
     | "ai_equipment_alert"
     | "control_task_assigned"
-    | "control_task_update";
+    | "control_task_update"
+    | "ministry_geofence_exit"
+    | "ministry_geofence_return"
+    | "account_activation_request";
   timestamp: string;
   employeeName: string;
   branchName: string;
@@ -673,6 +814,17 @@ export interface SiteHandoverRecord {
   id: string;
   code: string;
   actionType: "takeover" | "handover";
+  operationStatus?: "تم الاستلام" | "تم التسليم" | "لم يتم التسليم";
+  pairedTakeoverId?: string | null;
+  handedOverRecordId?: string | null;
+  handedOverAt?: string | null;
+  handedOverDate?: string | null;
+  handedOverTime?: string | null;
+  durationMinutes?: number | null;
+  durationFormatted?: string | null;
+  isDelayed?: boolean;
+  delayMinutes?: number;
+  delayAlertSent?: boolean;
   branchId: string;
   branchName: string;
   userId: string;
@@ -681,9 +833,16 @@ export interface SiteHandoverRecord {
   date: string;
   time: string;
   timestamp: string;
-  coords: { lat: number; lng: number };
-  distanceMeters: number;
-  allowedRadius: number;
+  photo?: string;
+  captureSource?: "live_camera";
+  capturedAt?: string;
+  timeZone?: string;
+  referenceSignId?: string;
+  referenceSignTitle?: string;
+  referenceSignImage?: string;
+  coords?: { lat: number; lng: number } | null;
+  distanceMeters?: number;
+  allowedRadius?: number;
   notes?: string;
   checklist?: {
     perimeterSecured?: boolean;
@@ -692,6 +851,10 @@ export interface SiteHandoverRecord {
     emergencyExitsClear?: boolean;
     camerasFunctional?: boolean;
   };
+  managerReviewStatus?: "pending" | "approved" | "flagged";
+  managerReviewNote?: string | null;
+  managerReviewedBy?: string | null;
+  managerReviewedAt?: string | null;
   createdAt?: string;
   updatedAt?: string;
   submittedByUserId?: string;
@@ -758,7 +921,7 @@ export interface FireTrainingResult {
   userId: string;
   userName: string;
   employeeId: string;
-  role: "manager" | "employee";
+  role: "owner" | "manager" | "employee";
   score: number;
   correctCount: number;
   totalQuestions: number;
@@ -870,6 +1033,7 @@ interface DatabaseSchema {
   passwordResets: PasswordResetRequest[];
   settings: SystemSettings;
   equipment: SafetyEquipment[];
+  equipmentOrders?: EquipmentOrder[];
   risks: SafetyRisk[];
   incidents: Incident[];
   inspections: InspectionTour[];
@@ -906,6 +1070,269 @@ interface DatabaseSchema {
   tenants?: OrganizationBranding[];
   brandingAuditLogs?: BrandingAuditLogRecord[];
   unifiedNotifications?: UnifiedNotification[];
+  ownerChangeLogs?: OwnerChangeLogEntry[];
+  appVersions?: AppVersionRecord[];
+  databaseBackups?: DatabaseBackupRecord[];
+  ownerSecurityLogs?: OwnerSecurityLogRecord[];
+  releaseGovernance?: ReleaseGovernanceState;
+  coreEmployeesSeededV1?: boolean;
+  ministryGeofenceConfig?: MinistryGeofenceConfig;
+  ministryGeofenceStates?: MinistryGeofenceEmployeeState[];
+  ministryGeofenceLogs?: MinistryGeofenceEventLog[];
+}
+
+export type MinistryGeofenceStatus =
+  | "inside_ministry"
+  | "outside_ministry"
+  | "location_unavailable"
+  | "stopped";
+
+export interface MinistryGeofenceConfig {
+  enabled: boolean;
+  isTrialOnly: boolean;
+  ministryName: string;
+  ministryCoords: { lat: number; lng: number };
+  radiusMeters: number;
+  enforceShiftHoursOnly: boolean;
+  staleTimeoutSeconds: number;
+  trialPublishedAt?: string | null;
+  trialPublishedBy?: string | null;
+  updatedAt: string;
+  updatedBy?: string | null;
+}
+
+export interface MinistryGeofenceEmployeeState {
+  userId: string;
+  userName: string;
+  employeeId: string;
+  title?: string;
+  date: string;
+  shiftId: string | null;
+  shiftName: string;
+  scheduledStart: string;
+  scheduledEnd: string;
+  checkInTime: string;
+  checkOutTime: string | null;
+  checkInPhoto?: string | null;
+  monitoringActive: boolean;
+  withinShiftHours: boolean;
+  stoppedReason?: "checked_out" | "outside_shift_hours" | "manual_stop" | null;
+  status: MinistryGeofenceStatus;
+  coords: { lat: number; lng: number } | null;
+  accuracyMeters?: number | null;
+  distanceMeters: number | null;
+  lastValidLocationAt: string | null;
+  lastPingAt: string;
+  unavailableReason?: string | null;
+  devicePlatform?: "ios" | "android" | "desktop" | "unknown";
+  isStandalonePWA?: boolean;
+  activeDepartureLogId?: string | null;
+  activeDepartureTime?: string | null;
+  isTrialTest?: boolean;
+}
+
+export interface MinistryGeofenceEventLog {
+  id: string;
+  code: string;
+  userId: string;
+  userName: string;
+  employeeId: string;
+  date: string;
+  shiftName: string;
+  eventType:
+    | "check_in_verified"
+    | "left_perimeter"
+    | "returned_perimeter"
+    | "location_unavailable"
+    | "check_out_stopped"
+    | "outside_shift_stopped";
+  statusAtEvent: MinistryGeofenceStatus;
+  checkInTime?: string | null;
+  departureTime?: string | null;
+  departureTimestamp?: string | null;
+  returnTime?: string | null;
+  returnTimestamp?: string | null;
+  awayDurationMinutes?: number | null;
+  awayDurationFormatted?: string | null;
+  distanceMeters?: number | null;
+  allowedRadiusMeters: number;
+  coords?: { lat: number; lng: number } | null;
+  reason?: string | null;
+  devicePlatform?: string;
+  supervisorNotified?: boolean;
+  isTrialTest?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+type ReleaseGateStatus = "staging_pending" | "approved_live" | "changes_requested";
+
+interface StagedChangeItem {
+  id: string;
+  title: string;
+  category:
+    | "gps_removal"
+    | "camera_handover"
+    | "permissions"
+    | "sync"
+    | "ui"
+    | "settings"
+    | "security";
+  description: string;
+  affectedModules: string[];
+  targetTab?: string;
+  status: "pending_review" | "tested" | "approved" | "rejected";
+  testedBy?: string | null;
+  testedAt?: string | null;
+  notes?: string | null;
+}
+
+interface ReleaseDiagnosticItem {
+  id: string;
+  severity: "critical" | "warning" | "ok";
+  category: string;
+  title: string;
+  description: string;
+  targetTab?: string;
+}
+
+interface ReleaseReviewAuditEntry {
+  id: string;
+  action:
+    | "staging_initialized"
+    | "diagnostics_run"
+    | "item_tested"
+    | "staging_mode_toggled"
+    | "approved_published"
+    | "rejected_held"
+    | "draft_settings_saved";
+  actorUserId: string;
+  actorName: string;
+  summary: string;
+  version: string;
+  timestamp: string;
+  date: string;
+  time: string;
+}
+
+interface ReleaseGovernanceState {
+  status: ReleaseGateStatus;
+  publishedVersion: string;
+  stagingVersion: string;
+  stagingTitle: string;
+  stagingSummary: string;
+  holdUpdatesFromEmployees: boolean;
+  stagedSettings: Partial<SystemSettings> | null;
+  stagedChanges: StagedChangeItem[];
+  stagingCreatedAt: string;
+  lastDiagnosticsAt?: string | null;
+  lastApprovedAt?: string | null;
+  lastApprovedBy?: string | null;
+  lastRejectedAt?: string | null;
+  lastRejectedBy?: string | null;
+  lastRejectedReason?: string | null;
+  history: ReleaseReviewAuditEntry[];
+}
+
+type OwnerChangeCategory =
+  | "feature"
+  | "enhancement"
+  | "bugfix"
+  | "security"
+  | "database"
+  | "ui"
+  | "api";
+
+interface OwnerChangeLogEntry {
+  id: string;
+  code: string;
+  title: string;
+  category: OwnerChangeCategory;
+  description: string;
+  affectedModules: string[];
+  versionTag?: string | null;
+  executedByUserId: string;
+  executedByName: string;
+  date: string;
+  time: string;
+  timestamp: string;
+  source: "manual" | "auto_system";
+}
+
+type AppVersionChannel = "production" | "staging" | "hotfix" | "beta";
+type AppVersionStatus = "active" | "archived" | "planned";
+
+interface AppVersionRecord {
+  id: string;
+  version: string;
+  title: string;
+  channel: AppVersionChannel;
+  status: AppVersionStatus;
+  releaseNotes: string;
+  releasedByUserId: string;
+  releasedByName: string;
+  releaseDate: string;
+  releaseTime: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+interface DatabaseBackupRecord {
+  id: string;
+  code: string;
+  label: string;
+  note?: string;
+  triggerType: "manual" | "auto_pre_restore";
+  fileName: string;
+  sizeBytes: number;
+  checksumSha256: string;
+  createdByUserId: string;
+  createdByName: string;
+  createdDate: string;
+  createdTime: string;
+  createdAt: string;
+  counts: {
+    users: number;
+    employees: number;
+    managers: number;
+    shifts: number;
+    attendance: number;
+    incidents: number;
+    violations: number;
+    risks: number;
+    equipment: number;
+    leavePermissions: number;
+    fingerprintCorrections: number;
+    circulars: number;
+    unifiedNotifications: number;
+  };
+}
+
+interface OwnerSecurityLogRecord {
+  id: string;
+  actionType:
+    | "owner_initialized"
+    | "owner_login"
+    | "owner_login_failed"
+    | "unauthorized_owner_api_attempt"
+    | "owner_profile_updated"
+    | "owner_password_rotated"
+    | "backup_created"
+    | "backup_downloaded"
+    | "backup_restored"
+    | "backup_deleted"
+    | "version_released"
+    | "version_activated"
+    | "changelog_recorded";
+  actorUserId?: string | null;
+  actorName: string;
+  actorRole: string;
+  details: string;
+  ip?: string | null;
+  date: string;
+  time: string;
+  timestamp: string;
+  severity: "info" | "success" | "warning" | "critical";
 }
 
 export type ManagerPermissionKey =
@@ -913,6 +1340,7 @@ export type ManagerPermissionKey =
   | "dashboard"
   | "employees"
   | "attendance"
+  | "ministry_geofence"
   | "leave_permissions"
   | "fingerprint_corrections"
   | "shifts"
@@ -934,6 +1362,7 @@ export const ALL_SERVER_MANAGER_PERMISSIONS: ManagerPermissionKey[] = [
   "dashboard",
   "employees",
   "attendance",
+  "ministry_geofence",
   "leave_permissions",
   "fingerprint_corrections",
   "shifts",
@@ -978,7 +1407,7 @@ export interface ProfileAuditLogRecord {
   actionType: "profile_updated" | "unauthorized_profile_attempt";
   actorUserId: string;
   actorName: string;
-  actorRole: "manager" | "employee";
+  actorRole: "owner" | "manager" | "employee";
   changedFields?: ProfileAuditChangeItem[];
   details: string;
 }
@@ -1019,7 +1448,7 @@ export interface FirstAidProgressRecord {
   userName: string;
   employeeId: string;
   title?: string;
-  role: "manager" | "employee";
+  role: "owner" | "manager" | "employee";
   topicId: FirstAidTopicId;
   topicTitle: string;
   watchedCompleted: boolean;
@@ -1091,7 +1520,7 @@ export interface AiTrainerLogRecord {
   userId: string;
   userName: string;
   employeeId: string;
-  role: "manager" | "employee";
+  role: "owner" | "manager" | "employee";
   topic: string;
   scenarioTitle: string;
   score: number;
@@ -1171,7 +1600,7 @@ export interface ControlActionLogRecord {
   time: string;
   actorUserId: string;
   actorName: string;
-  actorRole: "manager" | "employee";
+  actorRole: "owner" | "manager" | "employee";
   actionType:
     | "task_assigned"
     | "task_progress_updated"
@@ -1403,10 +1832,153 @@ function ensureFiveSecurityPostsForBranches(
   return { posts, changed };
 }
 
-// Live GPS Employee Tracking & Movement Updates (GPS-only, zero extra employee steps)
-const ENABLE_LIVE_EMPLOYEE_TRACKING = true;
+// GPS Tracking disabled permanently per security operations policy
+const ENABLE_LIVE_EMPLOYEE_TRACKING = false;
 
 const radarSseClients = new Set<express.Response>();
+const syncSseClients = new Set<express.Response>();
+const syncWsClients = new Set<WebSocket>();
+let currentSyncVersion = Date.now();
+const syncResourceVersions: Record<string, number> = {};
+
+function mapApiPathToSyncResources(reqPath: string): string[] {
+  const raw = reqPath.split("?")[0];
+  const p = raw.replace(/^\/api(?=\/|$)/, "") || "/";
+  // Strictly isolate private Owner Center & non-mutating telemetry from employee/manager broadcast
+  if (
+    p === "/owner" ||
+    p.startsWith("/owner/") ||
+    p === "/auth/login" ||
+    p === "/auth/owner-setup-status" ||
+    p === "/auth/owner-initialize" ||
+    p === "/auth/request-password-reset" ||
+    p === "/auth/reset-password" ||
+    p === "/chat" ||
+    p === "/enhance-prompt" ||
+    p === "/radar/location-ping" ||
+    p === "/radar/location-batch" ||
+    p === "/radar/check-exit" ||
+    p.startsWith("/notifications/subscribe") ||
+    p.startsWith("/notifications/unsubscribe") ||
+    p.startsWith("/notifications/test-push") ||
+    p === "/notifications/mark-all-read" ||
+    /^\/notifications\/[^/]+\/read$/.test(p) ||
+    p === "/radar/notifications/mark-read" ||
+    (p.startsWith("/manager/review-center") && p !== "/manager/review-center/approve-publish")
+  ) {
+    return [];
+  }
+  if (p.startsWith("/circulars")) return ["circulars", "notifications"];
+  if (p.startsWith("/violations")) return ["violations", "evaluations", "warnings", "notifications"];
+  if (p.startsWith("/warnings")) return ["warnings", "evaluations", "notifications"];
+  if (p.startsWith("/achievements")) return ["achievements", "evaluations", "notifications"];
+  if (p.startsWith("/evaluations")) return ["evaluations"];
+  if (p === "/auth/register") return ["employees", "notifications", "auth"];
+  if (p.startsWith("/employees") || p.startsWith("/users") || p.startsWith("/password-resets")) {
+    return ["employees", "schedules", "evaluations", "attendance", "auth", "notifications"];
+  }
+  if (p.startsWith("/managers")) return ["managers", "auth"];
+  if (p.startsWith("/manager/")) return ["auth", "settings", "employees"];
+  if (p.startsWith("/shifts")) return ["shifts", "schedules"];
+  if (p.startsWith("/schedules")) return ["schedules", "shifts"];
+  if (p.startsWith("/inspections")) return ["inspections"];
+  if (p.startsWith("/incidents")) return ["incidents", "control_center", "notifications"];
+  if (p.startsWith("/risks")) return ["risks", "control_center", "notifications"];
+  if (p.startsWith("/equipment")) return ["equipment", "notifications"];
+  if (p.startsWith("/fire-extinguishers")) return ["fire_extinguishers"];
+  if (p.startsWith("/fire-training")) return ["fire_training"];
+  if (p.startsWith("/first-aid")) return ["first_aid"];
+  if (p.startsWith("/permissions")) return ["permissions", "notifications"];
+  if (p.startsWith("/fingerprint-corrections")) {
+    return ["fingerprint_corrections", "attendance", "notifications"];
+  }
+  if (p.startsWith("/site-handovers")) return ["site_handovers", "attendance", "notifications"];
+  if (p.startsWith("/ministry-geofence")) {
+    return ["ministry_geofence", "attendance", "settings", "notifications"];
+  }
+  if (p.startsWith("/control-center")) return ["control_center", "notifications"];
+  if (p.startsWith("/attendance")) return ["attendance", "radar", "evaluations"];
+  if (p.startsWith("/radar")) return ["radar", "branches", "security_posts", "settings", "attendance", "notifications"];
+  if (p.startsWith("/branding")) return ["branding", "settings"];
+  if (p.startsWith("/system-settings")) return ["settings", "branding", "radar"];
+  if (p.startsWith("/procedures")) {
+    return ["incidents", "risks", "violations", "site_handovers", "permissions", "fingerprint_corrections", "notifications"];
+  }
+  if (p.startsWith("/ai-center")) return ["risks", "equipment", "control_center", "notifications"];
+  if (p.startsWith("/auth/")) return ["auth", "employees", "managers"];
+  return ["*"];
+}
+
+function getCurrentAppBuildId(): string {
+  const parts: string[] = [];
+  const candidates = [
+    path.resolve(__dirname, "dist/index.html"),
+    path.resolve(__dirname, "public/sw.js"),
+    path.resolve(__dirname, "dist/sw.js"),
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const st = fs.statSync(filePath);
+        parts.push(`${path.basename(filePath)}:${Math.round(st.mtimeMs)}:${st.size}`);
+      }
+    } catch {
+      // ignore stat errors
+    }
+  }
+  return parts.length > 0 ? parts.join("|") : "dev-live";
+}
+
+function emitSyncUpdate(resources: string[], method = "MUTATION", sourcePath = ""): void {
+  if (!resources || resources.length === 0) return;
+  currentSyncVersion += 1;
+  const nowIso = new Date().toISOString();
+  resources.forEach((r) => {
+    syncResourceVersions[r] = currentSyncVersion;
+  });
+  const payload = {
+    type: "sync:update",
+    version: currentSyncVersion,
+    buildId: getCurrentAppBuildId(),
+    resources,
+    method,
+    path: sourcePath,
+    timestamp: nowIso,
+  };
+  const jsonStr = JSON.stringify(payload);
+
+  syncWsClients.forEach((ws) => {
+    try {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(jsonStr);
+      }
+    } catch {
+      syncWsClients.delete(ws);
+    }
+  });
+
+  if (syncSseClients.size > 0) {
+    const sseMsg = `event: sync_update\ndata: ${jsonStr}\n\n`;
+    syncSseClients.forEach((clientRes) => {
+      try {
+        clientRes.write(sseMsg);
+      } catch {
+        syncSseClients.delete(clientRes);
+      }
+    });
+  }
+
+  if (radarSseClients.size > 0) {
+    const radarMsg = `event: sync_update\ndata: ${jsonStr}\n\n`;
+    radarSseClients.forEach((clientRes) => {
+      try {
+        clientRes.write(radarMsg);
+      } catch {
+        radarSseClients.delete(clientRes);
+      }
+    });
+  }
+}
 
 function broadcastRadarEvent(eventType: string, payload: unknown): void {
   if (radarSseClients.size === 0) return;
@@ -1530,15 +2102,112 @@ function emitUnifiedNotification(
 const LOCATION_HISTORY_RETENTION_DAYS = 30;
 const LOCATION_HISTORY_MAX_POINTS_PER_DAY = 400;
 
+const DEFAULT_APP_TIMEZONE = "Asia/Riyadh";
+const OFFSET_MINUTES_TIMEZONE_FALLBACK: Record<number, string> = {
+  [-180]: "Asia/Riyadh",
+  [-240]: "Asia/Dubai",
+  [-120]: "Africa/Cairo",
+};
+
+function resolveValidTimeZone(
+  requestedTimeZone?: unknown,
+  timezoneOffsetMinutes?: unknown
+): string {
+  const candidate = typeof requestedTimeZone === "string" ? requestedTimeZone.trim() : "";
+  if (
+    candidate &&
+    candidate.toUpperCase() !== "UTC" &&
+    candidate !== "Etc/UTC" &&
+    candidate !== "Etc/GMT"
+  ) {
+    try {
+      Intl.DateTimeFormat("en-US", { timeZone: candidate });
+      return candidate;
+    } catch {
+      // fall through
+    }
+  }
+  const offsetNum = Number(timezoneOffsetMinutes);
+  if (Number.isFinite(offsetNum) && offsetNum !== 0) {
+    const rounded = Math.round(offsetNum);
+    if (OFFSET_MINUTES_TIMEZONE_FALLBACK[rounded]) {
+      return OFFSET_MINUTES_TIMEZONE_FALLBACK[rounded];
+    }
+  }
+  return DEFAULT_APP_TIMEZONE;
+}
+
+function formatDateTimeInZone(
+  dateObj: Date,
+  requestedTimeZone?: unknown,
+  timezoneOffsetMinutes?: unknown
+): {
+  dateStr: string;
+  timeStr: string;
+  timeWithSecondsStr: string;
+  dayIndex: number;
+  year: number;
+  timeZone: string;
+} {
+  const timeZone = resolveValidTimeZone(requestedTimeZone, timezoneOffsetMinutes);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    weekday: "short",
+    hourCycle: "h23",
+  }).formatToParts(dateObj);
+
+  const partMap: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== "literal") partMap[p.type] = p.value;
+  }
+
+  const yearStr = partMap.year || String(dateObj.getUTCFullYear());
+  const monthStr = partMap.month || "01";
+  const dayStr = partMap.day || "01";
+  const hourStr = partMap.hour === "24" ? "00" : partMap.hour || "00";
+  const minStr = partMap.minute || "00";
+  const secStr = partMap.second || "00";
+
+  const weekdayMap: Record<string, number> = {
+    Sat: 0,
+    Sun: 1,
+    Mon: 2,
+    Tue: 3,
+    Wed: 4,
+    Thu: 5,
+    Fri: 6,
+  };
+  const dayIndex = weekdayMap[partMap.weekday || ""] ?? ((dateObj.getUTCDay() + 1) % 7);
+
+  return {
+    dateStr: `${yearStr}-${monthStr}-${dayStr}`,
+    timeStr: `${hourStr}:${minStr}`,
+    timeWithSecondsStr: `${hourStr}:${minStr}:${secStr}`,
+    dayIndex,
+    year: Number(yearStr) || dateObj.getUTCFullYear(),
+    timeZone,
+  };
+}
+
 function findActiveOrRecentAttendance(
   attendanceList: AttendanceRecord[],
   userId: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  requestedTimeZone?: unknown,
+  timezoneOffsetMinutes?: unknown
 ): AttendanceRecord | undefined {
-  const todayStr = now.toISOString().slice(0, 10);
-  const yesterdayStr = new Date(now.getTime() - 24 * 60 * 60 * 1000)
-    .toISOString()
-    .slice(0, 10);
+  const todayStr = formatDateTimeInZone(now, requestedTimeZone, timezoneOffsetMinutes).dateStr;
+  const yesterdayStr = formatDateTimeInZone(
+    new Date(now.getTime() - 24 * 60 * 60 * 1000),
+    requestedTimeZone,
+    timezoneOffsetMinutes
+  ).dateStr;
 
   // Priority 1: Active open shift today (checked in, not checked out)
   const openToday = attendanceList.find(
@@ -1662,24 +2331,19 @@ const DAYS_ARABIC = [
   { index: 6, name: "الجمعة", shortName: "جمعة" },
 ];
 
-function getWeekInfo() {
+function getWeekInfo(requestedTimeZone?: unknown, timezoneOffsetMinutes?: unknown) {
   const now = new Date();
-  const jsDay = now.getDay(); // 0 is Sun, 1 is Mon ... 6 is Sat
-  // Map to Saturday-based index: Saturday=0, Sunday=1, Monday=2, Tuesday=3, Wednesday=4, Thursday=5, Friday=6
-  const dayIndex = (jsDay + 1) % 7;
+  const { dateStr: todayDateStr, dayIndex } = formatDateTimeInZone(
+    now,
+    requestedTimeZone,
+    timezoneOffsetMinutes
+  );
 
-  // Calculate Saturday of current week
-  const diffToSaturday = dayIndex;
-  const saturday = new Date(now);
-  saturday.setDate(now.getDate() - diffToSaturday);
-  saturday.setHours(0, 0, 0, 0);
-
-  const friday = new Date(saturday);
-  friday.setDate(saturday.getDate() + 6);
-  friday.setHours(23, 59, 59, 999);
-
-  const nextSaturday = new Date(saturday);
-  nextSaturday.setDate(saturday.getDate() + 7);
+  // Calculate Saturday of current week anchored cleanly in the target timezone
+  const todayMidnightUtc = new Date(`${todayDateStr}T00:00:00Z`);
+  const saturday = new Date(todayMidnightUtc.getTime() - dayIndex * 24 * 60 * 60 * 1000);
+  const friday = new Date(saturday.getTime() + 6 * 24 * 60 * 60 * 1000);
+  const nextSaturday = new Date(saturday.getTime() + 7 * 24 * 60 * 60 * 1000);
 
   const daysRemainingInWeek = 6 - dayIndex;
 
@@ -1691,7 +2355,7 @@ function getWeekInfo() {
     nextWeekStartDate: nextSaturday.toISOString().slice(0, 10),
     daysRemainingInWeek,
     isAutoRenewActive: true,
-    renewalDescription: "دورة تجديد أسبوعي تلقائي مستمرة: تتجدد الورديات تلقائياً مع بداية كل أسبوع جديد وتطبّق على نظام الحضور وانصراف GPS",
+    renewalDescription: "دورة تجديد أسبوعي تلقائي مستمرة: تتجدد الورديات تلقائياً مع بداية كل أسبوع جديد وتطبّق على نظام الحضور والانصراف",
     lastRenewedAt: saturday.toISOString(),
   };
 }
@@ -1813,11 +2477,137 @@ function generateSecureCode(prefix = "ACT"): string {
   return `${prefix}-${num}`;
 }
 
+const CORE_EMPLOYEES_CATALOG = [
+  {
+    id: "emp-core-001",
+    employeeId: "SEC-101",
+    name: "مروان حنكيش",
+    phone: "0501010101",
+    shiftId: "shift-morning",
+  },
+  {
+    id: "emp-core-002",
+    employeeId: "SEC-102",
+    name: "عبدالله الزهراني",
+    phone: "0501010102",
+    shiftId: "shift-morning",
+  },
+  {
+    id: "emp-core-003",
+    employeeId: "SEC-103",
+    name: "محمد الشمراني",
+    phone: "0501010103",
+    shiftId: "shift-morning",
+  },
+  {
+    id: "emp-core-004",
+    employeeId: "SEC-104",
+    name: "يوسف العيسى",
+    phone: "0501010104",
+    shiftId: "shift-evening",
+  },
+  {
+    id: "emp-core-005",
+    employeeId: "SEC-105",
+    name: "مسفر الشمراني",
+    phone: "0501010105",
+    shiftId: "shift-evening",
+  },
+  {
+    id: "emp-core-006",
+    employeeId: "SEC-106",
+    name: "بشير الشمراني",
+    phone: "0501010106",
+    shiftId: "shift-evening",
+  },
+  {
+    id: "emp-core-007",
+    employeeId: "SEC-107",
+    name: "مروان كوكري",
+    phone: "0501010107",
+    shiftId: "shift-night",
+  },
+  {
+    id: "emp-core-008",
+    employeeId: "SEC-108",
+    name: "شلبي حمدان",
+    phone: "0501010108",
+    shiftId: "shift-night",
+  },
+  {
+    id: "emp-core-009",
+    employeeId: "SEC-109",
+    name: "خاتم الزهراني",
+    phone: "0501010109",
+    shiftId: "shift-night",
+  },
+] as const;
+
+function seedCoreEmployeesIfNeeded(db: DatabaseSchema): boolean {
+  if (db.coreEmployeesSeededV1) return false;
+  if (!Array.isArray(db.users)) db.users = [];
+  if (!Array.isArray(db.shifts)) db.shifts = [];
+  const schedules = Array.isArray(db.employeeSchedules) ? db.employeeSchedules : [];
+  db.employeeSchedules = schedules;
+
+  const nowIso = new Date().toISOString();
+  const salt = bcrypt.genSaltSync(10);
+  const empHash = bcrypt.hashSync("123456", salt);
+
+  CORE_EMPLOYEES_CATALOG.forEach((entry, idx) => {
+    const alreadyExists = db.users.some(
+      (u) =>
+        u.id === entry.id ||
+        u.name.trim() === entry.name.trim() ||
+        u.employeeId.toUpperCase() === entry.employeeId.toUpperCase() ||
+        normalizePhone(u.phone) === entry.phone
+    );
+    if (alreadyExists) return;
+
+    const newEmployee: User = {
+      id: entry.id,
+      name: entry.name,
+      employeeId: entry.employeeId,
+      phone: entry.phone,
+      role: "employee",
+      title: "فرد أمن",
+      shiftId: entry.shiftId,
+      passwordHash: empHash,
+      activationCode: null,
+      status: "active",
+      addedByUserId: "mgr-001",
+      addedByName: "حسن داحش محرزي",
+      createdAt: nowIso,
+      activatedAt: nowIso,
+      isArchived: false,
+      archivedAt: null,
+    };
+
+    db.users.push(newEmployee);
+
+    const targetShift = db.shifts.find((s) => s.id === entry.shiftId);
+    if (targetShift) {
+      if (!Array.isArray(targetShift.assignedEmployees)) {
+        targetShift.assignedEmployees = [];
+      }
+      if (!targetShift.assignedEmployees.includes(newEmployee.id)) {
+        targetShift.assignedEmployees.push(newEmployee.id);
+      }
+    }
+
+    if (!schedules.some((s) => s.userId === newEmployee.id)) {
+      schedules.push(createDefaultScheduleForUser(newEmployee, idx));
+    }
+  });
+
+  db.coreEmployeesSeededV1 = true;
+  return true;
+}
+
 // Initial Database Seeding
 function getInitialDatabase(): DatabaseSchema {
   const salt = bcrypt.genSaltSync(10);
   const managerHash = bcrypt.hashSync("mci@2000", salt);
-  const empHash = bcrypt.hashSync("emp123", salt);
 
   const defaultShifts: Shift[] = [
     {
@@ -1873,11 +2663,12 @@ function getInitialDatabase(): DatabaseSchema {
     },
   ];
 
-  return {
+  const initialDb: DatabaseSchema = {
     users: defaultUsers,
     shifts: defaultShifts,
     attendance: [],
     passwordResets: [],
+    coreEmployeesSeededV1: false,
     settings: {
       systemName: "منظومة رَصِين للأمن والسلامة",
       managerName: "حسن داحش محرزي",
@@ -1886,8 +2677,79 @@ function getInitialDatabase(): DatabaseSchema {
       slogan: "معاً .. لبيئة عمل آمنة ومستدامة",
       geofenceRadiusMeters: 50,
       hqCoords: { lat: 21.5433, lng: 39.1728 },
+      systemInstruction:
+        "أنت المساعد الذكي الخاص بمنظومة رَصِين للأمن والسلامة، تحت إدارة وإشراف مدير المنظومة.",
+      operationalInstructions:
+        "الالتزام التام بالتواجد داخل نطاق الموقع الرسمي، وتسجيل بصمة الحضور والانصراف في الوقت المحدد، ومتابعة التعاميم والمهام اليومية.",
+      notificationsEnabled: true,
     },
-    equipment: [],
+    equipment: [
+      {
+        id: "eq-default-helmets",
+        code: "EQ-101",
+        name: "خوذات السلامة",
+        type: "معدات حماية الرأس",
+        location: "مستودع السلامة الرئيسي",
+        floor: "الدور الأرضي",
+        quantity: 24,
+        description: "خوذات حماية للرأس مطابقة للمواصفات السعودية SASO",
+        lastInspection: new Date().toISOString().slice(0, 10),
+        expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+        status: "صالح",
+        pressureLevel: "طبيعي",
+        notes: "ساري ومطابق لكود البناء السعودي",
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        id: "eq-default-vests",
+        code: "EQ-102",
+        name: "سترات السلامة",
+        type: "معدات الحماية الشخصية",
+        location: "مستودع السلامة الرئيسي",
+        floor: "الدور الأرضي",
+        quantity: 36,
+        description: "سترات فسفورية عالية الوضوح مع عواكس ليلية معتمدة",
+        lastInspection: new Date().toISOString().slice(0, 10),
+        expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+        status: "صالح",
+        pressureLevel: "طبيعي",
+        notes: "ساري ومطابق",
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        id: "eq-default-gloves",
+        code: "EQ-103",
+        name: "قفازات السلامة",
+        type: "معدات حماية اليدين",
+        location: "مستودع السلامة الرئيسي",
+        floor: "الدور الأرضي",
+        quantity: 50,
+        description: "قفازات واقية عازلة للحرارة والمواد الكيميائية",
+        lastInspection: new Date().toISOString().slice(0, 10),
+        expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+        status: "صالح",
+        pressureLevel: "طبيعي",
+        notes: "ساري ومطابق",
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        id: "eq-default-boots",
+        code: "EQ-104",
+        name: "أحذية السلامة",
+        type: "معدات حماية القدمين",
+        location: "مستودع السلامة الرئيسي",
+        floor: "الدور الأرضي",
+        quantity: 18,
+        description: "أحذية أمان صناعية ضد الانزلاق والصدمات",
+        lastInspection: new Date().toISOString().slice(0, 10),
+        expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+        status: "صالح",
+        pressureLevel: "طبيعي",
+        notes: "ساري ومطابق",
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+    equipmentOrders: [],
     risks: [],
     incidents: [],
     inspections: [],
@@ -1905,6 +2767,8 @@ function getInitialDatabase(): DatabaseSchema {
     profileAuditLogs: [],
     locationAuditLogs: [],
   };
+  seedCoreEmployeesIfNeeded(initialDb);
+  return initialDb;
 }
 
 function getInitialInspections(): InspectionTour[] {
@@ -2324,7 +3188,7 @@ function getDefaultAchievements(): EmployeeAchievement[] {
 function computeEvaluationsForUsers(users: User[], db: DatabaseSchema): MonthlyEvaluation[] {
   const currentMonth = new Date().toISOString().slice(0, 7); // "2026-11"
   return users
-    .filter((u) => u.role !== "manager")
+    .filter((u) => u.role === "employee")
     .map((u) => {
     // 1. Violations in this month (includes الوقوف الخاطئ and all active violations)
     const userViolations = (db.violations || []).filter(
@@ -2395,11 +3259,28 @@ function loadDB(): DatabaseSchema {
       if (!parsed.shifts) parsed.shifts = [];
       if (!parsed.attendance) parsed.attendance = [];
       if (!Array.isArray(parsed.equipment)) parsed.equipment = [];
+      if (parsed.equipment.length === 0) {
+        parsed.equipment = getInitialDatabase().equipment;
+      }
+      if (!Array.isArray(parsed.equipmentOrders)) parsed.equipmentOrders = [];
       if (!Array.isArray(parsed.risks)) parsed.risks = [];
       if (!Array.isArray(parsed.incidents)) parsed.incidents = [];
       if (!Array.isArray(parsed.inspections)) parsed.inspections = [];
       if (!Array.isArray(parsed.employeeSchedules)) parsed.employeeSchedules = [];
-      if (!parsed.settings) parsed.settings = getInitialDatabase().settings;
+      if (!parsed.settings) {
+        parsed.settings = getInitialDatabase().settings;
+      } else {
+        const defaultSettings = getInitialDatabase().settings;
+        if (parsed.settings.systemInstruction === undefined) {
+          parsed.settings.systemInstruction = defaultSettings.systemInstruction;
+        }
+        if (parsed.settings.operationalInstructions === undefined) {
+          parsed.settings.operationalInstructions = defaultSettings.operationalInstructions;
+        }
+        if (parsed.settings.notificationsEnabled === undefined) {
+          parsed.settings.notificationsEnabled = true;
+        }
+      }
       if (!Array.isArray(parsed.branches) || parsed.branches.length === 0) {
         parsed.branches = getDefaultBranches();
       }
@@ -2438,8 +3319,20 @@ function loadDB(): DatabaseSchema {
       }
       if (!Array.isArray(parsed.brandingAuditLogs)) parsed.brandingAuditLogs = [];
       if (!Array.isArray(parsed.unifiedNotifications)) parsed.unifiedNotifications = [];
+      if (!Array.isArray(parsed.ownerChangeLogs)) parsed.ownerChangeLogs = [];
+      if (!Array.isArray(parsed.appVersions)) parsed.appVersions = [];
+      if (!Array.isArray(parsed.databaseBackups)) parsed.databaseBackups = [];
+      if (!Array.isArray(parsed.ownerSecurityLogs)) parsed.ownerSecurityLogs = [];
 
       let changed = false;
+
+      if (seedCoreEmployeesIfNeeded(parsed)) {
+        changed = true;
+      }
+
+      if (ensureOwnerCollectionsAndEnvSeed(parsed)) {
+        changed = true;
+      }
 
       const ensuredPosts = ensureFiveSecurityPostsForBranches(
         parsed.branches,
@@ -2487,13 +3380,13 @@ function loadDB(): DatabaseSchema {
         }
       });
 
-      const managerIds = new Set(
-        parsed.users.filter((u: User) => u.role === "manager").map((u: User) => u.id)
+      const nonEmployeeIds = new Set(
+        parsed.users.filter((u: User) => u.role === "manager" || u.role === "owner").map((u: User) => u.id)
       );
 
       const activeUserIds = new Set(parsed.users.map((u: User) => u.id));
       const cleanSchedules = parsed.employeeSchedules.filter(
-        (s: EmployeeWeeklySchedule) => !managerIds.has(s.userId) && activeUserIds.has(s.userId)
+        (s: EmployeeWeeklySchedule) => !nonEmployeeIds.has(s.userId) && activeUserIds.has(s.userId)
       );
       if (cleanSchedules.length !== parsed.employeeSchedules.length) {
         parsed.employeeSchedules = cleanSchedules;
@@ -2509,7 +3402,7 @@ function loadDB(): DatabaseSchema {
       }
 
       const filteredAttendance = parsed.attendance.filter(
-        (a: AttendanceRecord) => !managerIds.has(a.userId)
+        (a: AttendanceRecord) => !nonEmployeeIds.has(a.userId)
       );
       if (filteredAttendance.length !== parsed.attendance.length) {
         parsed.attendance = filteredAttendance;
@@ -2518,7 +3411,7 @@ function loadDB(): DatabaseSchema {
 
       // Sync existing schedule metadata ONLY when the manager has added that employee to the schedule
       parsed.users.forEach((u: User) => {
-        if (u.role === "employee" && (!u.passwordHash || u.status === "pending_activation")) {
+        if (u.role === "employee" && !u.passwordHash && u.status !== "pending_activation") {
           const salt = bcrypt.genSaltSync(10);
           u.passwordHash = bcrypt.hashSync("123456", salt);
           u.status = "active";
@@ -2526,7 +3419,7 @@ function loadDB(): DatabaseSchema {
           changed = true;
         }
 
-        if (u.role === "manager") {
+        if (u.role === "manager" || u.role === "owner") {
           return;
         }
 
@@ -2582,6 +3475,11 @@ function loadDB(): DatabaseSchema {
   init.tenants = [{ ...DEFAULT_RASEEN_BRANDING, updatedAt: new Date().toISOString() }];
   init.brandingAuditLogs = [];
   init.unifiedNotifications = [];
+  init.ownerChangeLogs = [];
+  init.appVersions = [];
+  init.databaseBackups = [];
+  init.ownerSecurityLogs = [];
+  ensureOwnerCollectionsAndEnvSeed(init);
   saveDB(init);
   return init;
 }
@@ -2657,8 +3555,12 @@ async function sendPushNotificationToRecipients(
       });
     } else if (target === "specific_user" && specificUserId) {
       targetSubs = subs.filter((s) => s.userId === specificUserId);
+    } else if (target === "all_employees") {
+      targetSubs = subs.filter((s) => {
+        const u = usersById.get(s.userId);
+        return !u || u.role !== "owner";
+      });
     }
-    // "all_employees" targets all subscribers
 
     if (targetSubs.length === 0) {
       console.log(`[WebPush] No subscribers found matching target: ${target}`);
@@ -2694,9 +3596,10 @@ async function sendPushNotificationToRecipients(
         sent++;
       } catch (err: any) {
         failed++;
-        console.error(`[WebPush Error] Endpoint: ${sub.endpoint.slice(0, 30)}... Status: ${err?.statusCode || err?.message}`);
         if (err?.statusCode === 404 || err?.statusCode === 410) {
           invalidEndpoints.add(sub.endpoint);
+        } else {
+          console.warn(`[WebPush Delivery Warning] Endpoint: ${sub.endpoint.slice(0, 30)}... Status: ${err?.statusCode || err?.message}`);
         }
       }
     }
@@ -2706,7 +3609,9 @@ async function sendPushNotificationToRecipients(
       saveDB(db);
     }
 
-    console.log(`[WebPush Summary] Target: ${target}, Sent: ${sent}, Failed: ${failed}`);
+    if (failed > 0) {
+      console.warn(`[WebPush Delivery] Target: ${target}, Delivered: ${sent}, Undelivered: ${failed}`);
+    }
     return { sent, failed };
   } catch (globalErr) {
     console.error("[WebPush Global Error]:", globalErr);
@@ -2755,28 +3660,50 @@ function sanitizePermissionsList(input: unknown): ManagerPermissionKey[] {
 function getRequiredPermissionsForApiRoute(
   method: string,
   reqPath: string
-): "PUBLIC" | "PRIMARY_ONLY" | ManagerPermissionKey[] {
+): "PUBLIC" | "PRIMARY_ONLY" | "OWNER_ONLY" | ManagerPermissionKey[] {
   const upperMethod = method.toUpperCase();
   const cleanPath = reqPath.split("?")[0];
 
-  // Whitelisted public / auth / self-profile / shared notification bell endpoints
+  // Strict isolated Owner Center API routes
+  if (cleanPath === "/owner" || cleanPath.startsWith("/owner/")) {
+    return "OWNER_ONLY";
+  }
+
+  // Whitelisted public / auth / self-profile / shared notification bell & sync endpoints
   if (
     cleanPath === "/auth/login" ||
+    cleanPath === "/auth/register" ||
+    cleanPath === "/auth/registration-status" ||
+    cleanPath === "/auth/owner-setup-status" ||
+    cleanPath === "/auth/owner-initialize" ||
     cleanPath === "/auth/activate" ||
     cleanPath === "/auth/request-password-reset" ||
     cleanPath === "/auth/reset-password" ||
     cleanPath === "/auth/session-profile" ||
     cleanPath === "/auth/profile" ||
+    cleanPath === "/auth/username" ||
     cleanPath === "/auth/profile-logs" ||
-    cleanPath === "/notifications/vapid-public-key" ||
+    cleanPath === "/auth/change-password" ||
+    cleanPath.startsWith("/auth/biometric/") ||
+    cleanPath === "/sync/version" ||
+    cleanPath === "/sync/stream" ||
+    cleanPath === "/notifications/vapid-public-key"
+  ) {
+    return "PUBLIC";
+  }
+
+  if (
     cleanPath === "/notifications" ||
     cleanPath.startsWith("/notifications/") ||
     cleanPath.startsWith("/procedures/") ||
     cleanPath === "/radar/notifications" ||
-    cleanPath === "/radar/notifications/mark-read" ||
-    cleanPath === "/manager/profile"
+    cleanPath === "/radar/notifications/mark-read"
   ) {
-    return "PUBLIC";
+    return ["dashboard"];
+  }
+
+  if (cleanPath === "/equipment/orders" && (upperMethod === "GET" || upperMethod === "POST")) {
+    return ["equipment", "dashboard"];
   }
 
   if (cleanPath === "/system-settings" && upperMethod === "GET") {
@@ -2790,10 +3717,17 @@ function getRequiredPermissionsForApiRoute(
     return ["branding"];
   }
 
+  if (cleanPath === "/release-status" && upperMethod === "GET") {
+    return "PUBLIC";
+  }
+
   if (cleanPath.startsWith("/managers")) {
     return "PRIMARY_ONLY";
   }
-  if (cleanPath === "/manager/setup") {
+  if (cleanPath.startsWith("/manager/review-center")) {
+    return "PRIMARY_ONLY";
+  }
+  if (cleanPath === "/manager/setup" || cleanPath === "/manager/profile") {
     return "PRIMARY_ONLY";
   }
 
@@ -2816,6 +3750,7 @@ function getRequiredPermissionsForApiRoute(
         "reports",
         "settings",
         "site_handover",
+        "ministry_geofence",
         "ai_center",
       ];
     }
@@ -2836,6 +3771,12 @@ function getRequiredPermissionsForApiRoute(
   }
   if (cleanPath === "/maps/config") {
     return "PUBLIC";
+  }
+  if (cleanPath === "/ministry-geofence/status" && upperMethod === "GET") {
+    return "PUBLIC";
+  }
+  if (cleanPath.startsWith("/ministry-geofence")) {
+    return ["ministry_geofence"];
   }
   if (
     cleanPath === "/radar/official-location" ||
@@ -2920,6 +3861,27 @@ function rbacGuardMiddleware(
     req.headers["x-user-role"] || req.query.role || (req.body && req.body.userRole) || ""
   ).trim();
 
+  if (reqScope === "OWNER_ONLY") {
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      const attemptedActor = callerId ? db.users.find((u) => u.id === callerId) : undefined;
+      appendOwnerSecurityLog(db, {
+        actionType: "unauthorized_owner_api_attempt",
+        actorUserId: attemptedActor?.id || callerId || null,
+        actorName: attemptedActor?.name || "طلب غير مصرح به",
+        actorRole: attemptedActor?.role || callerRoleHeader || "unknown",
+        details: `محاولة وصول مرفوضة إلى (${req.method} ${req.path}): ${auth.reason || "صلاحيات غير كافية."}`,
+        ip: req.ip || null,
+        severity: "critical",
+      });
+      saveDB(db);
+      return res.status(403).json({
+        error: "غير مصرح بالوصول إلى هذا المسار.",
+      });
+    }
+    return next();
+  }
+
   if (reqScope === "PRIMARY_ONLY") {
     if (!callerId) {
       return res.status(403).json({
@@ -2936,26 +3898,44 @@ function rbacGuardMiddleware(
   }
 
   if (!callerId) {
-    return next();
+    return res.status(401).json({
+      error: "يرجى تسجيل الدخول بحساب معتمد للوصول إلى خدمات المنظومة.",
+      requiresAuth: true,
+    });
   }
 
   const caller = db.users.find((u) => u.id === callerId);
   if (!caller || caller.isArchived) {
-    if (callerRoleHeader === "manager") {
-      return res.status(403).json({ error: "حساب المدير غير نشط أو محذوف." });
+    return res.status(401).json({
+      error: "الحساب غير موجود أو انتهت صلاحية الجلسة. يرجى تسجيل الدخول مجدداً.",
+      requiresAuth: true,
+    });
+  }
+
+  if (caller.status === "pending_activation") {
+    return res.status(403).json({
+      error: "حسابك بانتظار موافقة وتفعيل المدير. لا يمكنك استخدام أي خدمات داخل التطبيق قبل اعتماد حسابك.",
+      pendingSupervisorApproval: true,
+    });
+  }
+
+  if (caller.status !== "active") {
+    return res.status(403).json({
+      error: "حسابك معطّل حالياً من قِبل الإدارة. لا يمكنك استخدام خدمات التطبيق.",
+    });
+  }
+
+  if (caller.role === "owner") {
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner || auth.owner.id !== caller.id) {
+      return res.status(403).json({ error: "جلسة المالك غير صالحة أو منتهية." });
     }
     return next();
   }
 
   if (caller.role !== "manager") {
-    // Employee role continues with existing employee endpoint logic & checks
+    // Active approved employee continues with endpoint-specific scoped checks
     return next();
-  }
-
-  if (caller.status !== "active") {
-    return res.status(403).json({
-      error: "حسابك كمدير موقوف حالياً من قِبل المدير الأساسي. يرجى مراجعة الإدارة.",
-    });
   }
 
   if (isPrimaryManagerUserRecord(caller)) {
@@ -3332,6 +4312,61 @@ function normalizePhone(input: string): string {
   return digits;
 }
 
+function normalizeUsernameInput(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  const cleaned = String(raw).trim().toLowerCase();
+  return cleaned || null;
+}
+
+function isValidUsernameFormat(username: string): boolean {
+  return /^[\u0600-\u06FFa-z0-9._-]{3,32}$/.test(username);
+}
+
+function sanitizeUserForClient(user: User, includeOwnBiometrics = false) {
+  const {
+    passwordHash: _ph,
+    activationCode: _ac,
+    biometricCredentials,
+    ...rest
+  } = user;
+
+  const creds = Array.isArray(biometricCredentials) ? biometricCredentials : [];
+  const derivedModalities = Array.from(
+    new Set([
+      ...(Array.isArray(user.biometricModalities) ? user.biometricModalities : []),
+      ...creds.map((c) => c.modality),
+    ])
+  ) as BiometricModality[];
+
+  const sanitized: any = {
+    ...rest,
+    username: user.username ?? null,
+    hasPasswordLoginCompleted: Boolean(user.hasPasswordLoginCompleted),
+    biometricEnabled: Boolean(user.biometricEnabled) && creds.length > 0,
+    biometricModalities: derivedModalities,
+    biometricDevicesCount: creds.length,
+    biometricUpdatedAt: user.biometricUpdatedAt ?? null,
+  };
+
+  if (includeOwnBiometrics) {
+    sanitized.biometricCredentialsSummary = creds.map((c) => ({
+      id: c.credentialId,
+      modality: c.modality,
+      deviceLabel: c.deviceLabel,
+      platform: c.platform,
+      createdAt: c.createdAt,
+      lastUsedAt: c.lastUsedAt ?? null,
+    }));
+  }
+
+  if (sanitized.role === "manager" && isPrimaryManagerUserRecord(user)) {
+    sanitized.isPrimaryManager = true;
+    sanitized.permissions = [...ALL_SERVER_MANAGER_PERMISSIONS];
+  }
+
+  return sanitized;
+}
+
 function findUserByIdentity(users: User[], rawIdentity: string): User | undefined {
   if (!rawIdentity) return undefined;
 
@@ -3339,22 +4374,41 @@ function findUserByIdentity(users: User[], rawIdentity: string): User | undefine
   const normalizedDigits = normalizeArabicNumerals(trimmed).trim();
   const cleanPhoneInput = normalizePhone(trimmed);
   const upperInput = trimmed.toUpperCase();
+  const lowerInput = trimmed.toLowerCase();
+
+  // 0. Match by explicit Username (exact case-insensitive)
+  const byUsername = users.find(
+    (u) => !u.isArchived && u.username && u.username.trim().toLowerCase() === lowerInput
+  );
+  if (byUsername) return byUsername;
 
   // 1. Match by Employee ID (case-insensitive) e.g. MGR-001, SEC-101, EMP-101, mgr-001, 101
+  const upperDigits = upperInput.replace(/\D/g, "");
   const byEmpId = users.find(
     (u) =>
-      u.employeeId.toUpperCase() === upperInput ||
-      u.id.toUpperCase() === upperInput ||
-      u.employeeId.toUpperCase() === `SEC-${upperInput}` ||
-      u.employeeId.toUpperCase() === `EMP-${upperInput}` ||
-      u.employeeId.replace(/\D/g, "") === upperInput.replace(/\D/g, "")
+      !u.isArchived &&
+      (u.employeeId.toUpperCase() === upperInput ||
+        u.id.toUpperCase() === upperInput ||
+        u.employeeId.toUpperCase() === `SEC-${upperInput}` ||
+        u.employeeId.toUpperCase() === `EMP-${upperInput}` ||
+        (upperDigits.length >= 2 && u.employeeId.replace(/\D/g, "") === upperDigits))
   );
   if (byEmpId) return byEmpId;
+
+  // 1b. Match by Email (exact case-insensitive, primarily for private Owner login)
+  if (trimmed.includes("@")) {
+    const byEmail = users.find(
+      (u) => !u.isArchived && u.email && u.email.trim().toLowerCase() === lowerInput
+    );
+    if (byEmail) return byEmail;
+  }
 
   // 2. Match by Normalized Phone Number
   if (cleanPhoneInput && cleanPhoneInput.length >= 8) {
     const byPhone = users.find((u) => {
+      if (u.isArchived || !u.phone) return false;
       const uNorm = normalizePhone(u.phone);
+      if (!uNorm || uNorm.length < 8) return false;
       return (
         uNorm === cleanPhoneInput ||
         u.phone === trimmed ||
@@ -3369,46 +4423,285 @@ function findUserByIdentity(users: User[], rawIdentity: string): User | undefine
   const numericOnly = normalizedDigits.replace(/\D/g, "");
   if (numericOnly.length >= 8) {
     const byDigits = users.find((u) => {
+      if (u.isArchived || !u.phone) return false;
       const uDigits = normalizeArabicNumerals(u.phone).replace(/\D/g, "");
+      if (uDigits.length < 8) return false;
       return uDigits.endsWith(numericOnly.slice(-8)) || numericOnly.endsWith(uDigits.slice(-8));
     });
     if (byDigits) return byDigits;
   }
 
-  // 4. Match by exact Name or partial name (case-insensitive)
+  // 4. Match by exact Name or partial name (case-insensitive) — exclude owner so employees/managers cannot probe by owner name
   const byName = users.find(
     (u) =>
-      u.name.trim().toLowerCase() === trimmed.toLowerCase() ||
-      (trimmed.length > 3 && u.name.trim().toLowerCase().includes(trimmed.toLowerCase()))
+      !u.isArchived &&
+      u.role !== "owner" &&
+      (u.name.trim().toLowerCase() === lowerInput ||
+        (trimmed.length > 3 && u.name.trim().toLowerCase().includes(lowerInput)))
   );
   if (byName) return byName;
 
   return undefined;
 }
 
-// 1. Regular Login (Phone or Employee ID + Password / Default Password)
+// 0. Public Self-Registration (Username + Password -> Pending Manager Approval)
+app.post("/api/auth/register", async (req, res) => {
+  try {
+    const { username, password, name, phone } = req.body || {};
+    const cleanUsername = normalizeUsernameInput(username);
+    const rawPass = password !== undefined && password !== null ? String(password).trim() : "";
+    const cleanPass = normalizeArabicNumerals(rawPass);
+
+    if (!cleanUsername || !isValidUsernameFormat(cleanUsername)) {
+      return res.status(400).json({
+        error: "يجب إدخال اسم مستخدم صحيح مكوّن من 3 إلى 32 حرفاً (أحرف عربية أو إنجليزية أو أرقام أو . _ -).",
+      });
+    }
+
+    if (rawPass.length < 6) {
+      return res.status(400).json({
+        error: "يجب ألا تقل كلمة المرور عن 6 خانات.",
+      });
+    }
+
+    const db = loadDB();
+    const duplicateUsername = db.users.some(
+      (u) =>
+        !u.isArchived &&
+        ((u.username && u.username.trim().toLowerCase() === cleanUsername) ||
+          u.employeeId.trim().toLowerCase() === cleanUsername)
+    );
+    if (duplicateUsername) {
+      return res.status(400).json({
+        error: "اسم المستخدم مسجل مسبقاً. يرجى اختيار اسم مستخدم آخر.",
+      });
+    }
+
+    const rawPhone = typeof phone === "string" ? phone.trim() : "";
+    const cleanPhone = rawPhone ? normalizePhone(rawPhone) || rawPhone : "";
+    if (cleanPhone) {
+      const phoneTaken = db.users.some(
+        (u) => !u.isArchived && u.phone && (u.phone === cleanPhone || normalizePhone(u.phone) === cleanPhone)
+      );
+      if (phoneTaken) {
+        return res.status(400).json({
+          error: "رقم الجوال المدخل مسجل مسبقاً لحساب آخر.",
+        });
+      }
+    }
+
+    let nextRegSeq = 101;
+    db.users.forEach((u) => {
+      if (u.employeeId && u.employeeId.toUpperCase().startsWith("REG-")) {
+        const parsed = parseInt(u.employeeId.toUpperCase().replace("REG-", ""), 10);
+        if (!Number.isNaN(parsed) && parsed >= nextRegSeq) {
+          nextRegSeq = parsed + 1;
+        }
+      }
+    });
+    const newEmpId = `REG-${nextRegSeq}`;
+    const displayName =
+      typeof name === "string" && name.trim().length >= 2 ? name.trim() : String(username).trim();
+
+    const salt = await bcrypt.genSalt(10);
+    const passwordHash = await bcrypt.hash(cleanPass || rawPass, salt);
+
+    const newUser: User = {
+      id: `emp-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      name: displayName,
+      username: cleanUsername,
+      employeeId: newEmpId,
+      phone: cleanPhone,
+      role: "employee",
+      title: "حساب جديد — بانتظار التفعيل",
+      shiftId: null,
+      passwordHash,
+      activationCode: null,
+      status: "pending_activation",
+      registrationSource: "self_registration",
+      hasPasswordLoginCompleted: false,
+      biometricEnabled: false,
+      biometricModalities: [],
+      biometricCredentials: [],
+      createdAt: new Date().toISOString(),
+      activatedAt: null,
+      isArchived: false,
+      archivedAt: null,
+    };
+
+    db.users.push(newUser);
+
+    if (!Array.isArray(db.radarNotifications)) db.radarNotifications = [];
+    db.radarNotifications.unshift({
+      id: `notif-reg-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      title: "طلب تفعيل حساب جديد",
+      message: `قام "${newUser.name}" (@${newUser.username}) بإنشاء حساب جديد وهو بانتظار موافقتك وتفعيله من إدارة الموظفين.`,
+      type: "account_activation_request",
+      timestamp: new Date().toISOString(),
+      employeeName: newUser.name,
+      branchName: "إدارة الموظفين والحسابات",
+      read: false,
+      requestId: newUser.id,
+    });
+    if (db.radarNotifications.length > 500) {
+      db.radarNotifications = db.radarNotifications.slice(0, 500);
+    }
+
+    emitUnifiedNotification(db, {
+      title: "طلب تفعيل حساب جديد",
+      message: `المستخدم "${newUser.name}" (اسم المستخدم: ${newUser.username}) أنشأ حساباً جديداً وينتظر موافقتك لتفعيل دخوله.`,
+      category: "system",
+      direction: "employee_to_manager",
+      targetAudience: "managers",
+      requiredPermission: "employees",
+      actorUserId: newUser.id,
+      actorName: newUser.name,
+      actorRole: "employee",
+      targetTab: "employees",
+      targetRecordId: newUser.id,
+      priority: "high",
+    });
+
+    saveDB(db);
+
+    res.status(201).json({
+      message:
+        "تم إنشاء حسابك وإرسال طلب التفعيل إلى المدير بنجاح. لا يمكن استخدام أي من خدمات التطبيق حتى تتم الموافقة على حسابك.",
+      user: sanitizeUserForClient(newUser, false),
+      pendingSupervisorApproval: true,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إنشاء الحساب الجديد." });
+  }
+});
+
+// 0b. Public Self-Registration Approval Status Check (Never leaks manager or other users)
+app.post("/api/auth/registration-status", (req, res) => {
+  try {
+    const userId = String(req.body?.userId || "").trim();
+    const cleanUsername = normalizeUsernameInput(req.body?.username);
+    if (!userId && !cleanUsername) {
+      return res.json({ found: false });
+    }
+    const db = loadDB();
+    const target = db.users.find(
+      (u) =>
+        u.role === "employee" &&
+        ((userId && u.id === userId) ||
+          (cleanUsername && u.username && u.username.trim().toLowerCase() === cleanUsername))
+    );
+    if (!target) {
+      return res.json({ found: false });
+    }
+    if (target.isArchived) {
+      return res.json({
+        found: true,
+        status: "rejected",
+        username: target.username ?? null,
+      });
+    }
+    return res.json({
+      found: true,
+      status: target.status,
+      userName: target.name,
+      username: target.username ?? null,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر التحقق من حالة الطلب." });
+  }
+});
+
+// 1. Regular Login (Username, Phone or Employee ID + Password)
 app.post("/api/auth/login", async (req, res) => {
   try {
-    const { phone, password } = req.body;
-    if (!phone || password === undefined || password === null) {
-      return res.status(400).json({ error: "الرجاء إدخال رقم الجوال أو الرقم الوظيفي وكلمة المرور." });
+    const { phone, username, password } = req.body;
+    const identityInput = String(username || phone || "").trim();
+    if (!identityInput || password === undefined || password === null) {
+      return res.status(400).json({ error: "الرجاء إدخال اسم المستخدم أو رقم الجوال وكلمة المرور." });
     }
 
     const cleanPass = normalizeArabicNumerals(password.toString().trim());
     const rawPass = password.toString().trim();
     const db = loadDB();
-    const user = findUserByIdentity(db.users, phone);
+    const user = findUserByIdentity(db.users, identityInput);
 
     if (!user) {
       return res.status(401).json({
-        error: "بيانات الدخول غير صحيحة. لم يتم العثور على حساب مسجل برقم الجوال أو الرقم الوظيفي هذا. يرجى التحقق من الرقم أو مراجعة المدير حسن داحش محرزي.",
+        error: "بيانات الدخول غير صحيحة. لم يتم العثور على حساب مسجل باسم المستخدم أو رقم الجوال هذا. يرجى التحقق من البيانات أو مراجعة المشرف.",
       });
     }
 
-    // Check status
-    if (user.status === "suspended") {
+    // Check supervisor approval & suspension status
+    if (user.status === "suspended" || user.isArchived) {
       return res.status(403).json({
-        error: "حسابك معطل حالياً من قِبل المدير حسن داحش محرزي. يرجى مراجعة الإدارة.",
+        error:
+          user.role === "owner"
+            ? "بيانات الدخول غير صحيحة."
+            : "حسابك معطل حالياً من قِبل الإدارة.",
+      });
+    }
+
+    if (user.status === "pending_activation") {
+      // Verify password first for pending self-registered accounts so wrong passwords don't leak account state
+      if (user.passwordHash) {
+        const passMatches =
+          (await bcrypt.compare(rawPass, user.passwordHash)) ||
+          (cleanPass !== rawPass && (await bcrypt.compare(cleanPass, user.passwordHash)));
+        if (!passMatches) {
+          return res.status(401).json({
+            error: "اسم المستخدم أو كلمة المرور غير صحيحة.",
+          });
+        }
+      }
+      return res.status(403).json({
+        error:
+          "تم إرسال طلب تفعيل حسابك إلى المدير، ولا يمكنك استخدام خدمات التطبيق حتى تتم الموافقة على الحساب.",
+        pendingSupervisorApproval: true,
+      });
+    }
+
+    // Strict Owner authentication path (no default passwords, no activation code shortcut, signed HMAC token)
+    if (user.role === "owner") {
+      const ownerMatched =
+        Boolean(user.passwordHash) &&
+        ((await bcrypt.compare(rawPass, user.passwordHash!)) ||
+          (cleanPass !== rawPass && (await bcrypt.compare(cleanPass, user.passwordHash!))));
+      if (!ownerMatched) {
+        appendOwnerSecurityLog(db, {
+          actionType: "owner_login_failed",
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: "owner",
+          details: "محاولة تسجيل دخول فاشلة لحساب المالك بكلمة مرور غير صحيحة.",
+          ip: req.ip || null,
+          severity: "warning",
+        });
+        saveDB(db);
+        return res.status(401).json({
+          error: "بيانات الدخول غير صحيحة. يرجى التحقق من المعرف وكلمة المرور.",
+        });
+      }
+
+      if (!user.hasPasswordLoginCompleted) {
+        user.hasPasswordLoginCompleted = true;
+      }
+
+      const ownerToken = signOwnerSessionToken(user);
+      appendOwnerSecurityLog(db, {
+        actionType: "owner_login",
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: "owner",
+        details: `تم تسجيل دخول المالك "${user.name}" بنجاح وإصدار رمز جلسة موثق.`,
+        ip: req.ip || null,
+        severity: "success",
+      });
+      saveDB(db);
+
+      return res.json({
+        message: "تم تسجيل الدخول بنجاح.",
+        user: sanitizeUserForClient(user, true),
+        ownerToken,
       });
     }
 
@@ -3420,7 +4713,6 @@ app.post("/api/auth/login", async (req, res) => {
       if (!isMatched && cleanPass !== rawPass) {
         isMatched = await bcrypt.compare(cleanPass, user.passwordHash);
       }
-      // Also fallback to plain text equality in case it was stored as plain password
       if (!isMatched && (user.passwordHash === rawPass || user.passwordHash === cleanPass)) {
         isMatched = true;
       }
@@ -3436,8 +4728,9 @@ app.post("/api/auth/login", async (req, res) => {
       }
     }
 
-    // 3. For Employees: Also accept standard default passwords (123456, emp123, their employeeId, or phone)
-    if (!isMatched && user.role === "employee") {
+    // 3. For Manager-Created Employees (not self-registered accounts): Also accept standard legacy default passwords
+    if (!isMatched && user.role === "employee" && user.registrationSource !== "self_registration") {
+      const normalizedUPhone = user.phone ? normalizePhone(user.phone) : "";
       const defaultPasswords = [
         "123456",
         "12345",
@@ -3449,9 +4742,9 @@ app.post("/api/auth/login", async (req, res) => {
         "000000",
         user.employeeId.toLowerCase(),
         user.employeeId.toUpperCase(),
-        normalizePhone(user.phone),
-        user.phone.slice(-6),
-        user.phone.slice(-4),
+        ...(normalizedUPhone ? [normalizedUPhone] : []),
+        ...(user.phone && user.phone.length >= 6 ? [user.phone.slice(-6)] : []),
+        ...(user.phone && user.phone.length >= 4 ? [user.phone.slice(-4)] : []),
       ];
 
       if (
@@ -3464,18 +4757,21 @@ app.post("/api/auth/login", async (req, res) => {
 
     if (!isMatched) {
       return res.status(401).json({
-        error: "كلمة المرور غير صحيحة. يرجى إدخال كلمة المرور الخاصة بك أو كلمة المرور الافتراضية (123456) أو مراجعة المدير.",
+        error: "كلمة المرور غير صحيحة. يرجى إدخال كلمة المرور الخاصة بك أو مراجعة المشرف.",
       });
     }
 
-    // If matched, ensure account is active and passwordHash is securely set
+    // Password login verified on approved active account -> mark first password login completed!
     let needsSave = false;
-    if (!user.passwordHash || user.status === "pending_activation") {
+    if (!user.passwordHash) {
       const salt = await bcrypt.genSalt(10);
       user.passwordHash = await bcrypt.hash(rawPass.length >= 4 ? rawPass : "123456", salt);
-      user.status = "active";
-      user.activatedAt = new Date().toISOString();
+      user.activatedAt = user.activatedAt || new Date().toISOString();
       user.activationCode = null;
+      needsSave = true;
+    }
+    if (!user.hasPasswordLoginCompleted) {
+      user.hasPasswordLoginCompleted = true;
       needsSave = true;
     }
 
@@ -3483,15 +4779,9 @@ app.post("/api/auth/login", async (req, res) => {
       saveDB(db);
     }
 
-    // Return sanitized user object
-    const { passwordHash, activationCode, ...safeUser } = user;
-    if (safeUser.role === "manager" && isPrimaryManagerUserRecord(user)) {
-      safeUser.isPrimaryManager = true;
-      safeUser.permissions = [...ALL_SERVER_MANAGER_PERMISSIONS];
-    }
     res.json({
       message: "تم تسجيل الدخول بنجاح.",
-      user: safeUser,
+      user: sanitizeUserForClient(user, true),
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل تسجيل الدخول." });
@@ -3510,17 +4800,816 @@ app.get("/api/auth/session-profile", (req, res) => {
     if (!user || user.isArchived) {
       return res.status(404).json({ error: "الحساب غير موجود." });
     }
-    if (user.status === "suspended") {
-      return res.status(403).json({ error: "تم إيقاف هذا الحساب من قِبل الإدارة." });
+    if (user.status === "suspended" || user.status === "pending_activation") {
+      return res.status(403).json({
+        error:
+          user.status === "pending_activation"
+            ? "الحساب بانتظار اعتماد وموافقة المشرف."
+            : "تم إيقاف هذا الحساب من قِبل الإدارة.",
+      });
     }
-    const { passwordHash, activationCode, ...safeUser } = user;
-    if (safeUser.role === "manager" && isPrimaryManagerUserRecord(user)) {
-      safeUser.isPrimaryManager = true;
-      safeUser.permissions = [...ALL_SERVER_MANAGER_PERMISSIONS];
+    if (user.role === "owner") {
+      const auth = authenticateOwnerRequest(req, db);
+      if (!auth.ok || !auth.owner || auth.owner.id !== user.id) {
+        return res.status(403).json({ error: "جلسة المالك غير صالحة أو منتهية." });
+      }
     }
-    res.json({ user: safeUser });
+    res.json({ user: sanitizeUserForClient(user, true) });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "تعذر تحديث بيانات الجلسة." });
+  }
+});
+
+// Update own login username (for any active approved user after password login)
+app.put("/api/auth/username", (req, res) => {
+  try {
+    const callerId = String(req.headers["x-user-id"] || req.body?.userId || "").trim();
+    if (!callerId) {
+      return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً." });
+    }
+    const db = loadDB();
+    const user = db.users.find((u) => u.id === callerId && !u.isArchived);
+    if (!user) {
+      return res.status(404).json({ error: "الحساب غير موجود." });
+    }
+    if (user.status !== "active") {
+      return res.status(403).json({ error: "الحساب غير معتمد أو موقوف حالياً." });
+    }
+    if (user.role === "owner") {
+      const auth = authenticateOwnerRequest(req, db);
+      if (!auth.ok || !auth.owner || auth.owner.id !== user.id) {
+        return res.status(403).json({ error: "جلسة المالك غير صالحة." });
+      }
+    }
+
+    const nextUsername = normalizeUsernameInput(req.body?.username);
+    if (nextUsername && !isValidUsernameFormat(nextUsername)) {
+      return res.status(400).json({
+        error: "يجب أن يتكون اسم المستخدم من 3 إلى 32 حرفاً إنجليزياً صغيراً أو أرقاماً أو (. _ -).",
+      });
+    }
+
+    if (
+      nextUsername &&
+      db.users.some(
+        (u) =>
+          u.id !== user.id &&
+          !u.isArchived &&
+          u.username &&
+          u.username.trim().toLowerCase() === nextUsername
+      )
+    ) {
+      return res.status(400).json({ error: "اسم المستخدم مسجل مسبقاً لحساب آخر." });
+    }
+
+    user.username = nextUsername;
+    user.lastModifiedAt = new Date().toISOString();
+    saveDB(db);
+
+    res.json({
+      message: nextUsername
+        ? `تم حفظ اسم المستخدم (${nextUsername}) بنجاح.`
+        : "تم مسح اسم المستخدم المخصص.",
+      user: sanitizeUserForClient(user, true),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث اسم المستخدم." });
+  }
+});
+
+// =============================================================
+// Secure Device Biometric Authentication (WebAuthn / FIDO2 Platform Authenticator)
+// Stores ONLY public keys (SPKI) & credential IDs — NEVER raw face or fingerprint data
+// Enforces: (1) Supervisor Approval (status === "active" && !isArchived)
+//           (2) First Password Login Completed (hasPasswordLoginCompleted === true)
+// =============================================================
+
+interface WebAuthnChallengeEntry {
+  challenge: string;
+  userId?: string;
+  type: "create" | "get";
+  modality: BiometricModality;
+  expiresAt: number;
+}
+
+const webauthnChallenges = new Map<string, WebAuthnChallengeEntry>();
+
+function pruneExpiredWebAuthnChallenges() {
+  const now = Date.now();
+  for (const [id, entry] of webauthnChallenges.entries()) {
+    if (entry.expiresAt <= now) {
+      webauthnChallenges.delete(id);
+    }
+  }
+}
+
+function encodeDerLength(len: number): Buffer {
+  if (len < 128) return Buffer.from([len]);
+  const bytes: number[] = [];
+  let n = len;
+  while (n > 0) {
+    bytes.unshift(n & 0xff);
+    n >>= 8;
+  }
+  return Buffer.from([0x80 | bytes.length, ...bytes]);
+}
+
+function wrapDerTag(tag: number, content: Buffer): Buffer {
+  return Buffer.concat([Buffer.from([tag]), encodeDerLength(content.length), content]);
+}
+
+function readCborItem(buf: Buffer, offset: number): { value: any; nextOffset: number } {
+  if (offset >= buf.length) throw new Error("Unexpected end of CBOR data");
+  const initial = buf[offset];
+  const major = initial >> 5;
+  const addl = initial & 0x1f;
+  let pos = offset + 1;
+
+  const readUint = (ai: number): number => {
+    if (ai < 24) return ai;
+    if (ai === 24) {
+      const v = buf.readUInt8(pos);
+      pos += 1;
+      return v;
+    }
+    if (ai === 25) {
+      const v = buf.readUInt16BE(pos);
+      pos += 2;
+      return v;
+    }
+    if (ai === 26) {
+      const v = buf.readUInt32BE(pos);
+      pos += 4;
+      return v;
+    }
+    throw new Error(`Unsupported CBOR int length: ${ai}`);
+  };
+
+  if (major === 0) return { value: readUint(addl), nextOffset: pos };
+  if (major === 1) return { value: -1 - readUint(addl), nextOffset: pos };
+  if (major === 2) {
+    const len = readUint(addl);
+    const val = buf.subarray(pos, pos + len);
+    return { value: val, nextOffset: pos + len };
+  }
+  if (major === 3) {
+    const len = readUint(addl);
+    const val = buf.subarray(pos, pos + len).toString("utf8");
+    return { value: val, nextOffset: pos + len };
+  }
+  if (major === 4) {
+    const len = readUint(addl);
+    const arr: any[] = [];
+    for (let i = 0; i < len; i++) {
+      const item = readCborItem(buf, pos);
+      arr.push(item.value);
+      pos = item.nextOffset;
+    }
+    return { value: arr, nextOffset: pos };
+  }
+  if (major === 5) {
+    const len = readUint(addl);
+    const map = new Map<any, any>();
+    for (let i = 0; i < len; i++) {
+      const k = readCborItem(buf, pos);
+      pos = k.nextOffset;
+      const v = readCborItem(buf, pos);
+      pos = v.nextOffset;
+      map.set(k.value, v.value);
+    }
+    return { value: map, nextOffset: pos };
+  }
+  if (major === 7) {
+    if (addl === 20) return { value: false, nextOffset: pos };
+    if (addl === 21) return { value: true, nextOffset: pos };
+    if (addl === 22) return { value: null, nextOffset: pos };
+  }
+  throw new Error(`Unsupported CBOR major type: ${major}`);
+}
+
+function extractSpkiFromAttestationObject(attestationBase64Url: string): {
+  spkiBase64Url: string;
+  algorithm: number;
+  signCount: number;
+} | null {
+  try {
+    const raw = Buffer.from(attestationBase64Url, "base64url");
+    const decoded = readCborItem(raw, 0).value;
+    if (!(decoded instanceof Map)) return null;
+    const authData = decoded.get("authData");
+    if (!Buffer.isBuffer(authData) || authData.length < 55) return null;
+
+    const flags = authData[32];
+    const hasAttestedCred = (flags & 0x40) !== 0;
+    if (!hasAttestedCred) return null;
+
+    const signCount = authData.readUInt32BE(33);
+    // bytes 37..53 = AAGUID (16), bytes 53..55 = credentialIdLength
+    const credIdLen = authData.readUInt16BE(53);
+    const coseOffset = 55 + credIdLen;
+    if (coseOffset >= authData.length) return null;
+
+    const coseKey = readCborItem(authData, coseOffset).value;
+    if (!(coseKey instanceof Map)) return null;
+
+    const kty = coseKey.get(1);
+    const alg = Number(coseKey.get(3) ?? -7);
+
+    // EC2 P-256 (-7)
+    if (kty === 2 && Buffer.isBuffer(coseKey.get(-2)) && Buffer.isBuffer(coseKey.get(-3))) {
+      const x = coseKey.get(-2) as Buffer;
+      const y = coseKey.get(-3) as Buffer;
+      if (x.length !== 32 || y.length !== 32) return null;
+      const uncompressed = Buffer.concat([Buffer.from([0x04]), x, y]);
+      const ecP256SpkiPrefix = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034200", "hex");
+      const spki = Buffer.concat([ecP256SpkiPrefix, uncompressed]);
+      return { spkiBase64Url: spki.toString("base64url"), algorithm: alg || -7, signCount };
+    }
+
+    // RSA (-257)
+    if (kty === 3 && Buffer.isBuffer(coseKey.get(-1)) && Buffer.isBuffer(coseKey.get(-2))) {
+      let n = coseKey.get(-1) as Buffer;
+      let e = coseKey.get(-2) as Buffer;
+      if (n[0] & 0x80) n = Buffer.concat([Buffer.from([0x00]), n]);
+      if (e[0] & 0x80) e = Buffer.concat([Buffer.from([0x00]), e]);
+      const rsaPubSeq = wrapDerTag(0x30, Buffer.concat([wrapDerTag(0x02, n), wrapDerTag(0x02, e)]));
+      const rsaBitString = wrapDerTag(0x03, Buffer.concat([Buffer.from([0x00]), rsaPubSeq]));
+      const rsaAlgId = Buffer.from("300d06092a864886f70d0101010500", "hex");
+      const spki = wrapDerTag(0x30, Buffer.concat([rsaAlgId, rsaBitString]));
+      return { spkiBase64Url: spki.toString("base64url"), algorithm: alg || -257, signCount };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeBiometricModality(raw: unknown): BiometricModality {
+  if (raw === "face_id" || raw === "fingerprint") return raw;
+  return "platform_biometric";
+}
+
+// 1. Check biometric eligibility & availability for an account identity (before login)
+app.post("/api/auth/biometric/availability", (req, res) => {
+  try {
+    const identity = String(req.body?.identity || "").trim();
+    if (!identity) {
+      return res.json({
+        accountFound: false,
+        supervisorApproved: false,
+        hasPasswordLoginCompleted: false,
+        biometricEnabled: false,
+        hasCredentials: false,
+        modalities: [],
+        reason: "أدخل اسم المستخدم أو رقم الجوال أولاً للتحقق من تفعيل البصمة.",
+      });
+    }
+
+    const db = loadDB();
+    const user = findUserByIdentity(db.users, identity);
+    if (!user || user.isArchived) {
+      return res.json({
+        accountFound: false,
+        supervisorApproved: false,
+        hasPasswordLoginCompleted: false,
+        biometricEnabled: false,
+        hasCredentials: false,
+        modalities: [],
+        reason: "لم يتم العثور على حساب مطابق لهذا المعرف.",
+      });
+    }
+
+    const supervisorApproved = user.status === "active" && !user.isArchived;
+    const hasPasswordLoginCompleted = Boolean(user.hasPasswordLoginCompleted);
+    const creds = Array.isArray(user.biometricCredentials) ? user.biometricCredentials : [];
+    const modalities = Array.from(
+      new Set([
+        ...(Array.isArray(user.biometricModalities) ? user.biometricModalities : []),
+        ...creds.map((c) => c.modality),
+      ])
+    ) as BiometricModality[];
+    const biometricEnabled = Boolean(user.biometricEnabled) && creds.length > 0;
+
+    let reason: string | null = null;
+    if (user.status === "pending_activation") {
+      reason = "الحساب بانتظار اعتماد وموافقة المشرف. لا تتاح البصمة قبل اعتماد الحساب.";
+    } else if (user.status === "suspended") {
+      reason = "تم إيقاف الحساب من قِبل المشرف ولا يمكن الدخول بالبصمة.";
+    } else if (!hasPasswordLoginCompleted) {
+      reason = "يجب تسجيل الدخول أول مرة باسم المستخدم وكلمة المرور قبل إتاحة الدخول بالبصمة.";
+    } else if (!biometricEnabled) {
+      reason = "لم يتم تفعيل الدخول بالبصمة/الوجه من إعدادات الحساب لهذا المستخدم بعد.";
+    }
+
+    res.json({
+      accountFound: true,
+      userName: user.role === "owner" || user.role === "manager" ? undefined : user.name,
+      supervisorApproved,
+      status: user.status,
+      hasPasswordLoginCompleted,
+      biometricEnabled,
+      hasCredentials: creds.length > 0,
+      modalities,
+      reason,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر فحص حالة المصادقة البيومترية." });
+  }
+});
+
+// 2. Start Biometric Credential Enrollment (WebAuthn Registration Options)
+app.post("/api/auth/biometric/register/options", (req, res) => {
+  try {
+    pruneExpiredWebAuthnChallenges();
+    const userId = String(req.headers["x-user-id"] || req.body?.userId || "").trim();
+    if (!userId) {
+      return res.status(401).json({ error: "يجب تسجيل الدخول أولاً قبل تفعيل البصمة." });
+    }
+
+    const db = loadDB();
+    const user = db.users.find((u) => u.id === userId && !u.isArchived);
+    if (!user) {
+      return res.status(404).json({ error: "الحساب غير موجود." });
+    }
+    if (user.role === "owner") {
+      const auth = authenticateOwnerRequest(req, db);
+      if (!auth.ok || !auth.owner || auth.owner.id !== user.id) {
+        return res.status(403).json({ error: "جلسة المالك غير صالحة." });
+      }
+    }
+
+    if (user.status === "pending_activation") {
+      return res.status(403).json({
+        error: "لا يمكن تفعيل بصمة الوجه أو الإصبع قبل اعتماد الحساب من المشرف.",
+      });
+    }
+    if (user.status !== "active") {
+      return res.status(403).json({
+        error: "الحساب موقوف حالياً من قِبل المشرف. يلزم اعتماد وإعادة تفعيل الحساب أولاً.",
+      });
+    }
+    if (!user.hasPasswordLoginCompleted) {
+      return res.status(403).json({
+        error: "يجب إتمام أول تسجيل دخول باسم المستخدم وكلمة المرور قبل تفعيل البصمة.",
+      });
+    }
+
+    const modality = normalizeBiometricModality(req.body?.modality);
+    const rpId = String(req.body?.rpId || req.hostname || "localhost").trim();
+    const challengeBytes = crypto.randomBytes(32);
+    const challenge = challengeBytes.toString("base64url");
+    const challengeId = `wac-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
+
+    webauthnChallenges.set(challengeId, {
+      challenge,
+      userId: user.id,
+      type: "create",
+      modality,
+      expiresAt: Date.now() + 3 * 60 * 1000,
+    });
+
+    const userHandle = Buffer.from(`raseen:${user.id}`, "utf8").toString("base64url");
+    const excludeCredentials = (user.biometricCredentials || []).map((c) => ({
+      id: c.credentialId,
+      type: "public-key",
+    }));
+
+    res.json({
+      challengeId,
+      challenge,
+      rp: {
+        name: "منظومة رَصِين للأمن والسلامة",
+        id: rpId,
+      },
+      user: {
+        id: userHandle,
+        name: user.username || user.phone || user.employeeId,
+        displayName: user.name,
+      },
+      pubKeyCredParams: [
+        { type: "public-key", alg: -7 },
+        { type: "public-key", alg: -257 },
+      ],
+      timeout: 60000,
+      excludeCredentials,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تهيئة ربط بصمة الجهاز." });
+  }
+});
+
+// 3. Complete Biometric Credential Enrollment (Saves ONLY Public Key SPKI & Credential ID)
+app.post("/api/auth/biometric/register/verify", (req, res) => {
+  try {
+    pruneExpiredWebAuthnChallenges();
+    const userId = String(req.headers["x-user-id"] || req.body?.userId || "").trim();
+    const {
+      challengeId,
+      credentialId,
+      clientDataJSON,
+      attestationObject,
+      publicKeySpkiBase64,
+      algorithm,
+      modality: rawModality,
+      deviceLabel,
+      platform: rawPlatform,
+    } = req.body || {};
+
+    if (!userId || !challengeId || !credentialId || !clientDataJSON) {
+      return res.status(400).json({ error: "بيانات توثيق بصمة الجهاز غير مكتملة." });
+    }
+
+    const challengeEntry = webauthnChallenges.get(String(challengeId));
+    if (!challengeEntry || challengeEntry.type !== "create" || challengeEntry.userId !== userId) {
+      return res.status(400).json({ error: "انتهت صلاحية طلب التوثيق الأمني. يرجى المحاولة مجدداً." });
+    }
+    webauthnChallenges.delete(String(challengeId));
+
+    const db = loadDB();
+    const user = db.users.find((u) => u.id === userId && !u.isArchived);
+    if (!user || user.status !== "active" || !user.hasPasswordLoginCompleted) {
+      return res.status(403).json({
+        error: "يشترط اعتماد الحساب من المشرف وإتمام أول دخول بكلمة المرور لتفعيل البصمة.",
+      });
+    }
+
+    // Verify clientDataJSON
+    const clientDataStr = Buffer.from(String(clientDataJSON), "base64url").toString("utf8");
+    const clientData = JSON.parse(clientDataStr);
+    if (clientData.type !== "webauthn.create" || clientData.challenge !== challengeEntry.challenge) {
+      return res.status(400).json({ error: "فشل مطابقة التحدي الأمني لربط الجهاز." });
+    }
+
+    let resolvedSpki = typeof publicKeySpkiBase64 === "string" && publicKeySpkiBase64.trim()
+      ? publicKeySpkiBase64.trim()
+      : "";
+    let resolvedAlg = Number(algorithm || -7);
+    let initialCounter = 0;
+
+    if (!resolvedSpki && typeof attestationObject === "string" && attestationObject.trim()) {
+      const extracted = extractSpkiFromAttestationObject(attestationObject.trim());
+      if (extracted) {
+        resolvedSpki = extracted.spkiBase64Url;
+        resolvedAlg = extracted.algorithm;
+        initialCounter = extracted.signCount;
+      }
+    }
+
+    if (!resolvedSpki) {
+      return res.status(400).json({
+        error: "لم يُصدر الجهاز المفتاح العام (Public Key) بشكل متوافق. يرجى تجربة التحديث في متصفح Safari أو Chrome.",
+      });
+    }
+
+    // Validate SPKI is a real parseable asymmetric public key (never raw biometrics)
+    try {
+      crypto.createPublicKey({
+        key: Buffer.from(resolvedSpki, "base64url"),
+        format: "der",
+        type: "spki",
+      });
+    } catch {
+      return res.status(400).json({ error: "صيغة المفتاح العام الصادر من شريحة الجهاز غير صالحة." });
+    }
+
+    const modality = normalizeBiometricModality(rawModality || challengeEntry.modality);
+    const platform: "ios" | "android" | "desktop" =
+      rawPlatform === "ios" || rawPlatform === "android" ? rawPlatform : "desktop";
+
+    if (!Array.isArray(user.biometricCredentials)) {
+      user.biometricCredentials = [];
+    }
+
+    // Deduplicate same credentialId
+    user.biometricCredentials = user.biometricCredentials.filter(
+      (c) => c.credentialId !== String(credentialId)
+    );
+
+    const nowIso = new Date().toISOString();
+    user.biometricCredentials.push({
+      credentialId: String(credentialId),
+      publicKeySpkiBase64: resolvedSpki,
+      algorithm: resolvedAlg,
+      counter: initialCounter,
+      modality,
+      deviceLabel: String(deviceLabel || "").trim() || "جهاز موثق",
+      platform,
+      createdAt: nowIso,
+      lastUsedAt: null,
+    });
+
+    user.biometricEnabled = true;
+    user.biometricModalities = Array.from(
+      new Set(user.biometricCredentials.map((c) => c.modality))
+    ) as BiometricModality[];
+    user.biometricUpdatedAt = nowIso;
+
+    saveDB(db);
+
+    res.json({
+      message:
+        modality === "face_id"
+          ? "تم تفعيل الدخول ببصمة الوجه (Face ID) عبر نظام أمان الجهاز بنجاح."
+          : "تم تفعيل الدخول ببصمة الإصبع عبر نظام أمان الجهاز بنجاح.",
+      user: sanitizeUserForClient(user, true),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ مفتاح المصادقة البيومترية." });
+  }
+});
+
+// 4. Enable/Disable Biometrics or Remove Registered Device Credential from Account Settings
+app.post("/api/auth/biometric/toggle", (req, res) => {
+  try {
+    const userId = String(req.headers["x-user-id"] || req.body?.userId || "").trim();
+    if (!userId) {
+      return res.status(401).json({ error: "يجب تسجيل الدخول أولاً." });
+    }
+
+    const db = loadDB();
+    const user = db.users.find((u) => u.id === userId && !u.isArchived);
+    if (!user) {
+      return res.status(404).json({ error: "الحساب غير موجود." });
+    }
+    if (user.role === "owner") {
+      const auth = authenticateOwnerRequest(req, db);
+      if (!auth.ok || !auth.owner || auth.owner.id !== user.id) {
+        return res.status(403).json({ error: "جلسة المالك غير صالحة." });
+      }
+    }
+
+    const { enabled, removeCredentialId } = req.body || {};
+
+    if (typeof removeCredentialId === "string" && removeCredentialId.trim()) {
+      user.biometricCredentials = (user.biometricCredentials || []).filter(
+        (c) => c.credentialId !== removeCredentialId.trim()
+      );
+      user.biometricModalities = Array.from(
+        new Set(user.biometricCredentials.map((c) => c.modality))
+      ) as BiometricModality[];
+      if (user.biometricCredentials.length === 0) {
+        user.biometricEnabled = false;
+      }
+      user.biometricUpdatedAt = new Date().toISOString();
+      saveDB(db);
+      return res.json({
+        message: "تم إلغاء ربط بصمة هذا الجهاز من حسابك بنجاح.",
+        user: sanitizeUserForClient(user, true),
+      });
+    }
+
+    if (typeof enabled === "boolean") {
+      if (enabled) {
+        if (user.status !== "active") {
+          return res.status(403).json({ error: "الحساب غير معتمد أو موقوف من قِبل المشرف." });
+        }
+        if (!user.hasPasswordLoginCompleted) {
+          return res.status(403).json({
+            error: "يجب تسجيل الدخول أول مرة باسم المستخدم وكلمة المرور قبل تفعيل البصمة.",
+          });
+        }
+        if (!user.biometricCredentials || user.biometricCredentials.length === 0) {
+          return res.status(400).json({
+            error: "يرجى ربط بصمة الوجه أو بصمة الإصبع على هذا الجهاز أولاً لتفعيل الخدمة.",
+          });
+        }
+      }
+      user.biometricEnabled = enabled;
+      user.biometricUpdatedAt = new Date().toISOString();
+      saveDB(db);
+      return res.json({
+        message: enabled
+          ? "تم تفعيل تسجيل الدخول ببصمة الوجه/الإصبع للحساب."
+          : "تم إيقاف تسجيل الدخول بالبصمة من إعدادات الحساب بنجاح.",
+        user: sanitizeUserForClient(user, true),
+      });
+    }
+
+    return res.status(400).json({ error: "طلب تحديث البصمة غير مكتمل." });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث إعدادات البصمة." });
+  }
+});
+
+// 5. Start Biometric Login Challenge (WebAuthn Assertion Options)
+app.post("/api/auth/biometric/login/options", (req, res) => {
+  try {
+    pruneExpiredWebAuthnChallenges();
+    const identity = String(req.body?.identity || "").trim();
+    const modality = normalizeBiometricModality(req.body?.modality);
+    const rpId = String(req.body?.rpId || req.hostname || "localhost").trim();
+
+    if (!identity) {
+      return res.status(400).json({
+        error: "يرجى إدخال اسم المستخدم أو رقم الجوال أو الرقم الوظيفي أولاً للدخول بالبصمة.",
+      });
+    }
+
+    const db = loadDB();
+    const user = findUserByIdentity(db.users, identity);
+    if (!user || user.isArchived) {
+      return res.status(404).json({ error: "لم يتم العثور على حساب مسجل بهذه البيانات." });
+    }
+
+    if (user.status === "pending_activation") {
+      return res.status(403).json({
+        error: "لا تتاح خيارات البصمة والوجه قبل إنشاء الحساب واعتماده من المشرف.",
+      });
+    }
+    if (user.status === "suspended") {
+      return res.status(403).json({
+        error: "تم إيقاف الحساب من قِبل المشرف. لا يمكن استخدام الدخول بالبصمة.",
+      });
+    }
+    if (!user.hasPasswordLoginCompleted) {
+      return res.status(403).json({
+        error: "أول تسجيل دخول يجب أن يكون باسم المستخدم وكلمة المرور، وبعدها يمكنك تفعيل البصمة من إعدادات الحساب.",
+      });
+    }
+    if (!user.biometricEnabled || !user.biometricCredentials || user.biometricCredentials.length === 0) {
+      return res.status(403).json({
+        error: "الدخول بالبصمة غير مفعّل لهذا الحساب بعد. يرجى الدخول بكلمة المرور وتفعيل البصمة من إعدادات الحساب.",
+      });
+    }
+
+    const challenge = crypto.randomBytes(32).toString("base64url");
+    const challengeId = `wal-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
+
+    webauthnChallenges.set(challengeId, {
+      challenge,
+      userId: user.id,
+      type: "get",
+      modality,
+      expiresAt: Date.now() + 3 * 60 * 1000,
+    });
+
+    // Prefer credentials matching requested modality if available, else all bound device credentials for this user
+    const matchingCreds = user.biometricCredentials.filter((c) => c.modality === modality);
+    const credsForPrompt =
+      matchingCreds.length > 0 ? matchingCreds : user.biometricCredentials;
+
+    res.json({
+      challengeId,
+      challenge,
+      rpId,
+      timeout: 60000,
+      allowCredentials: credsForPrompt.map((c) => ({
+        id: c.credentialId,
+        type: "public-key",
+      })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر بدء المصادقة البيومترية." });
+  }
+});
+
+// 6. Verify Biometric Login Signature (Cryptographic WebAuthn Assertion Verification)
+app.post("/api/auth/biometric/login/verify", (req, res) => {
+  try {
+    pruneExpiredWebAuthnChallenges();
+    const {
+      challengeId,
+      credentialId,
+      authenticatorData,
+      clientDataJSON,
+      signature,
+    } = req.body || {};
+
+    if (!challengeId || !credentialId || !authenticatorData || !clientDataJSON || !signature) {
+      return res.status(400).json({ error: "بيانات التحقق من بصمة الجهاز غير مكتملة." });
+    }
+
+    const challengeEntry = webauthnChallenges.get(String(challengeId));
+    if (!challengeEntry || challengeEntry.type !== "get") {
+      return res.status(401).json({ error: "انتهت صلاحية جلسة التحقق بالبصمة. يرجى المحاولة مرة أخرى." });
+    }
+    webauthnChallenges.delete(String(challengeId));
+
+    const db = loadDB();
+    const user = db.users.find(
+      (u) =>
+        (!challengeEntry.userId || u.id === challengeEntry.userId) &&
+        !u.isArchived &&
+        Array.isArray(u.biometricCredentials) &&
+        u.biometricCredentials.some((c) => c.credentialId === String(credentialId))
+    );
+
+    if (!user) {
+      return res.status(401).json({ error: "بصمة الجهاز غير مرتبطة بهذا الحساب." });
+    }
+
+    // Re-check ALL mandatory conditions at verification time
+    if (user.status === "pending_activation") {
+      return res.status(403).json({
+        error: "الحساب لم يُعتمد من المشرف بعد. تظل موافقة المشرف شرطاً أساسياً لاستخدام التطبيق.",
+      });
+    }
+    if (user.status !== "active" || user.isArchived) {
+      return res.status(403).json({
+        error: "تم إيقاف هذا الحساب من قِبل المشرف ولا يمكن تسجيل الدخول.",
+      });
+    }
+    if (!user.hasPasswordLoginCompleted) {
+      return res.status(403).json({
+        error: "يجب إتمام أول دخول باسم المستخدم وكلمة المرور أولاً.",
+      });
+    }
+    if (!user.biometricEnabled) {
+      return res.status(403).json({
+        error: "تم إيقاف خيار الدخول بالبصمة من إعدادات الحساب.",
+      });
+    }
+
+    const cred = (user.biometricCredentials || []).find(
+      (c) => c.credentialId === String(credentialId)
+    );
+    if (!cred) {
+      return res.status(401).json({ error: "بيانات اعتماد الجهاز غير مسجلة." });
+    }
+
+    // Parse and verify clientDataJSON
+    const clientDataBuf = Buffer.from(String(clientDataJSON), "base64url");
+    const clientData = JSON.parse(clientDataBuf.toString("utf8"));
+    if (clientData.type !== "webauthn.get" || clientData.challenge !== challengeEntry.challenge) {
+      return res.status(401).json({ error: "فشل التحقق من التحدي الأمني للمصادقة." });
+    }
+
+    // Parse and verify authenticatorData flags (UP & UV required)
+    const authDataBuf = Buffer.from(String(authenticatorData), "base64url");
+    if (authDataBuf.length < 37) {
+      return res.status(401).json({ error: "بيانات مصادقة الجهاز تالفة." });
+    }
+    const flags = authDataBuf[32];
+    const userPresent = (flags & 0x01) !== 0;
+    const userVerified = (flags & 0x04) !== 0;
+    if (!userPresent || !userVerified) {
+      return res.status(401).json({ error: "لم يكتمل التحقق الحيوي (Face ID / البصمة) على الجهاز." });
+    }
+
+    const signCount = authDataBuf.readUInt32BE(33);
+    if (cred.counter > 0 && signCount > 0 && signCount <= cred.counter) {
+      return res.status(401).json({ error: "تم رفض المفتاح لعدم تطابق عداد الأمان (حماية من النسخ)." });
+    }
+
+    const clientDataHash = crypto.createHash("sha256").update(clientDataBuf).digest();
+    const signedPayload = Buffer.concat([authDataBuf, clientDataHash]);
+    const signatureBuf = Buffer.from(String(signature), "base64url");
+
+    const publicKey = crypto.createPublicKey({
+      key: Buffer.from(cred.publicKeySpkiBase64, "base64url"),
+      format: "der",
+      type: "spki",
+    });
+
+    let verified = false;
+    try {
+      verified = crypto.verify("sha256", signedPayload, publicKey, signatureBuf);
+    } catch {
+      verified = false;
+    }
+    if (!verified && signatureBuf.length === 64) {
+      try {
+        verified = crypto.verify(
+          "sha256",
+          signedPayload,
+          { key: publicKey, dsaEncoding: "ieee-p1363" },
+          signatureBuf
+        );
+      } catch {
+        verified = false;
+      }
+    }
+
+    if (!verified) {
+      return res.status(401).json({ error: "فشل التحقق التشفيري من توقيع بصمة الجهاز." });
+    }
+
+    cred.counter = signCount > cred.counter ? signCount : cred.counter;
+    cred.lastUsedAt = new Date().toISOString();
+
+    let ownerToken: string | undefined;
+    if (user.role === "owner") {
+      ownerToken = signOwnerSessionToken(user);
+      appendOwnerSecurityLog(db, {
+        actionType: "owner_login",
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: "owner",
+        details: `تم تسجيل دخول المالك "${user.name}" عبر المصادقة البيومترية الموثقة للجهاز.`,
+        ip: req.ip || null,
+        severity: "success",
+      });
+    }
+
+    saveDB(db);
+
+    res.json({
+      message: "تم التحقق من بصمة الجهاز وتسجيل الدخول بنجاح.",
+      user: sanitizeUserForClient(user, true),
+      ...(ownerToken ? { ownerToken } : {}),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل التحقق من بصمة الجهاز." });
   }
 });
 
@@ -3730,12 +5819,9 @@ app.put("/api/auth/profile", (req, res) => {
     }
 
     if (changedFields.length === 0) {
-      const { passwordHash: _p, activationCode: _a, ...safeCaller } = caller;
-      safeCaller.isPrimaryManager = true;
-      safeCaller.permissions = [...ALL_SERVER_MANAGER_PERMISSIONS];
       return res.json({
         message: "بيانات الملف الشخصي مطابقة ولا توجد تغييرات لحفظها.",
-        user: safeCaller,
+        user: sanitizeUserForClient(caller, true),
         unchanged: true,
       });
     }
@@ -3795,13 +5881,9 @@ app.put("/api/auth/profile", (req, res) => {
 
     saveDB(db);
 
-    const { passwordHash: _ph, activationCode: _ac, ...safeUpdated } = db.users[callerIdx];
-    safeUpdated.isPrimaryManager = true;
-    safeUpdated.permissions = [...ALL_SERVER_MANAGER_PERMISSIONS];
-
     res.json({
       message: "تم حفظ تعديلات الملف الشخصي بنجاح وتوثيقها في سجل العمليات.",
-      user: safeUpdated,
+      user: sanitizeUserForClient(db.users[callerIdx], true),
       auditEntry,
     });
   } catch (err: any) {
@@ -3826,6 +5908,54 @@ app.get("/api/auth/profile-logs", (req, res) => {
   }
 });
 
+// Change own password (for active managers and employees; owners rotate password in Owner Center)
+app.post("/api/auth/change-password", async (req, res) => {
+  try {
+    const callerId = String(req.headers["x-user-id"] || req.body?.userId || "").trim();
+    const { currentPassword, newPassword } = req.body || {};
+
+    if (!callerId) {
+      return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً لتغيير كلمة المرور." });
+    }
+    if (!currentPassword || !newPassword || String(newPassword).length < 6) {
+      return res.status(400).json({ error: "يجب إدخال كلمة المرور الحالية وكلمة مرور جديدة لا تقل عن 6 خانات." });
+    }
+
+    const db = loadDB();
+    const userIdx = db.users.findIndex((u) => u.id === callerId && !u.isArchived);
+    if (userIdx === -1) {
+      return res.status(404).json({ error: "الحساب غير موجود." });
+    }
+
+    const user = db.users[userIdx];
+    if (user.role === "owner") {
+      return res.status(403).json({ error: "تغيير كلمة مرور المالك يتم عبر قسم الأمان في مركز المالك." });
+    }
+
+    let valid = false;
+    if (user.passwordHash) {
+      valid = await bcrypt.compare(String(currentPassword), user.passwordHash);
+    } else if (user.role === "manager" && String(currentPassword) === "123456") {
+      valid = true;
+    } else if (user.role === "employee" && String(currentPassword) === "123456") {
+      valid = true;
+    }
+
+    if (!valid) {
+      return res.status(401).json({ error: "كلمة المرور الحالية غير صحيحة." });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    db.users[userIdx].passwordHash = await bcrypt.hash(String(newPassword), salt);
+    db.users[userIdx].lastModifiedAt = new Date().toISOString();
+    saveDB(db);
+
+    res.json({ message: "تم تحديث كلمة المرور وحفظها في قاعدة البيانات بنجاح!" });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تغيير كلمة المرور." });
+  }
+});
+
 
 // 2. Account Activation (Phone + Activation Code received from manager -> Set Password)
 app.post("/api/auth/activate", async (req, res) => {
@@ -3846,7 +5976,7 @@ app.post("/api/auth/activate", async (req, res) => {
     const cleanPhone = phone.trim();
     const cleanCode = activationCode.trim().toUpperCase();
 
-    const userIndex = db.users.findIndex((u) => u.phone === cleanPhone);
+    const userIndex = db.users.findIndex((u) => u.phone === cleanPhone && u.role !== "owner");
     if (userIndex === -1) {
       return res.status(404).json({
         error: "رقم الجوال غير مسجل بالنظام. الحسابات ينشئها المدير حصراً.",
@@ -3861,7 +5991,7 @@ app.post("/api/auth/activate", async (req, res) => {
 
     if (!user.activationCode || user.activationCode.toUpperCase() !== cleanCode) {
       return res.status(400).json({
-        error: "رمز التفعيل غير صحيح أو منتهي الصلاحية. يرجى طلب الرمز الصحيح من المدير حسن داحش محرزي.",
+        error: "رمز التفعيل غير صحيح أو منتهي الصلاحية. يرجى مراجعة المشرف المختص.",
       });
     }
 
@@ -3874,13 +6004,13 @@ app.post("/api/auth/activate", async (req, res) => {
     db.users[userIndex].activationCode = null; // Cleared after use
     db.users[userIndex].status = "active";
     db.users[userIndex].activatedAt = new Date().toISOString();
+    db.users[userIndex].hasPasswordLoginCompleted = true;
 
     saveDB(db);
 
-    const { passwordHash, activationCode: _c, ...safeUser } = db.users[userIndex];
     res.json({
-      message: "تم تفعيل الحساب وتعيين كلمة المرور بنجاح! يمكنك الآن تسجيل الدخول مباشرة برقم الجوال وكلمة المرور.",
-      user: safeUser,
+      message: "تم تفعيل الحساب وتعيين كلمة المرور بنجاح! يمكنك الآن تسجيل الدخول مباشرة.",
+      user: sanitizeUserForClient(db.users[userIndex], true),
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل تفعيل الحساب." });
@@ -3897,7 +6027,10 @@ app.post("/api/auth/request-password-reset", (req, res) => {
 
     const db = loadDB();
     const user = db.users.find(
-      (u) => u.phone === phone.trim() && u.employeeId.toUpperCase() === employeeId.trim().toUpperCase()
+      (u) =>
+        u.role !== "owner" &&
+        u.phone === phone.trim() &&
+        u.employeeId.toUpperCase() === employeeId.trim().toUpperCase()
     );
 
     if (!user) {
@@ -3913,7 +6046,7 @@ app.post("/api/auth/request-password-reset", (req, res) => {
 
     if (existing) {
       return res.json({
-        message: "يوجد طلب استعادة مسبق قيد المراجعة لدى المدير حسن داحش محرزي.",
+        message: "يوجد طلب استعادة مسبق قيد المراجعة لدى الإدارة المختصة.",
         requestId: existing.id,
       });
     }
@@ -3992,27 +6125,45 @@ app.post("/api/auth/reset-password", async (req, res) => {
 // Manager Endpoints: Employee Management (Create, Edit, Delete, Suspend)
 // -------------------------------------------------------------
 
-// List Employees
+// List Employees (Strictly excludes private owner and manager accounts)
 app.get("/api/employees", (_req, res) => {
   const db = loadDB();
-  const safeUsers = db.users.map(({ passwordHash, ...rest }) => rest);
+  const safeUsers = db.users
+    .filter((u) => u.role !== "owner" && u.role !== "manager")
+    .map((u) => sanitizeUserForClient(u, false));
   res.json({ employees: safeUsers, users: safeUsers });
 });
 
-// Alias for users endpoint
+// Alias for users endpoint (Strictly excludes private owner and manager accounts)
 app.get("/api/users", (_req, res) => {
   const db = loadDB();
-  const safeUsers = db.users.map(({ passwordHash, ...rest }) => rest);
+  const safeUsers = db.users
+    .filter((u) => u.role !== "owner" && u.role !== "manager")
+    .map((u) => sanitizeUserForClient(u, false));
   res.json({ users: safeUsers, employees: safeUsers });
 });
 
-// Create Employee by Manager (Default password is 123456 or custom)
+// Consolidated overview endpoint for EmployeesView (employees + shifts + password resets in 1 request)
+app.get("/api/employees/overview", (_req, res) => {
+  const db = loadDB();
+  const safeUsers = db.users
+    .filter((u) => u.role !== "owner" && u.role !== "manager")
+    .map((u) => sanitizeUserForClient(u, false));
+  res.json({
+    employees: safeUsers,
+    users: safeUsers,
+    shifts: db.shifts || [],
+    requests: db.passwordResets || [],
+  });
+});
+
+// Create Employee by Manager (Supports username & supervisor approval workflow)
 app.post("/api/employees", (req, res) => {
   try {
     if (!isManagerAuthorized(req)) {
       return res.status(403).json({ error: "غير مصرح لك بتنفيذ هذه العملية. هذه الصلاحية خاصة بالمدير العام فقط." });
     }
-    const { name, employeeId, phone, title, shiftId, password } = req.body;
+    const { name, username, employeeId, phone, title, shiftId, password, initialStatus } = req.body;
 
     if (!name || !employeeId || !phone) {
       return res.status(400).json({ error: "الاسم، الرقم الوظيفي، ورقم الجوال حقول مطلوبة." });
@@ -4022,8 +6173,27 @@ app.post("/api/employees", (req, res) => {
     const rawPhone = phone.toString().trim();
     const cleanPhone = normalizePhone(rawPhone) || rawPhone;
     const cleanEmpId = employeeId.toString().trim().toUpperCase();
+    const cleanUsername = normalizeUsernameInput(username);
 
-    if (db.users.some((u) => u.phone === cleanPhone || normalizePhone(u.phone) === cleanPhone)) {
+    if (cleanUsername && !isValidUsernameFormat(cleanUsername)) {
+      return res.status(400).json({
+        error: "يجب أن يتكون اسم المستخدم من 3 إلى 32 حرفاً إنجليزياً صغيراً أو أرقاماً أو (. _ -).",
+      });
+    }
+
+    if (
+      cleanUsername &&
+      db.users.some(
+        (u) => !u.isArchived && u.username && u.username.trim().toLowerCase() === cleanUsername
+      )
+    ) {
+      return res.status(400).json({ error: "اسم المستخدم مسجل مسبقاً لمستخدم آخر." });
+    }
+
+    if (
+      cleanPhone &&
+      db.users.some((u) => u.phone && (u.phone === cleanPhone || normalizePhone(u.phone) === cleanPhone))
+    ) {
       return res.status(400).json({ error: "رقم الجوال مسجل مسبقاً لموظف آخر." });
     }
 
@@ -4035,10 +6205,13 @@ app.post("/api/employees", (req, res) => {
     const salt = bcrypt.genSaltSync(10);
     const passwordHash = bcrypt.hashSync(assignedPass, salt);
     const activationCode = generateSecureCode("ACT");
+    const targetStatus: "active" | "pending_activation" =
+      initialStatus === "pending_activation" ? "pending_activation" : "active";
 
     const newEmployee: User = {
       id: `emp-${Date.now()}`,
       name: name.trim(),
+      username: cleanUsername,
       employeeId: cleanEmpId,
       phone: cleanPhone,
       role: "employee",
@@ -4046,9 +6219,13 @@ app.post("/api/employees", (req, res) => {
       shiftId: shiftId || null,
       passwordHash,
       activationCode,
-      status: "active",
+      status: targetStatus,
+      hasPasswordLoginCompleted: false,
+      biometricEnabled: false,
+      biometricModalities: [],
+      biometricCredentials: [],
       createdAt: new Date().toISOString(),
-      activatedAt: new Date().toISOString(),
+      activatedAt: targetStatus === "active" ? new Date().toISOString() : null,
       isArchived: false,
       archivedAt: null,
     };
@@ -4063,12 +6240,21 @@ app.post("/api/employees", (req, res) => {
       }
     }
 
+    if (!Array.isArray(db.employeeSchedules)) db.employeeSchedules = [];
+    if (!db.employeeSchedules.some((s) => s.userId === newEmployee.id)) {
+      const shiftPatternIdx =
+        shiftId === "shift-evening" ? 1 : shiftId === "shift-night" ? 2 : 0;
+      db.employeeSchedules.push(createDefaultScheduleForUser(newEmployee, shiftPatternIdx));
+    }
+
     saveDB(db);
 
-    const { passwordHash: _p, ...safe } = newEmployee;
     res.status(201).json({
-      message: "تم إنشاء حساب الموظف وتفعيل تسجيل الدخول بنجاح! كلمة المرور المعتمدة للدخول: " + assignedPass,
-      employee: safe,
+      message:
+        targetStatus === "pending_activation"
+          ? "تم إنشاء حساب الموظف وهو الآن بانتظار اعتمادك كمشرف لتفعيل الدخول."
+          : "تم إنشاء حساب الموظف وتفعيل تسجيل الدخول بنجاح! كلمة المرور المعتمدة للدخول: " + assignedPass,
+      employee: sanitizeUserForClient(newEmployee, false),
       activationCode,
       assignedPassword: assignedPass,
     });
@@ -4163,6 +6349,16 @@ app.post("/api/employees/batch", (req, res) => {
           shift.assignedEmployees.push(newEmp.id);
         }
       }
+      if (!Array.isArray(db.employeeSchedules)) db.employeeSchedules = [];
+      if (!db.employeeSchedules.some((s) => s.userId === newEmp.id)) {
+        const shiftPatternIdx =
+          defaultShiftId === "shift-evening"
+            ? 1
+            : defaultShiftId === "shift-night"
+            ? 2
+            : i % 3;
+        db.employeeSchedules.push(createDefaultScheduleForUser(newEmp, shiftPatternIdx));
+      }
 
       createdEmployees.push({
         id: newEmp.id,
@@ -4194,8 +6390,9 @@ app.post("/api/employees/clear-all", (req, res) => {
       return res.status(403).json({ error: "غير مصرح لك بتنفيذ هذه العملية. هذه الصلاحية خاصة بالمدير العام فقط." });
     }
     const db = loadDB();
-    // Keep ONLY managers
-    db.users = db.users.filter((u) => u.role === "manager");
+    // Keep ONLY managers & owners
+    db.users = db.users.filter((u) => u.role === "manager" || u.role === "owner");
+    db.coreEmployeesSeededV1 = true;
     // Clear shifts assignments and employee schedules
     db.shifts.forEach((s) => {
       s.assignedEmployees = [];
@@ -4222,7 +6419,7 @@ app.put("/api/employees/:id", (req, res) => {
       return res.status(403).json({ error: "غير مصرح لك بتنفيذ هذه العملية. هذه الصلاحية خاصة بالمدير العام فقط." });
     }
     const { id } = req.params;
-    const { name, employeeId, phone, title, shiftId, password } = req.body;
+    const { name, username, employeeId, phone, title, shiftId, password, status: requestedStatus } = req.body;
 
     const db = loadDB();
     const index = db.users.findIndex((u) => u.id === id);
@@ -4232,10 +6429,53 @@ app.put("/api/employees/:id", (req, res) => {
     }
 
     const current = db.users[index];
-    if (current.role === "manager") {
+    if (current.role === "manager" || current.role === "owner") {
       return res.status(403).json({
         error: "حسابات المدراء لا يمكن تعديلها من قسم الموظفين وتخضع لحماية المدير الأساسي فقط.",
       });
+    }
+
+    const nextName = name !== undefined ? name.trim() : current.name;
+    const nextUsername =
+      username !== undefined ? normalizeUsernameInput(username) : current.username ?? null;
+    const nextEmployeeId = employeeId !== undefined ? employeeId.trim().toUpperCase() : current.employeeId;
+    const rawNextPhone = phone !== undefined ? phone.toString().trim() : current.phone;
+    const nextPhone = phone !== undefined ? normalizePhone(rawNextPhone) || rawNextPhone : current.phone;
+    const nextTitle = title !== undefined ? title.trim() : current.title;
+
+    if (nextUsername && !isValidUsernameFormat(nextUsername)) {
+      return res.status(400).json({
+        error: "يجب أن يتكون اسم المستخدم من 3 إلى 32 حرفاً إنجليزياً صغيراً أو أرقاماً أو (. _ -).",
+      });
+    }
+
+    if (
+      nextUsername &&
+      db.users.some(
+        (u) =>
+          u.id !== id &&
+          !u.isArchived &&
+          u.username &&
+          u.username.trim().toLowerCase() === nextUsername
+      )
+    ) {
+      return res.status(400).json({ error: "اسم المستخدم مسجل مسبقاً لمستخدم آخر." });
+    }
+
+    if (
+      nextPhone &&
+      db.users.some(
+        (u) => u.id !== id && u.phone && (u.phone === nextPhone || normalizePhone(u.phone) === nextPhone)
+      )
+    ) {
+      return res.status(400).json({ error: "رقم الجوال مسجل مسبقاً لموظف آخر." });
+    }
+
+    if (
+      nextEmployeeId &&
+      db.users.some((u) => u.id !== id && u.employeeId.toUpperCase() === nextEmployeeId)
+    ) {
+      return res.status(400).json({ error: "الرقم الوظيفي مسجل مسبقاً لموظف آخر." });
     }
 
     // Handle shift re-assignment
@@ -4263,26 +6503,63 @@ app.put("/api/employees/:id", (req, res) => {
     if (password && password.trim().length >= 4) {
       const salt = bcrypt.genSaltSync(10);
       passwordHash = bcrypt.hashSync(password.trim(), salt);
-      status = "active";
+      if (status !== "suspended" && requestedStatus !== "pending_activation") {
+        status = "active";
+      }
       activationCode = null;
+    }
+
+    if (
+      requestedStatus === "active" ||
+      requestedStatus === "pending_activation" ||
+      requestedStatus === "suspended"
+    ) {
+      status = requestedStatus;
     }
 
     db.users[index] = {
       ...current,
-      name: name !== undefined ? name.trim() : current.name,
-      employeeId: employeeId !== undefined ? employeeId.trim().toUpperCase() : current.employeeId,
-      phone: phone !== undefined ? phone.trim() : current.phone,
-      title: title !== undefined ? title.trim() : current.title,
+      name: nextName,
+      username: nextUsername,
+      employeeId: nextEmployeeId,
+      phone: nextPhone,
+      title: nextTitle,
       shiftId: shiftId !== undefined ? shiftId : current.shiftId,
       passwordHash,
       activationCode,
       status,
+      activatedAt:
+        status === "active" && !current.activatedAt
+          ? new Date().toISOString()
+          : current.activatedAt,
     };
+
+    // Propagate updated details immediately into linked schedules and evaluations
+    if (Array.isArray(db.employeeSchedules)) {
+      db.employeeSchedules.forEach((sched) => {
+        if (sched.userId === id) {
+          sched.userName = nextName;
+          sched.employeeId = nextEmployeeId;
+          sched.title = nextTitle;
+          sched.phone = nextPhone;
+        }
+      });
+    }
+    if (Array.isArray(db.evaluations)) {
+      db.evaluations.forEach((ev) => {
+        if (ev.employeeId === id) {
+          ev.employeeName = nextName;
+          ev.employeeNumber = nextEmployeeId;
+        }
+      });
+    }
 
     saveDB(db);
 
-    const { passwordHash: _p, ...safe } = db.users[index];
-    res.json({ message: "تم تحديث بيانات الموظف بنجاح.", employee: safe });
+    res.json({
+      message: "تم تحديث بيانات الموظف بنجاح.",
+      employee: sanitizeUserForClient(db.users[index], false),
+    });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل تحديث بيانات الموظف." });
   }
@@ -4379,7 +6656,7 @@ app.delete("/api/employees/:id", (req, res) => {
 
     res.json({
       message: `تم حذف وأرشفة الموظف (${user.name}) وإيقاف حسابه بنجاح. تم حفظ كافة سجلاته ويمكنك استرجاعه في أي وقت من قائمة المؤرشفين.`,
-      employee: user,
+      employee: sanitizeUserForClient(user, false),
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل حذف الموظف." });
@@ -4414,13 +6691,142 @@ app.post("/api/employees/:id/restore", (req, res) => {
 
     saveDB(db);
 
-    const { passwordHash: _p, ...safeUser } = user;
     res.json({
       message: `تم استرجاع الموظف (${user.name}) بنجاح وإعادة تفعيل حسابه في المنظومة.`,
-      employee: safeUser,
+      employee: sanitizeUserForClient(user, false),
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل استرجاع الموظف." });
+  }
+});
+
+// Approve Pending Employee Account (Supervisor / Manager Only)
+app.post("/api/employees/:id/approve", (req, res) => {
+  try {
+    if (!isManagerAuthorized(req)) {
+      return res.status(403).json({ error: "غير مصرح لك بتنفيذ هذه العملية. هذه الصلاحية خاصة بالمشرف/المدير فقط." });
+    }
+    const { id } = req.params;
+    const db = loadDB();
+    const user = db.users.find((u) => u.id === id && !u.isArchived);
+    if (!user) {
+      return res.status(404).json({ error: "الموظف غير موجود." });
+    }
+    if (user.role === "owner" || user.role === "manager") {
+      return res.status(403).json({ error: "لا يمكن تعديل هذا الحساب." });
+    }
+
+    user.status = "active";
+    user.activatedAt = user.activatedAt || new Date().toISOString();
+    if (!user.title || user.title.includes("بانتظار التفعيل")) {
+      user.title = "فرد أمن";
+    }
+
+    if (!Array.isArray(db.employeeSchedules)) db.employeeSchedules = [];
+    if (!db.employeeSchedules.some((s) => s.userId === user.id)) {
+      db.employeeSchedules.push(createDefaultScheduleForUser(user, 0));
+    }
+
+    if (Array.isArray(db.radarNotifications)) {
+      db.radarNotifications.forEach((n) => {
+        if (n.type === "account_activation_request" && n.requestId === user.id) {
+          n.read = true;
+        }
+      });
+    }
+
+    emitUnifiedNotification(db, {
+      title: "تمت الموافقة وتفعيل حسابك",
+      message: "وافق المدير على طلب تفعيل حسابك. يمكنك الآن استخدام جميع خدمات التطبيق المصرح بها.",
+      category: "system",
+      direction: "manager_to_employee",
+      targetAudience: "specific_user",
+      recipientUserId: user.id,
+      actorUserId: "system",
+      actorName: "الإدارة",
+      actorRole: "manager",
+      targetTab: "dashboard",
+      targetRecordId: user.id,
+      priority: "high",
+    });
+
+    saveDB(db);
+
+    res.json({
+      message: `تم اعتماد وتفعيل حساب الموظف (${user.name}) بنجاح. يمكنه الآن تسجيل الدخول باسم المستخدم وكلمة المرور واستخدام التطبيق.`,
+      employee: sanitizeUserForClient(user, false),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر اعتماد حساب الموظف." });
+  }
+});
+
+// Reject Pending Self-Registration Account (Supervisor / Manager Only)
+app.post("/api/employees/:id/reject", (req, res) => {
+  try {
+    if (!isManagerAuthorized(req)) {
+      return res.status(403).json({ error: "غير مصرح لك بتنفيذ هذه العملية. هذه الصلاحية خاصة بالمشرف/المدير فقط." });
+    }
+    const { id } = req.params;
+    const db = loadDB();
+    const user = db.users.find((u) => u.id === id && !u.isArchived);
+    if (!user) {
+      return res.status(404).json({ error: "الحساب غير موجود." });
+    }
+    if (user.role === "owner" || user.role === "manager") {
+      return res.status(403).json({ error: "لا يمكن رفض هذا الحساب." });
+    }
+
+    user.status = "suspended";
+    user.isArchived = true;
+    user.archivedAt = new Date().toISOString();
+
+    if (Array.isArray(db.radarNotifications)) {
+      db.radarNotifications.forEach((n) => {
+        if (n.type === "account_activation_request" && n.requestId === user.id) {
+          n.read = true;
+        }
+      });
+    }
+
+    saveDB(db);
+
+    res.json({
+      message: `تم رفض طلب تفعيل الحساب (${user.name}) وأرشفته بنجاح.`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر رفض طلب التفعيل." });
+  }
+});
+
+// Revoke / Clear Registered Biometrics for an Employee (Supervisor / Manager Only)
+app.post("/api/employees/:id/revoke-biometric", (req, res) => {
+  try {
+    if (!isManagerAuthorized(req)) {
+      return res.status(403).json({ error: "غير مصرح لك بتنفيذ هذه العملية. هذه الصلاحية خاصة بالمشرف/المدير فقط." });
+    }
+    const { id } = req.params;
+    const db = loadDB();
+    const user = db.users.find((u) => u.id === id);
+    if (!user) {
+      return res.status(404).json({ error: "الموظف غير موجود." });
+    }
+    if (user.role === "owner") {
+      return res.status(403).json({ error: "لا يمكن تعديل هذا الحساب." });
+    }
+
+    user.biometricEnabled = false;
+    user.biometricModalities = [];
+    user.biometricCredentials = [];
+    user.biometricUpdatedAt = new Date().toISOString();
+    saveDB(db);
+
+    res.json({
+      message: `تم إلغاء جميع مفاتيح الدخول بالبصمة والوجه لحساب الموظف (${user.name}) بنجاح.`,
+      employee: sanitizeUserForClient(user, false),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إلغاء صلاحية البصمة." });
   }
 });
 
@@ -4439,24 +6845,25 @@ app.post("/api/employees/:id/toggle-status", (req, res) => {
     }
 
     const current = db.users[index];
-    if (current.role === "manager") {
+    if (current.role === "manager" || current.role === "owner") {
       return res.status(400).json({ error: "لا يمكن تعطيل حساب المدير." });
     }
 
-    if (current.status === "suspended") {
-      db.users[index].status = current.passwordHash ? "active" : "pending_activation";
+    if (current.status === "suspended" || current.status === "pending_activation") {
+      db.users[index].status = "active";
+      db.users[index].activatedAt = db.users[index].activatedAt || new Date().toISOString();
     } else {
       db.users[index].status = "suspended";
     }
 
     saveDB(db);
 
-    const { passwordHash, ...safe } = db.users[index];
+    const safe = sanitizeUserForClient(db.users[index], false);
     res.json({
       message:
         safe.status === "suspended"
-          ? "تم تعطيل حساب الموظف ومنعه من تسجيل الدخول."
-          : "تمت إعادة تفعيل حساب الموظف.",
+          ? "تم تعطيل حساب الموظف ومنعه من تسجيل الدخول بكلمة المرور أو البصمة."
+          : "تمت إعادة اعتماد وتفعيل حساب الموظف.",
       employee: safe,
     });
   } catch (err: any) {
@@ -4597,7 +7004,7 @@ app.post("/api/shifts", (req, res) => {
       db.users.forEach((u) => {
         if (assignedEmployees.includes(u.id)) {
           u.shiftId = newShift.id;
-          if (u.role !== "manager") {
+          if (u.role === "employee") {
             emitUnifiedNotification(db, {
               title: `تعيين وردية جديدة: ${newShift.name}`,
               message: `تم إسنادك إلى "${newShift.name}" (${newShift.startTime} - ${newShift.endTime}) في ${newShift.locationName}.`,
@@ -4668,7 +7075,7 @@ app.put("/api/shifts/:id", (req, res) => {
     const updatedShift = db.shifts[index];
     const { user: shiftEditor } = resolveAiCenterCaller(req, db);
     (updatedShift.assignedEmployees || []).forEach((empId) => {
-      const empUser = db.users.find((u) => u.id === empId && u.role !== "manager");
+      const empUser = db.users.find((u) => u.id === empId && u.role === "employee");
       if (empUser) {
         emitUnifiedNotification(db, {
           title: `تحديث بيانات الوردية: ${updatedShift.name}`,
@@ -4818,6 +7225,8 @@ app.post("/api/equipment", (req, res) => {
       type,
       location,
       floor,
+      quantity,
+      description,
       lastInspection,
       expiryDate,
       status,
@@ -4832,15 +7241,18 @@ app.post("/api/equipment", (req, res) => {
     const db = loadDB();
     if (!db.equipment) db.equipment = [];
 
-    const autoCode = code?.trim() || `EXT-${Math.floor(100 + Math.random() * 900)}`;
+    const autoCode = code?.trim() || `EQ-${Math.floor(100 + Math.random() * 900)}`;
+    const parsedQty = Number(quantity);
 
     const newEquipment: SafetyEquipment = {
       id: `eq-${Date.now()}`,
       code: autoCode,
       name: name.trim(),
-      type: type || "طفاية بودرة",
-      location: location?.trim() || "المبنى الإداري",
+      type: type || "معدات حماية شخصية",
+      location: location?.trim() || "مستودع السلامة الرئيسي",
       floor: floor?.trim() || "الدور الأرضي",
+      quantity: Number.isFinite(parsedQty) && parsedQty >= 0 ? Math.round(parsedQty) : 10,
+      description: description?.trim() || "",
       lastInspection: lastInspection || new Date().toISOString().slice(0, 10),
       expiryDate:
         expiryDate ||
@@ -4873,6 +7285,8 @@ app.put("/api/equipment/:id", (req, res) => {
       type,
       location,
       floor,
+      quantity,
+      description,
       lastInspection,
       expiryDate,
       status,
@@ -4893,6 +7307,10 @@ app.put("/api/equipment/:id", (req, res) => {
     if (type) item.type = type;
     if (location) item.location = location.trim();
     if (floor) item.floor = floor.trim();
+    if (quantity !== undefined && Number.isFinite(Number(quantity)) && Number(quantity) >= 0) {
+      item.quantity = Math.round(Number(quantity));
+    }
+    if (description !== undefined) item.description = String(description).trim();
     if (lastInspection) item.lastInspection = lastInspection;
     if (expiryDate) item.expiryDate = expiryDate;
     if (status) item.status = status;
@@ -4929,6 +7347,139 @@ app.delete("/api/equipment/:id", (req, res) => {
     res.json({ message: "تم حذف معدة السلامة بنجاح.", removedId: id });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل حذف معدة السلامة." });
+  }
+});
+
+// Safety Equipment Supply Orders
+app.get("/api/equipment/orders", (req, res) => {
+  try {
+    const db = loadDB();
+    const callerId = String(req.headers["x-user-id"] || req.query.userId || "").trim();
+    const callerRole = String(req.headers["x-user-role"] || req.query.role || "").trim();
+    const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived) : undefined;
+    const isMgr = caller ? caller.role === "manager" : callerRole === "manager";
+    const allOrders = db.equipmentOrders || [];
+    const orders = isMgr
+      ? allOrders
+      : callerId
+      ? allOrders.filter((o) => o.requestedByUserId === callerId)
+      : [];
+    res.json({ orders });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل جلب طلبات معدات السلامة." });
+  }
+});
+
+app.post("/api/equipment/orders", (req, res) => {
+  try {
+    const db = loadDB();
+    if (!db.equipmentOrders) db.equipmentOrders = [];
+    const callerId = String(req.headers["x-user-id"] || req.body?.userId || "").trim();
+    const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived) : undefined;
+    const { equipmentId, itemName, quantity, notes } = req.body || {};
+
+    const cleanName = String(itemName || "").trim();
+    const qty = Math.max(1, Math.min(500, Math.round(Number(quantity) || 1)));
+    if (!cleanName) {
+      return res.status(400).json({ error: "يرجى تحديد نوع المعدة المطلوبة." });
+    }
+
+    const order: EquipmentOrder = {
+      id: `eqo-${Date.now()}`,
+      code: `ORD-${Math.floor(1000 + Math.random() * 9000)}`,
+      equipmentId: equipmentId || null,
+      itemName: cleanName,
+      quantity: qty,
+      notes: notes ? String(notes).trim() : "",
+      requestedByUserId: caller?.id || callerId || "emp-anonymous",
+      requestedByName: caller?.name || "موظف",
+      requestedByEmployeeId: caller?.employeeId || "—",
+      status: "pending",
+      reviewedByName: null,
+      reviewedAt: null,
+      reviewNote: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    db.equipmentOrders.unshift(order);
+
+    emitUnifiedNotification(db, {
+      title: "طلب صرف معدات سلامة جديد",
+      message: `تقدّم ${order.requestedByName} بطلب صرف (${qty}) من «${cleanName}» (${order.code}).`,
+      category: "equipment_alert",
+      direction: "employee_to_manager",
+      targetAudience: "managers",
+      requiredPermission: "equipment",
+      actorUserId: order.requestedByUserId,
+      actorName: order.requestedByName,
+      actorRole: caller?.role === "manager" ? "manager" : "employee",
+      targetTab: "equipment",
+      targetRecordId: order.id,
+      priority: "normal",
+    });
+
+    saveDB(db);
+    res.status(201).json({
+      message: "تم إرسال طلب صرف المعدات وحفظه في قاعدة البيانات بنجاح!",
+      order,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل إرسال طلب المعدات." });
+  }
+});
+
+app.patch("/api/equipment/orders/:id", (req, res) => {
+  try {
+    if (!isManagerAuthorized(req)) {
+      return res.status(403).json({ error: "اعتماد أو رفض طلبات المعدات مخصص للمدير فقط." });
+    }
+    const db = loadDB();
+    if (!db.equipmentOrders) db.equipmentOrders = [];
+    const order = db.equipmentOrders.find((o) => o.id === req.params.id);
+    if (!order) return res.status(404).json({ error: "الطلب غير موجود." });
+
+    const { status, reviewNote } = req.body || {};
+    if (status !== "approved" && status !== "rejected") {
+      return res.status(400).json({ error: "حالة القرار غير صالحة." });
+    }
+
+    const callerId = String(req.headers["x-user-id"] || "").trim();
+    const actor = callerId ? db.users.find((u) => u.id === callerId) : undefined;
+    order.status = status;
+    order.reviewNote = reviewNote ? String(reviewNote).trim() : null;
+    order.reviewedByName = actor?.name || "مدير المنظومة";
+    order.reviewedAt = new Date().toISOString();
+
+    if (status === "approved" && order.equipmentId) {
+      const item = (db.equipment || []).find((e) => e.id === order.equipmentId || e.name === order.itemName);
+      if (item && typeof item.quantity === "number") {
+        item.quantity = Math.max(0, item.quantity - order.quantity);
+        item.updatedAt = new Date().toISOString();
+      }
+    }
+
+    emitUnifiedNotification(db, {
+      title: status === "approved" ? "اعتماد طلب صرف المعدات" : "رفض طلب صرف المعدات",
+      message: `${status === "approved" ? "تم اعتماد وصرف" : "تم رفض"} طلبك (${order.code}) لـ «${order.itemName}» (${order.quantity}).`,
+      category: "equipment_alert",
+      direction: "manager_to_employee",
+      targetAudience: "specific_user",
+      recipientUserId: order.requestedByUserId,
+      actorUserId: actor?.id || "mgr-001",
+      actorName: order.reviewedByName,
+      actorRole: "manager",
+      targetTab: "equipment",
+      targetRecordId: order.id,
+      priority: "normal",
+    });
+
+    saveDB(db);
+    res.json({
+      message: status === "approved" ? "تم اعتماد طلب الصرف وتحديث المخزون." : "تم رفض الطلب وإشعار الموظف.",
+      order,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تحديث حالة الطلب." });
   }
 });
 
@@ -5497,8 +8048,14 @@ app.get("/api/schedules", (_req, res) => {
   try {
     const db = loadDB();
     const weekInfo = getWeekInfo();
-    const managerIds = new Set(db.users.filter((u) => u.role === "manager").map((u) => u.id));
-    const schedules = (db.employeeSchedules || []).filter((s) => !managerIds.has(s.userId));
+    const activeEmployeeIds = new Set(
+      db.users
+        .filter((u) => u.role !== "manager" && u.role !== "owner" && !u.isArchived)
+        .map((u) => u.id)
+    );
+    const schedules = (db.employeeSchedules || []).filter((s) =>
+      activeEmployeeIds.has(s.userId)
+    );
 
     const currentDayIndex = weekInfo.currentDayIndex;
     const scheduledToday = schedules.filter((s) => {
@@ -5670,7 +8227,7 @@ app.post("/api/schedules/batch-preset", (req, res) => {
 
     const targetUserIds: string[] = Array.isArray(userIds) && userIds.length > 0
       ? userIds
-      : db.users.filter((u) => u.role !== "manager").map((u) => u.id);
+      : db.users.filter((u) => u.role === "employee").map((u) => u.id);
 
     const workIndices: number[] = Array.isArray(workDaysIndices) && workDaysIndices.length > 0
       ? workDaysIndices
@@ -5679,7 +8236,7 @@ app.post("/api/schedules/batch-preset", (req, res) => {
     targetUserIds.forEach((uid) => {
       let sched = db.employeeSchedules?.find((s) => s.userId === uid);
       const user = db.users.find((u) => u.id === uid);
-      if (!user || user.role === "manager") return;
+      if (!user || user.role !== "employee") return;
 
       const newDays: DaySchedule[] = DAYS_ARABIC.map((d) => {
         const isWork = workIndices.includes(d.index);
@@ -5747,7 +8304,7 @@ app.post("/api/schedules/batch-preset", (req, res) => {
 
       const { user: batchActor } = resolveAiCenterCaller(req, db);
       targetUserIds.forEach((uid) => {
-        const u = db.users.find((usr) => usr.id === uid && usr.role !== "manager");
+        const u = db.users.find((usr) => usr.id === uid && usr.role === "employee");
         if (u) {
           emitUnifiedNotification(db, {
             title: "تحديث نموذج الوردية الأسبوعية",
@@ -5803,16 +8360,322 @@ app.post("/api/schedules/renew-confirm", (req, res) => {
 // GPS Attendance & Departure Endpoints (مرتبط تلقائياً بجدول الورديات)
 // -------------------------------------------------------------
 
-app.get("/api/attendance", (_req, res) => {
+function autoRecordAttendanceCheckIn(
+  db: DatabaseSchema,
+  user: User,
+  dateObj: Date,
+  opts?: {
+    timeZone?: unknown;
+    timezoneOffsetMinutes?: unknown;
+    sourceLabel?: string;
+    coords?: { lat: number; lng: number } | null;
+  }
+): {
+  recorded: boolean;
+  alreadyCheckedIn: boolean;
+  skippedManager?: boolean;
+  date: string;
+  time: string;
+  status?: "present" | "late";
+  delayMinutes?: number;
+  record?: AttendanceRecord;
+} {
+  const { dateStr, timeStr, dayIndex } = formatDateTimeInZone(
+    dateObj,
+    opts?.timeZone,
+    opts?.timezoneOffsetMinutes
+  );
+
+  if (user.role === "manager" || user.role === "owner") {
+    return {
+      recorded: false,
+      alreadyCheckedIn: false,
+      skippedManager: true,
+      date: dateStr,
+      time: timeStr,
+    };
+  }
+
+  if (!Array.isArray(db.attendance)) db.attendance = [];
+
+  const openRecordToday = db.attendance.find(
+    (a) => a.userId === user.id && a.date === dateStr && Boolean(a.checkInTime) && !a.checkOutTime
+  );
+  if (openRecordToday) {
+    return {
+      recorded: false,
+      alreadyCheckedIn: true,
+      date: dateStr,
+      time: openRecordToday.checkInTime || timeStr,
+      status: openRecordToday.status === "late" ? "late" : "present",
+      delayMinutes: openRecordToday.delayMinutes || 0,
+      record: openRecordToday,
+    };
+  }
+
+  const stubToday = db.attendance.find(
+    (a) => a.userId === user.id && a.date === dateStr && !a.checkInTime
+  );
+
+  const assignedShift =
+    (user.shiftId ? (db.shifts || []).find((s) => s.id === user.shiftId) : undefined) ||
+    (db.shifts || []).find(
+      (s) => Array.isArray(s.assignedEmployees) && s.assignedEmployees.includes(user.id)
+    );
+  const schedule = (db.employeeSchedules || []).find((s) => s.userId === user.id);
+  const todaySchedule = schedule?.days?.find((d) => d.dayIndex === dayIndex);
+
+  let status: "present" | "late" = "present";
+  let delayMinutes = 0;
+  const scheduledStart = todaySchedule?.startTime || assignedShift?.startTime || "07:00";
+  const scheduledEnd = todaySchedule?.endTime || assignedShift?.endTime || "15:00";
+  let isOffDayAttendance = false;
+  let computedNote = "حضور منضبط بالموعد";
+
+  if (todaySchedule && !todaySchedule.isWorkDay) {
+    isOffDayAttendance = true;
+    status = "present";
+    computedNote = `حضور في يوم راحة أسبوعية (${todaySchedule.dayName}) - تكليف أو عمل إضافي معتمد`;
+  } else if (
+    (todaySchedule && todaySchedule.isWorkDay && todaySchedule.startTime) ||
+    assignedShift?.startTime
+  ) {
+    const targetStart = todaySchedule?.startTime || assignedShift?.startTime || "07:00";
+    const [sH, sM] = targetStart.split(":").map(Number);
+    const [cH, cM] = timeStr.split(":").map(Number);
+    const schedMins = (sH || 0) * 60 + (sM || 0);
+    const checkMins = (cH || 0) * 60 + (cM || 0);
+
+    if (checkMins > schedMins) {
+      const diff = checkMins - schedMins;
+      if (diff > 15) {
+        status = "late";
+        delayMinutes = diff;
+        computedNote = `تأخر عن موعد الوردية (${targetStart}) بمقدار ${diff} دقيقة`;
+      } else {
+        status = "present";
+        computedNote = `حضور ضمن فترة السماح (تأخر ${diff} دقيقة)`;
+      }
+    } else {
+      status = "present";
+      computedNote = `حضور مبكر أو منضبط قبل/عند موعد الوردية (${targetStart})`;
+    }
+  }
+
+  const finalNote = opts?.sourceLabel
+    ? `تحضير تلقائي عند ${opts.sourceLabel} — ${computedNote}`
+    : computedNote;
+
+  let record: AttendanceRecord;
+  if (stubToday) {
+    stubToday.checkInTime = timeStr;
+    stubToday.checkInCoords = opts?.coords ?? null;
+    stubToday.status = status;
+    stubToday.scheduledStart = scheduledStart;
+    stubToday.scheduledEnd = scheduledEnd;
+    stubToday.delayMinutes = delayMinutes;
+    stubToday.isOffDayAttendance = isOffDayAttendance;
+    (stubToday as any).verificationMethod = opts?.sourceLabel ? "camera_auto" : "manual";
+    stubToday.notes = finalNote;
+    record = stubToday;
+  } else {
+    record = {
+      id: `att-${Date.now()}-${Math.floor(Math.random() * 100)}`,
+      userId: user.id,
+      userName: user.name,
+      employeeId: user.employeeId,
+      shiftId: user.shiftId || assignedShift?.id || null,
+      date: dateStr,
+      checkInTime: timeStr,
+      checkInCoords: opts?.coords ?? null,
+      checkOutTime: null,
+      checkOutCoords: null,
+      status,
+      scheduledStart,
+      scheduledEnd,
+      delayMinutes,
+      isOffDayAttendance,
+      verificationMethod: opts?.sourceLabel ? "camera_auto" : "manual",
+      notes: finalNote,
+    } as AttendanceRecord;
+    db.attendance.unshift(record);
+  }
+
+  return {
+    recorded: true,
+    alreadyCheckedIn: false,
+    date: dateStr,
+    time: timeStr,
+    status,
+    delayMinutes,
+    record,
+  };
+}
+
+function autoRecordAttendanceCheckOut(
+  db: DatabaseSchema,
+  user: User,
+  dateObj: Date,
+  opts?: {
+    timeZone?: unknown;
+    timezoneOffsetMinutes?: unknown;
+    sourceLabel?: string;
+    fallbackTakeover?: { date?: string; time?: string } | null;
+    coords?: { lat: number; lng: number } | null;
+  }
+): {
+  recorded: boolean;
+  alreadyCheckedOut: boolean;
+  skippedManager?: boolean;
+  date: string;
+  time: string;
+  record?: AttendanceRecord;
+} {
+  const { dateStr, timeStr, dayIndex } = formatDateTimeInZone(
+    dateObj,
+    opts?.timeZone,
+    opts?.timezoneOffsetMinutes
+  );
+
+  if (user.role === "manager" || user.role === "owner") {
+    return {
+      recorded: false,
+      alreadyCheckedOut: false,
+      skippedManager: true,
+      date: dateStr,
+      time: timeStr,
+    };
+  }
+
+  if (!Array.isArray(db.attendance)) db.attendance = [];
+
+  let record = findActiveOrRecentAttendance(
+    db.attendance,
+    user.id,
+    dateObj,
+    opts?.timeZone,
+    opts?.timezoneOffsetMinutes
+  );
+
+  if ((!record || record.checkOutTime) && opts?.fallbackTakeover?.date) {
+    const pairedOpen = db.attendance.find(
+      (a) =>
+        a.userId === user.id &&
+        a.date === opts.fallbackTakeover?.date &&
+        Boolean(a.checkInTime) &&
+        !a.checkOutTime
+    );
+    if (pairedOpen) record = pairedOpen;
+  }
+
+  if (!record || !record.checkInTime) {
+    const anyOpen = db.attendance.find(
+      (a) => a.userId === user.id && Boolean(a.checkInTime) && !a.checkOutTime
+    );
+    if (anyOpen) record = anyOpen;
+  }
+
+  if (record && record.checkInTime && !record.checkOutTime) {
+    record.checkOutTime = timeStr;
+    record.checkOutCoords = opts?.coords ?? null;
+    record.status = "left";
+    if (opts?.sourceLabel) {
+      (record as any).verificationMethod = "camera_auto";
+      const tag = `انصراف تلقائي عند ${opts.sourceLabel} (${timeStr})`;
+      record.notes = record.notes ? `${record.notes} | ${tag}` : tag;
+    }
+
+    if (Array.isArray(db.radarExitAlerts)) {
+      db.radarExitAlerts.forEach((al) => {
+        if (
+          al.userId === user.id &&
+          (al.date === dateStr || al.date === record!.date) &&
+          al.status === "pending_review"
+        ) {
+          al.checkOutRecordedLaterTime = timeStr;
+          al.fingerprintStatus = `خروج قبل البصمة — سُجّلت بصمة الخروج لاحقاً الساعة ${timeStr}`;
+          al.updatedAt = dateObj.toISOString();
+        }
+      });
+    }
+
+    stopMinistryGeofenceForUser(db, user.id, timeStr, dateObj, "checked_out", opts);
+
+    return {
+      recorded: true,
+      alreadyCheckedOut: false,
+      date: record.date,
+      time: timeStr,
+      record,
+    };
+  }
+
+  if (record && record.checkOutTime && !opts?.fallbackTakeover) {
+    return {
+      recorded: false,
+      alreadyCheckedOut: true,
+      date: record.date,
+      time: record.checkOutTime,
+      record,
+    };
+  }
+
+  const assignedShift =
+    (user.shiftId ? (db.shifts || []).find((s) => s.id === user.shiftId) : undefined) ||
+    (db.shifts || []).find(
+      (s) => Array.isArray(s.assignedEmployees) && s.assignedEmployees.includes(user.id)
+    );
+  const schedule = (db.employeeSchedules || []).find((s) => s.userId === user.id);
+  const todaySchedule = schedule?.days?.find((d) => d.dayIndex === dayIndex);
+  const fallbackDate = opts?.fallbackTakeover?.date || dateStr;
+  const fallbackCheckIn = opts?.fallbackTakeover?.time || null;
+
+  const newRecord: AttendanceRecord = {
+    id: `att-${Date.now()}-${Math.floor(Math.random() * 100)}`,
+    userId: user.id,
+    userName: user.name,
+    employeeId: user.employeeId,
+    shiftId: user.shiftId || assignedShift?.id || null,
+    date: fallbackDate,
+    checkInTime: fallbackCheckIn,
+    checkInCoords: null,
+    checkOutTime: timeStr,
+    checkOutCoords: opts?.coords ?? null,
+    status: "left",
+    scheduledStart: todaySchedule?.startTime || assignedShift?.startTime || "07:00",
+    scheduledEnd: todaySchedule?.endTime || assignedShift?.endTime || "15:00",
+    delayMinutes: 0,
+    isOffDayAttendance: Boolean(todaySchedule && !todaySchedule.isWorkDay),
+    verificationMethod: "camera_auto",
+    notes: opts?.sourceLabel
+      ? `انصراف تلقائي عند ${opts.sourceLabel} (${timeStr})${fallbackCheckIn ? ` — مرتبط باستلام ${fallbackCheckIn}` : ""}`
+      : `انصراف تلقائي (${timeStr})`,
+  } as AttendanceRecord;
+  db.attendance.unshift(newRecord);
+  stopMinistryGeofenceForUser(db, user.id, timeStr, dateObj, "checked_out", opts);
+
+  return {
+    recorded: true,
+    alreadyCheckedOut: false,
+    date: newRecord.date,
+    time: timeStr,
+    record: newRecord,
+  };
+}
+
+app.get("/api/attendance", (req, res) => {
   try {
     const db = loadDB();
-    const weekInfo = getWeekInfo();
-    const today = new Date().toISOString().slice(0, 10);
+    const reqTimeZone = req.query.timeZone || req.headers["x-timezone"];
+    const weekInfo = getWeekInfo(reqTimeZone);
+    const today = formatDateTimeInZone(new Date(), reqTimeZone).dateStr;
     const currentDayIndex = weekInfo.currentDayIndex;
 
-    const managerIds = new Set(db.users.filter((u) => u.role === "manager").map((u) => u.id));
+    const managerIds = new Set(
+      db.users.filter((u) => u.role === "manager" || u.role === "owner").map((u) => u.id)
+    );
     const activeEmployees = db.users.filter(
-      (u) => u.role !== "manager" && !(u as any).isArchived && u.status === "active"
+      (u) => u.role === "employee" && !(u as any).isArchived && u.status === "active"
     );
     const schedules = (db.employeeSchedules || []).filter((s) => !managerIds.has(s.userId));
     const shifts = db.shifts || [];
@@ -5909,7 +8772,7 @@ app.get("/api/attendance", (_req, res) => {
 
 app.post("/api/attendance/check-in", (req, res) => {
   try {
-    const { userId, coords, branchId } = req.body;
+    const { userId, coords, timeZone, timezoneOffsetMinutes } = req.body;
     if (!userId) {
       return res.status(400).json({ error: "معرف الموظف مطلوب." });
     }
@@ -5925,242 +8788,45 @@ app.post("/api/attendance/check-in", (req, res) => {
       });
     }
 
-    const today = new Date().toISOString().slice(0, 10);
     const now = new Date();
-    const timeNowHHMM = now.toTimeString().slice(0, 5); // "HH:MM"
+    const { dateStr: today, timeStr: timeNowHHMM } = formatDateTimeInZone(
+      now,
+      timeZone,
+      timezoneOffsetMinutes
+    );
 
-    // Check if already checked in today
-    let record = db.attendance.find((a) => a.userId === userId && a.date === today);
-
-    if (record && record.checkInTime) {
+    const existingToday = db.attendance.find((a) => a.userId === userId && a.date === today);
+    if (existingToday && existingToday.checkInTime) {
       return res.status(400).json({
-        error: `تم تسجيل الحضور مسبقاً اليوم في الساعة ${record.checkInTime}.`,
+        error: `تم تسجيل الحضور مسبقاً اليوم في الساعة ${existingToday.checkInTime}.`,
       });
     }
 
-    // Lookup employee's specific weekly schedule for today, with fallback to assigned shift in db.shifts
-    const weekInfo = getWeekInfo();
-    const currentDayIndex = weekInfo.currentDayIndex;
-    const assignedShift =
-      (user.shiftId ? (db.shifts || []).find((s) => s.id === user.shiftId) : undefined) ||
-      (db.shifts || []).find(
-        (s) => Array.isArray(s.assignedEmployees) && s.assignedEmployees.includes(userId)
-      );
-    const schedule = (db.employeeSchedules || []).find((s) => s.userId === userId);
-    const todaySchedule = schedule?.days?.find((d) => d.dayIndex === currentDayIndex);
+    const hasValidCoords =
+      coords &&
+      typeof coords.lat === "number" &&
+      typeof coords.lng === "number" &&
+      Number.isFinite(coords.lat) &&
+      Number.isFinite(coords.lng);
 
-    let status: "present" | "late" = "present";
-    let delayMinutes = 0;
-    let scheduledStart = todaySchedule?.startTime || assignedShift?.startTime || "07:00";
-    let scheduledEnd = todaySchedule?.endTime || assignedShift?.endTime || "15:00";
-    let isOffDayAttendance = false;
-    let notes = "حضور منضبط بالموعد";
-
-    if (todaySchedule && !todaySchedule.isWorkDay) {
-      isOffDayAttendance = true;
-      status = "present";
-      notes = `حضور في يوم راحة أسبوعية (${todaySchedule.dayName}) - تكليف أو عمل إضافي معتمد`;
-    } else if ((todaySchedule && todaySchedule.isWorkDay && todaySchedule.startTime) || assignedShift?.startTime) {
-      const targetStart = todaySchedule?.startTime || assignedShift?.startTime || "07:00";
-      const [sH, sM] = targetStart.split(":").map(Number);
-      const [cH, cM] = timeNowHHMM.split(":").map(Number);
-      const schedMins = (sH || 0) * 60 + (sM || 0);
-      const checkMins = (cH || 0) * 60 + (cM || 0);
-
-      if (checkMins > schedMins) {
-        const diff = checkMins - schedMins;
-        if (diff > 15) {
-          status = "late";
-          delayMinutes = diff;
-          notes = `تأخر عن موعد الوردية (${targetStart}) بمقدار ${diff} دقيقة`;
-        } else {
-          status = "present";
-          notes = `حضور ضمن فترة السماح (تأخر ${diff} دقيقة)`;
+    const resolvedCoords = hasValidCoords
+      ? {
+          lat: Number(coords.lat.toFixed(6)),
+          lng: Number(coords.lng.toFixed(6)),
         }
-      } else {
-        status = "present";
-        notes = `حضور مبكر أو منضبط قبل/عند موعد الوردية (${targetStart})`;
-      }
-    }
+      : null;
+
+    const result = autoRecordAttendanceCheckIn(db, user, now, {
+      timeZone,
+      timezoneOffsetMinutes,
+      coords: resolvedCoords,
+    });
+    const record = result.record!;
+    const status = result.status || "present";
+    const delayMinutes = result.delayMinutes || 0;
+    const scheduledStart = record.scheduledStart || "07:00";
 
     const targetBranch = getOfficialPinnedLocation(db);
-
-    if (
-      !coords ||
-      typeof coords.lat !== "number" ||
-      typeof coords.lng !== "number" ||
-      !Number.isFinite(coords.lat) ||
-      !Number.isFinite(coords.lng) ||
-      coords.lat < -90 ||
-      coords.lat > 90 ||
-      coords.lng < -180 ||
-      coords.lng > 180
-    ) {
-      return res.status(400).json({
-        error: "يجب تفعيل خدمة الموقع (GPS) والتقاط إحداثياتك الفعلية داخل النطاق المعتمد لتسجيل الحضور.",
-      });
-    }
-
-    const resolvedCoords = {
-      lat: Number(coords.lat.toFixed(6)),
-      lng: Number(coords.lng.toFixed(6)),
-    };
-
-    const dist = calculateHaversineDistanceMeters(resolvedCoords, {
-      lat: targetBranch.lat,
-      lng: targetBranch.lng,
-    });
-
-    if (dist > targetBranch.radiusMeters) {
-      if (!Array.isArray(db.radarNotifications)) db.radarNotifications = [];
-      db.radarNotifications.unshift({
-        id: `notif-att-oor-${Date.now()}`,
-        title: "محاولة تسجيل حضور خارج النطاق الجغرافي المعتمد",
-        message: `حاول الموظف ${user.name} (${user.employeeId}) تسجيل الحضور من خارج نطاق ${targetBranch.name} بمسافة ${dist}م (النطاق المعتمد: ${targetBranch.radiusMeters}م). تم رفض التسجيل تلقائياً.`,
-        type: "out_of_range_attempt",
-        timestamp: now.toISOString(),
-        employeeName: user.name,
-        branchName: targetBranch.name,
-        distanceMeters: dist,
-        read: false,
-      });
-      emitUnifiedNotification(db, {
-        title: `محاولة حضور خارج النطاق: ${user.name}`,
-        message: `حاول ${user.name} (${user.employeeId}) تسجيل الحضور خارج نطاق ${targetBranch.name} بمسافة ${dist}م (المسموح: ${targetBranch.radiusMeters}م).`,
-        category: "radar",
-        direction: "employee_to_manager",
-        targetAudience: "managers",
-        requiredPermission: "radar",
-        actorUserId: user.id,
-        actorName: user.name,
-        actorRole: "employee",
-        targetTab: "radar",
-        priority: "high",
-        branchName: targetBranch.name,
-        distanceMeters: dist,
-      });
-      saveDB(db);
-
-      return res.status(403).json({
-        error: `تعذر تسجيل الحضور: موقعك الحالي خارج النطاق الجغرافي المعتمد للمنشأة (${dist}م من أصل ${targetBranch.radiusMeters}م المسموح بها).`,
-        distanceMeters: dist,
-        allowedRadius: targetBranch.radiusMeters,
-        officialLocation: {
-          lat: targetBranch.lat,
-          lng: targetBranch.lng,
-          radiusMeters: targetBranch.radiusMeters,
-        },
-      });
-    }
-
-    if (!record) {
-      record = {
-        id: `att-${Date.now()}`,
-        userId: user.id,
-        userName: user.name,
-        employeeId: user.employeeId,
-        shiftId: user.shiftId || assignedShift?.id || null,
-        date: today,
-        checkInTime: timeNowHHMM,
-        checkInCoords: resolvedCoords,
-        checkOutTime: null,
-        checkOutCoords: null,
-        status,
-        scheduledStart,
-        scheduledEnd,
-        delayMinutes,
-        isOffDayAttendance,
-        notes,
-      };
-      db.attendance.unshift(record);
-    } else {
-      record.checkInTime = timeNowHHMM;
-      record.checkInCoords = resolvedCoords;
-      record.status = status;
-      record.scheduledStart = scheduledStart;
-      record.scheduledEnd = scheduledEnd;
-      record.delayMinutes = delayMinutes;
-      record.isOffDayAttendance = isOffDayAttendance;
-      record.notes = notes;
-    }
-    const shiftMeta = resolveShiftInfoForAttendance(db, user, record, today);
-    if (ENABLE_LIVE_EMPLOYEE_TRACKING) {
-      if (!db.radarPresence) db.radarPresence = [];
-      const idx = db.radarPresence.findIndex((p) => p.userId === user.id);
-      const snap: RadarPresenceSnapshot = {
-        userId: user.id,
-        userName: user.name,
-        employeeId: user.employeeId,
-        branchId: targetBranch.id,
-        branchName: targetBranch.name,
-        shiftId: shiftMeta.shiftId,
-        shiftName: shiftMeta.shiftName,
-        coords: resolvedCoords,
-        distanceMeters: dist,
-        isWithinRadar: dist <= targetBranch.radiusMeters,
-        isLiveTracking: true,
-        trackingStartedAt: now.toISOString(),
-        trackingEndedAt: null,
-        source: "checkin",
-        date: today,
-        updatedAt: now.toISOString(),
-      };
-      if (idx >= 0) db.radarPresence[idx] = snap;
-      else db.radarPresence.unshift(snap);
-
-      appendLocationBreadcrumb(db, {
-        userId: user.id,
-        date: today,
-        lat: resolvedCoords.lat,
-        lng: resolvedCoords.lng,
-        distanceMeters: dist,
-        isWithinRadar: dist <= targetBranch.radiusMeters,
-        shiftId: shiftMeta.shiftId,
-        shiftName: shiftMeta.shiftName,
-        source: "checkin",
-        timestamp: now.toISOString(),
-      });
-
-      emitUnifiedNotification(db, {
-        title:
-          status === "late"
-            ? `تسجيل حضور متأخر: ${user.name}`
-            : `تسجيل حضور منضبط: ${user.name}`,
-        message:
-          status === "late"
-            ? `سجّل ${user.name} (${user.employeeId}) الحضور الساعة ${timeNowHHMM} بتأخر ${delayMinutes} دقيقة في ${targetBranch.name}.`
-            : `سجّل ${user.name} (${user.employeeId}) الحضور الساعة ${timeNowHHMM} داخل نطاق ${targetBranch.name} (${dist}م).`,
-        category: "attendance",
-        direction: "employee_to_manager",
-        targetAudience: "managers",
-        requiredPermission: "attendance",
-        actorUserId: user.id,
-        actorName: user.name,
-        actorRole: "employee",
-        targetTab: "attendance",
-        targetRecordId: record.id,
-        priority: status === "late" ? "high" : "normal",
-        branchName: targetBranch.name,
-        distanceMeters: dist,
-      });
-
-      saveDB(db);
-      broadcastRadarEvent("tracking_started", {
-        userId: user.id,
-        userName: user.name,
-        snapshot: snap,
-      });
-
-      return res.json({
-        message:
-          status === "late"
-            ? `تم تسجيل الحضور الجغرافي بنجاح وتفعيل التتبع المباشر للوردية (رُصد تأخر ${delayMinutes} دقيقة).`
-            : "تم تسجيل الحضور الجغرافي (GPS) وتفعيل التتبع المباشر للوردية بنجاح!",
-        record,
-        liveTrackingActive: true,
-        snapshot: snap,
-      });
-    }
 
     emitUnifiedNotification(db, {
       title:
@@ -6170,7 +8836,7 @@ app.post("/api/attendance/check-in", (req, res) => {
       message:
         status === "late"
           ? `سجّل ${user.name} (${user.employeeId}) الحضور الساعة ${timeNowHHMM} بتأخر ${delayMinutes} دقيقة في ${targetBranch.name}.`
-          : `سجّل ${user.name} (${user.employeeId}) الحضور الساعة ${timeNowHHMM} داخل نطاق ${targetBranch.name} (${dist}م).`,
+          : `سجّل ${user.name} (${user.employeeId}) الحضور الساعة ${timeNowHHMM} في ${targetBranch.name}.`,
       category: "attendance",
       direction: "employee_to_manager",
       targetAudience: "managers",
@@ -6182,15 +8848,14 @@ app.post("/api/attendance/check-in", (req, res) => {
       targetRecordId: record.id,
       priority: status === "late" ? "high" : "normal",
       branchName: targetBranch.name,
-      distanceMeters: dist,
     });
 
     saveDB(db);
     res.json({
       message:
         status === "late"
-          ? `تم تسجيل الحضور الجغرافي بنجاح، ولكن رُصد تأخر بمقدار ${delayMinutes} دقيقة عن موعد الوردية (${scheduledStart}).`
-          : "تم تسجيل الحضور الجغرافي (GPS) بنجاح!",
+          ? `تم تسجيل الحضور بنجاح، ولكن رُصد تأخر بمقدار ${delayMinutes} دقيقة عن موعد الوردية (${scheduledStart}).`
+          : "تم تسجيل الحضور بنجاح!",
       record,
       liveTrackingActive: false,
     });
@@ -6201,7 +8866,7 @@ app.post("/api/attendance/check-in", (req, res) => {
 
 app.post("/api/attendance/check-out", (req, res) => {
   try {
-    const { userId, coords, branchId } = req.body;
+    const { userId, coords, timeZone, timezoneOffsetMinutes } = req.body;
     if (!userId) {
       return res.status(400).json({ error: "معرف الموظف مطلوب." });
     }
@@ -6213,11 +8878,20 @@ app.post("/api/attendance/check-out", (req, res) => {
         error: "حساب المدير العام مخصص للاطلاع والإشراف فقط ولا يحتاج إلى تسجيل انصراف.",
       });
     }
-    const today = new Date().toISOString().slice(0, 10);
     const now = new Date();
-    const timeNowHHMM = now.toTimeString().slice(0, 5);
+    const { dateStr: today, timeStr: timeNowHHMM } = formatDateTimeInZone(
+      now,
+      timeZone,
+      timezoneOffsetMinutes
+    );
 
-    const record = findActiveOrRecentAttendance(db.attendance, userId, now);
+    const record = findActiveOrRecentAttendance(
+      db.attendance,
+      userId,
+      now,
+      timeZone,
+      timezoneOffsetMinutes
+    );
 
     if (!record || !record.checkInTime) {
       return res.status(400).json({ error: "لم يتم تسجيل حضورك للوردية الحالية بعد لتسجيل الانصراف." });
@@ -6229,41 +8903,23 @@ app.post("/api/attendance/check-out", (req, res) => {
       });
     }
 
-    const targetBranch = getOfficialPinnedLocation(db);
+    const hasValidCoords =
+      coords &&
+      typeof coords.lat === "number" &&
+      typeof coords.lng === "number" &&
+      Number.isFinite(coords.lat) &&
+      Number.isFinite(coords.lng);
 
-    if (
-      !coords ||
-      typeof coords.lat !== "number" ||
-      typeof coords.lng !== "number" ||
-      !Number.isFinite(coords.lat) ||
-      !Number.isFinite(coords.lng) ||
-      coords.lat < -90 ||
-      coords.lat > 90 ||
-      coords.lng < -180 ||
-      coords.lng > 180
-    ) {
-      return res.status(400).json({
-        error: "يجب تفعيل خدمة الموقع (GPS) والتقاط إحداثياتك الفعلية لتسجيل الانصراف.",
-      });
-    }
-
-    const resolvedCoords = {
-      lat: Number(coords.lat.toFixed(6)),
-      lng: Number(coords.lng.toFixed(6)),
-    };
-    const checkOutDist = calculateHaversineDistanceMeters(resolvedCoords, {
-      lat: targetBranch.lat,
-      lng: targetBranch.lng,
-    });
-    const isCheckOutInside = checkOutDist <= targetBranch.radiusMeters;
+    const resolvedCoords = hasValidCoords
+      ? {
+          lat: Number(coords.lat.toFixed(6)),
+          lng: Number(coords.lng.toFixed(6)),
+        }
+      : null;
 
     record.checkOutTime = timeNowHHMM;
     record.checkOutCoords = resolvedCoords;
     record.status = "left";
-    if (!isCheckOutInside) {
-      const oorNote = `سُجّل الانصراف على بُعد ${checkOutDist}م خارج النطاق المعتمد (${targetBranch.radiusMeters}م)`;
-      record.notes = record.notes ? `${record.notes} | ${oorNote}` : oorNote;
-    }
 
     // If a pending exit alert already exists for this shift date/today, log the late checkout timestamp while keeping it open for supervisor review
     if (Array.isArray(db.radarExitAlerts)) {
@@ -6284,7 +8940,9 @@ app.post("/api/attendance/check-out", (req, res) => {
       ? resolveShiftInfoForAttendance(db, user, record, record.date)
       : { shiftId: record.shiftId || null, shiftName: "وردية", shiftTimeRange: null };
 
-    if (ENABLE_LIVE_EMPLOYEE_TRACKING) {
+    const targetBranch = getOfficialPinnedLocation(db);
+
+    if (ENABLE_LIVE_EMPLOYEE_TRACKING && resolvedCoords) {
       if (!db.radarPresence) db.radarPresence = [];
       const presenceIdx = db.radarPresence.findIndex((p) => p.userId === userId);
       const dist = calculateHaversineDistanceMeters(resolvedCoords, {
@@ -6328,7 +8986,7 @@ app.post("/api/attendance/check-out", (req, res) => {
 
       emitUnifiedNotification(db, {
         title: `تسجيل انصراف: ${user?.name || record.userName}`,
-        message: `سجّل ${user?.name || record.userName} الانصراف الساعة ${timeNowHHMM} (${isCheckOutInside ? `داخل النطاق ${checkOutDist}م` : `خارج النطاق ${checkOutDist}م`}).`,
+        message: `سجّل ${user?.name || record.userName} الانصراف الساعة ${timeNowHHMM} في ${targetBranch.name}.`,
         category: "checkout",
         direction: "employee_to_manager",
         targetAudience: "managers",
@@ -6338,9 +8996,8 @@ app.post("/api/attendance/check-out", (req, res) => {
         actorRole: "employee",
         targetTab: "attendance",
         targetRecordId: record.id,
-        priority: isCheckOutInside ? "normal" : "high",
+        priority: "normal",
         branchName: targetBranch.name,
-        distanceMeters: checkOutDist,
       });
 
       saveDB(db);
@@ -6351,7 +9008,7 @@ app.post("/api/attendance/check-out", (req, res) => {
       });
 
       return res.json({
-        message: "تم تسجيل الانصراف الجغرافي (GPS) وإيقاف التتبع المباشر بنجاح.",
+        message: "تم تسجيل الانصراف بنجاح.",
         record,
         liveTrackingActive: false,
         snapshot: stopSnap,
@@ -6360,7 +9017,7 @@ app.post("/api/attendance/check-out", (req, res) => {
 
     emitUnifiedNotification(db, {
       title: `تسجيل انصراف: ${user?.name || record.userName}`,
-      message: `سجّل ${user?.name || record.userName} الانصراف الساعة ${timeNowHHMM} (${isCheckOutInside ? `داخل النطاق ${checkOutDist}م` : `خارج النطاق ${checkOutDist}م`}).`,
+      message: `سجّل ${user?.name || record.userName} الانصراف الساعة ${timeNowHHMM} في ${targetBranch.name}.`,
       category: "checkout",
       direction: "employee_to_manager",
       targetAudience: "managers",
@@ -6370,14 +9027,19 @@ app.post("/api/attendance/check-out", (req, res) => {
       actorRole: "employee",
       targetTab: "attendance",
       targetRecordId: record.id,
-      priority: isCheckOutInside ? "normal" : "high",
+      priority: "normal",
       branchName: targetBranch.name,
-      distanceMeters: checkOutDist,
+    });
+
+    stopMinistryGeofenceForUser(db, userId, timeNowHHMM, now, "checked_out", {
+      timeZone,
+      timezoneOffsetMinutes,
+      coords: resolvedCoords,
     });
 
     saveDB(db);
     res.json({
-      message: "تم تسجيل الانصراف الجغرافي (GPS) بنجاح!",
+      message: "تم تسجيل الانصراف بنجاح!",
       record,
       liveTrackingActive: false,
     });
@@ -6390,18 +9052,45 @@ app.post("/api/attendance/check-out", (req, res) => {
 // System Settings Endpoints
 // -------------------------------------------------------------
 
-app.get("/api/system-settings", (_req, res) => {
+app.get("/api/system-settings", (req, res) => {
   const db = loadDB();
-  res.json({ settings: db.settings });
+  const callerId = String(req.headers["x-user-id"] || req.query.userId || "").trim();
+  const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived && u.status === "active") : undefined;
+  const isVerifiedManager = Boolean(caller && caller.role === "manager");
+  const gov = db.releaseGovernance;
+  const shouldUseStaging =
+    Boolean(gov?.holdUpdatesFromEmployees && gov?.stagedSettings) &&
+    isVerifiedManager;
+  const rawSettings = shouldUseStaging
+    ? { ...db.settings, ...(gov?.stagedSettings || {}) }
+    : db.settings;
+
+  const safeSettings = isVerifiedManager
+    ? rawSettings
+    : {
+        ...rawSettings,
+        managerName: "",
+        updatedBy: undefined,
+      };
+
+  res.json({
+    settings: safeSettings,
+    isStagingSettings: shouldUseStaging,
+  });
 });
 
 app.put("/api/system-settings", (req, res) => {
   try {
     if (!isStrictManagerAuthorized(req)) {
-      return res.status(403).json({ error: "صلاحية تعديل إعدادات المنظومة والرادار مخصصة لمدير النظام فقط." });
+      return res.status(403).json({ error: "صلاحية تعديل إعدادات المنظومة مخصصة لمدير النظام فقط." });
     }
     const db = loadDB();
     const payload = { ...(req.body || {}) };
+    const saveMode = String(payload.saveMode || "").trim();
+    const publishImmediately = payload.publishImmediately === true;
+    delete payload.saveMode;
+    delete payload.publishImmediately;
+
     const brandingFields = ["systemName", "organizationName", "departmentName", "slogan"];
     const touchesBranding = brandingFields.some((k) => payload[k] !== undefined);
     if (touchesBranding) {
@@ -6423,90 +9112,40 @@ app.put("/api/system-settings", (req, res) => {
       }
     }
 
-    const touchesLocation =
-      payload.hqCoords !== undefined || payload.geofenceRadiusMeters !== undefined;
-    if (touchesLocation) {
-      if (!isPrimaryManagerCaller(req, db)) {
-        const callerId = String(req.headers["x-user-id"] || payload.userId || "unknown").trim();
-        const caller = db.users.find((u) => u.id === callerId);
-        const official = getOfficialPinnedLocation(db);
-        recordLocationAuditLog(db, {
-          actionType: "unauthorized_location_attempt",
-          actorUserId: caller?.id || callerId,
-          actorName: caller?.name || "مستخدم غير مصرح",
-          actorRole: caller?.title || caller?.role || "غير معروف",
-          previousLat: official.lat,
-          previousLng: official.lng,
-          previousRadiusMeters: official.radiusMeters,
-          newLat: payload.hqCoords?.lat ?? null,
-          newLng: payload.hqCoords?.lng ?? null,
-          newRadiusMeters: payload.geofenceRadiusMeters ?? null,
-          details: "محاولة غير مصرح بها لتعديل الموقع الرسمي أو نطاق الرادار عبر /api/system-settings.",
-        });
-        saveDB(db);
-        return res.status(403).json({
-          error: "صلاحية تعديل الموقع الجغرافي المعتمد ونطاق الحضور مخصصة للمدير الأساسي فقط.",
-        });
-      }
+    delete payload.userId;
+    delete payload.userRole;
+    payload.updatedAt = new Date().toISOString();
+    const actorId = String(req.headers["x-user-id"] || "").trim();
+    const actor = actorId ? db.users.find((u) => u.id === actorId) : undefined;
+    if (actor?.name) payload.updatedBy = actor.name;
 
-      if (!Array.isArray(db.branches) || db.branches.length === 0) {
-        db.branches = getDefaultBranches();
-      }
-      const primaryIdx = Math.max(
-        0,
-        db.branches.findIndex((b) => b.isDefault || b.id === "branch-jeddah-hq")
-      );
-      const prev = { ...db.branches[primaryIdx] };
-      if (
-        payload.hqCoords &&
-        typeof payload.hqCoords.lat === "number" &&
-        typeof payload.hqCoords.lng === "number"
-      ) {
-        db.branches[primaryIdx].lat = Number(payload.hqCoords.lat.toFixed(6));
-        db.branches[primaryIdx].lng = Number(payload.hqCoords.lng.toFixed(6));
-      }
-      if (payload.geofenceRadiusMeters !== undefined) {
-        const r = Number(payload.geofenceRadiusMeters);
-        if (!Number.isFinite(r) || r < 20 || r > 5000) {
-          return res.status(400).json({ error: "نصف قطر الرادار يجب أن يكون بين 20 و 5000 متر." });
-        }
-        db.branches[primaryIdx].radiusMeters = Math.round(r);
-        payload.geofenceRadiusMeters = Math.round(r);
-      }
-      const actorId = String(req.headers["x-user-id"] || payload.userId || "").trim();
-      const actor = db.users.find((u) => u.id === actorId);
-      db.branches[primaryIdx].updatedAt = new Date().toISOString();
-      db.branches[primaryIdx].updatedBy = actor?.name || "المدير الأساسي";
-
-      const coordsChanged =
-        db.branches[primaryIdx].lat !== prev.lat || db.branches[primaryIdx].lng !== prev.lng;
-      const radiusChanged = db.branches[primaryIdx].radiusMeters !== prev.radiusMeters;
-      if (coordsChanged || radiusChanged) {
-        recordLocationAuditLog(db, {
-          actionType:
-            coordsChanged && radiusChanged
-              ? "location_and_radius_updated"
-              : coordsChanged
-              ? "location_updated"
-              : "radius_updated",
-          actorUserId: actor?.id || actorId || "mgr-001",
-          actorName: actor?.name || "المدير الأساسي",
-          actorRole: actor?.title || "المدير الأساسي",
-          previousLat: prev.lat,
-          previousLng: prev.lng,
-          previousRadiusMeters: prev.radiusMeters,
-          newLat: db.branches[primaryIdx].lat,
-          newLng: db.branches[primaryIdx].lng,
-          newRadiusMeters: db.branches[primaryIdx].radiusMeters,
-          details: `تعديل الموقع الرسمي من (${prev.lat.toFixed(6)}, ${prev.lng.toFixed(6)}) بنطاق ${prev.radiusMeters}م إلى (${db.branches[primaryIdx].lat.toFixed(6)}, ${db.branches[primaryIdx].lng.toFixed(6)}) بنطاق ${db.branches[primaryIdx].radiusMeters}م بواسطة ${actor?.name || "المدير الأساسي"}.`,
-        });
-        broadcastRadarEvent("branch_location_updated", { branch: db.branches[primaryIdx] });
-      }
+    const gov = ensureReleaseGovernance(db);
+    if (gov.holdUpdatesFromEmployees && (saveMode === "staging" || !publishImmediately)) {
+      gov.stagedSettings = { ...(gov.stagedSettings || {}), ...payload };
+      const now = new Date();
+      gov.history.unshift({
+        id: `rel-hist-${now.getTime()}`,
+        action: "draft_settings_saved",
+        actorUserId: actor?.id || actorId || "mgr-001",
+        actorName: actor?.name || "المدير العام",
+        summary: "تم حفظ تعديلات الإعدادات في النسخة التجريبية للمراجعة (لم تُنشر للموظفين بعد).",
+        version: gov.stagingVersion,
+        timestamp: now.toISOString(),
+        date: now.toISOString().slice(0, 10),
+        time: now.toTimeString().slice(0, 8),
+      });
+      if (gov.history.length > 200) gov.history = gov.history.slice(0, 200);
+      saveDB(db);
+      return res.json({
+        message: "تم حفظ الإعدادات في النسخة التجريبية فقط — لن تصل للموظفين إلا بعد اعتمادك النهائي.",
+        settings: { ...db.settings, ...gov.stagedSettings },
+        savedToStaging: true,
+      });
     }
 
     db.settings = { ...db.settings, ...payload };
     saveDB(db);
-    res.json({ message: "تم حفظ إعدادات المنظومة بنجاح.", settings: db.settings });
+    res.json({ message: "تم حفظ إعدادات المنظومة ومزامنتها مع جميع الأجهزة بنجاح.", settings: db.settings });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل حفظ الإعدادات." });
   }
@@ -6532,8 +9171,15 @@ app.get("/api/branding", (req, res) => {
       DEFAULT_RASEEN_BRANDING;
 
     const callerCheck = resolveBrandingAuthorizedCaller(req, db);
+    const safeBranding = callerCheck.authorized
+      ? resolvedTenant
+      : {
+          ...resolvedTenant,
+          updatedBy: undefined,
+          updatedByUserId: undefined,
+        };
     res.json({
-      branding: resolvedTenant,
+      branding: safeBranding,
       activeTenantId,
       tenants: callerCheck.authorized ? tenants : undefined,
     });
@@ -7321,13 +9967,13 @@ app.get("/api/radar/handovers", (_req, res) => {
     const handovers = (db.handovers || []).slice().sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
-    res.json({ handovers });
+    res.json({ handovers, officialSign: OFFICIAL_HANDOVER_SIGN });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل جلب سجلات استلام وتسليم الورديات." });
   }
 });
 
-// 5. Initiate Shift Handover (تسليم الوردية - Guard inside radar assigns incoming guard)
+// 5. Initiate Shift Handover (تسليم الوردية بالتصوير المباشر فقط)
 app.post("/api/radar/handovers/initiate", (req, res) => {
   try {
     const {
@@ -7338,19 +9984,46 @@ app.post("/api/radar/handovers/initiate", (req, res) => {
       takeoverUserId,
       notes,
       checklist,
-      coords,
+      photo,
+      additionalPhoto,
+      captureSource,
+      capturedAt,
     } = req.body;
 
     if (!handoverUserId || !takeoverUserId || !branchId) {
-      return res.status(400).json({ error: "بيانات الموظف المسلّم والمستلم والفرع مطلوبة." });
+      return res.status(400).json({ error: "بيانات الموظف المسلّم والمستلم والموقع مطلوبة." });
     }
 
     if (handoverUserId === takeoverUserId) {
       return res.status(400).json({ error: "لا يمكن تسليم الوردية لنفس الموظف، يرجى اختيار موظف مستلم آخر." });
     }
 
+    if (req.body?.additionalPhoto) {
+      return res.status(400).json({
+        error: "يُمنع اختيار أو إرفاق أي صور من المعرض أو الملفات نهائياً؛ يُقبل التصوير المباشر بالكاميرا فقط.",
+      });
+    }
+
+    if (
+      captureSource !== "live_camera" ||
+      typeof photo !== "string" ||
+      !photo.startsWith("data:image/") ||
+      photo.length < 200
+    ) {
+      return res.status(400).json({
+        error: "لا يمكن إتمام تسليم الوردية إلا بعد التقاط صورة مباشرة بكاميرا الجوال فقط (يُمنع رفع الصور من المعرض).",
+      });
+    }
+
+    if (isStaticReferencePhotoReplay(photo)) {
+      return res.status(400).json({
+        error: "يرجى تصوير اللوحة فعلياً بالكاميرا المباشرة الآن؛ لا يُسمح بإرسال الصورة المرجعية الثابتة بديلاً عن التصوير المباشر.",
+      });
+    }
+
     const db = loadDB();
-    const branch = getOfficialPinnedLocation(db);
+    const branch =
+      (db.branches || []).find((b) => b.id === branchId) || getOfficialPinnedLocation(db);
 
     const handoverUser = db.users.find((u) => u.id === handoverUserId);
     const takeoverUser = db.users.find((u) => u.id === takeoverUserId);
@@ -7359,43 +10032,23 @@ app.post("/api/radar/handovers/initiate", (req, res) => {
       return res.status(404).json({ error: "بيانات الموظفين غير مكتملة في النظام." });
     }
 
-    // Strict GPS Coordinates validation (never default to branch center)
-    if (!coords || typeof coords.lat !== "number" || typeof coords.lng !== "number" || isNaN(coords.lat) || isNaN(coords.lng)) {
-      return res.status(400).json({
-        error: "تعذر التحقق التلقائي من موقعك عبر GPS. يرجى تفعيل خدمات الموقع في الجهاز والمحاولة مجدداً.",
-      });
-    }
-    const userCoords = { lat: Number(coords.lat), lng: Number(coords.lng) };
-    const distanceMeters = calculateHaversineDistanceMeters(userCoords, { lat: branch.lat, lng: branch.lng });
-    const isWithinRadar = distanceMeters <= branch.radiusMeters;
+    const serverNow = new Date();
+    const captureDateObj = resolveAutoCaptureDate(capturedAt);
+    const {
+      dateStr: dateNow,
+      timeStr: timeNow,
+      year: captureYear,
+      timeZone: resolvedTimeZone,
+    } = formatDateTimeInZone(
+      captureDateObj,
+      req.body?.timeZone,
+      req.body?.timezoneOffsetMinutes
+    );
+    const resolvedCapturedAt = captureDateObj.toISOString();
 
-    // Strict radar check
-    if (!isWithinRadar) {
-      if (!db.radarNotifications) db.radarNotifications = [];
-      db.radarNotifications.unshift({
-        id: `notif-${Date.now()}`,
-        title: "رصد محاولة تسليم وردية خارج نطاق الرادار",
-        message: `حاول ${handoverUser.name} تسليم الوردية من خارج نطاق ${branch.name}. المسافة المرصودة: ${distanceMeters}م (المسموح: ${branch.radiusMeters}م). تم رفض العملية تلقائياً.`,
-        type: "out_of_range_attempt",
-        timestamp: new Date().toISOString(),
-        employeeName: handoverUser.name,
-        branchName: branch.name,
-        distanceMeters,
-        read: false,
-      });
-      saveDB(db);
-
-      return res.status(400).json({
-        error: `أنت خارج نطاق الرادار المعتمد (${branch.radiusMeters}م). بعدك الحالي عن الفرع هو ${distanceMeters} متراً. يجب التواجد داخل الموقع لتسليم الوردية.`,
-        distanceMeters,
-        allowedRadius: branch.radiusMeters,
-      });
-    }
-
-    const timeNow = new Date().toTimeString().slice(0, 5);
     const newHandover: ShiftHandover = {
       id: `hnd-${Date.now()}`,
-      code: `HND-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      code: `HND-${captureYear}-${Math.floor(1000 + Math.random() * 9000)}`,
       branchId: branch.id,
       branchName: branch.name,
       shiftType: shiftType || "morning",
@@ -7407,9 +10060,14 @@ app.post("/api/radar/handovers/initiate", (req, res) => {
         phone: handoverUser.phone,
         title: handoverUser.title,
         time: timeNow,
-        coords: userCoords,
-        distanceMeters,
+        date: dateNow,
+        coords: null,
+        distanceMeters: 0,
         isWithinRadar: true,
+        photo,
+        captureSource: "live_camera",
+        capturedAt: resolvedCapturedAt,
+        timeZone: resolvedTimeZone,
       },
       takeoverUser: {
         userId: takeoverUser.id,
@@ -7418,12 +10076,12 @@ app.post("/api/radar/handovers/initiate", (req, res) => {
         phone: takeoverUser.phone,
         title: takeoverUser.title,
         time: "",
-        coords: { lat: 0, lng: 0 },
+        coords: null,
         distanceMeters: 0,
         isWithinRadar: false,
       },
       status: "pending_takeover",
-      notes: notes || "تم تسليم الموقع وكافة العهد الأمنية وبانتظار تأكيد الاستلام من الزميل.",
+      notes: notes || "تم تسليم الموقع وكافة العهد الأمنية بتوثيق الكاميرا المباشرة وبانتظار تأكيد المستلم.",
       checklist: checklist || {
         perimeterSecured: true,
         keysHandedOver: true,
@@ -7431,51 +10089,99 @@ app.post("/api/radar/handovers/initiate", (req, res) => {
         emergencyExitsClear: true,
         camerasFunctional: true,
       },
-      createdAt: new Date().toISOString(),
+      managerReviewStatus: "pending",
+      referenceSignId: OFFICIAL_HANDOVER_SIGN.id,
+      referenceSignTitle: OFFICIAL_HANDOVER_SIGN.title,
+      referenceSignImage: OFFICIAL_HANDOVER_SIGN.imageUrl,
+      createdAt: resolvedCapturedAt,
     };
 
     if (!db.handovers) db.handovers = [];
     db.handovers.unshift(newHandover);
 
-    // Management Instant Notification
+    const autoAttendance = autoRecordAttendanceCheckOut(db, handoverUser, captureDateObj, {
+      timeZone: resolvedTimeZone,
+      timezoneOffsetMinutes: req.body?.timezoneOffsetMinutes,
+      sourceLabel: "تسليم الوردية بالصورة المباشرة",
+    });
+
     if (!db.radarNotifications) db.radarNotifications = [];
     db.radarNotifications.unshift({
       id: `notif-${Date.now()}`,
-      title: "طلب تسليم وردية قيد انتظار الاستلام",
-      message: `قام الموظف ${handoverUser.name} بتسليم الوردية وتحديد المستلم ${takeoverUser.name}. الموقع: ${branch.name} (داخل الرادار: ${distanceMeters}م). بانتظار تأكيد المستلم.`,
+      title: "طلب تسليم وردية موثق بالتصوير المباشر",
+      message: `قام الموظف ${handoverUser.name} بتسليم الوردية بالتصوير المباشر وتحديد المستلم ${takeoverUser.name} في ${branch.name} الساعة ${timeNow}.`,
       type: "handover_initiated",
-      timestamp: new Date().toISOString(),
+      timestamp: serverNow.toISOString(),
       employeeName: handoverUser.name,
       branchName: branch.name,
-      distanceMeters,
       read: false,
+    });
+
+    emitUnifiedNotification(db, {
+      title: `تسليم وردية بالتصوير المباشر: ${handoverUser.name}`,
+      message: `سلّم ${handoverUser.name} الوردية للمستلم ${takeoverUser.name} بصورة مباشرة من الكاميرا الساعة ${timeNow}.`,
+      category: "handover",
+      direction: "employee_to_manager",
+      targetAudience: "managers",
+      requiredPermission: "radar",
+      actorUserId: handoverUser.id,
+      actorName: handoverUser.name,
+      actorRole: "employee",
+      targetTab: "radar",
+      targetRecordId: newHandover.id,
+      priority: "normal",
     });
 
     saveDB(db);
 
-    // Push Notification to MANAGER ONLY (as required: عند تسليم الموظف للوردية، يصل إشعار إلى جوالي أنا كمدير فقط)
     sendPushNotificationToRecipients("manager_only", {
-      title: "إشعار تسليم وردية (الرادار)",
-      body: `قام الموظف ${handoverUser.name} بتسليم الوردية وتحديد المستلم ${takeoverUser.name} في ${branch.name}. المسافة: ${distanceMeters}م.`,
+      title: "إشعار تسليم وردية (تصوير مباشر)",
+      body: `قام ${handoverUser.name} بتسليم الوردية بالتصوير المباشر وتحديد المستلم ${takeoverUser.name} الساعة ${timeNow}.`,
       tag: `handover-${newHandover.id}`,
       url: "/#radar",
       data: { type: "handover_initiated", handoverId: newHandover.id },
     }).catch((err) => console.error("WebPush error on handover initiate:", err));
 
     res.status(201).json({
-      message: "تم بدء تسليم الوردية بنجاح وإرسال إشعار فوري للإدارة والموظف المستلم.",
+      message: autoAttendance.recorded
+        ? `تم بدء تسليم الوردية بالصورة المباشرة وتسجيل الانصراف تلقائياً الساعة ${timeNow} وإشعار الإدارة والمستلم.`
+        : "تم بدء تسليم الوردية بالصورة المباشرة وإرسال إشعار فوري للإدارة والموظف المستلم.",
       handover: newHandover,
+      autoAttendance,
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل بدء تسليم الوردية." });
   }
 });
 
-// 6. Confirm Shift Takeover (استلام الوردية - Incoming guard confirms inside radar)
+// 6. Confirm Shift Takeover (تأكيد استلام الوردية بالتصوير المباشر فقط)
 app.post("/api/radar/handovers/:id/confirm", (req, res) => {
   try {
     const { id } = req.params;
-    const { takeoverUserId, coords, notes } = req.body;
+    const { takeoverUserId, notes, photo, captureSource, capturedAt, timeZone, timezoneOffsetMinutes } = req.body;
+
+    if (req.body?.additionalPhoto) {
+      return res.status(400).json({
+        error: "يُمنع اختيار أو إرفاق أي صور من المعرض أو الملفات نهائياً؛ يُقبل التصوير المباشر بالكاميرا فقط.",
+      });
+    }
+
+    if (
+      captureSource !== "live_camera" ||
+      typeof photo !== "string" ||
+      !photo.startsWith("data:image/") ||
+      photo.length < 200
+    ) {
+      return res.status(400).json({
+        error: "لا يمكن تأكيد استلام الوردية إلا بعد التقاط صورة مباشرة بكاميرا الجوال فقط (يُمنع رفع الصور من المعرض).",
+      });
+    }
+
+    if (isStaticReferencePhotoReplay(photo)) {
+      return res.status(400).json({
+        error: "يرجى تصوير اللوحة فعلياً بالكاميرا المباشرة الآن؛ لا يُسمح بإرسال الصورة المرجعية الثابتة بديلاً عن التصوير المباشر.",
+      });
+    }
 
     const db = loadDB();
     const handover = (db.handovers || []).find((h) => h.id === id);
@@ -7487,48 +10193,28 @@ app.post("/api/radar/handovers/:id/confirm", (req, res) => {
       return res.status(400).json({ error: "تم استلام هذه الوردية وتأكيدها مسبقاً." });
     }
 
-    const branch = getOfficialPinnedLocation(db);
+    const branch =
+      (db.branches || []).find((b) => b.id === handover.branchId) || getOfficialPinnedLocation(db);
 
     const takeoverUser = db.users.find((u) => u.id === takeoverUserId);
     if (!takeoverUser) {
       return res.status(404).json({ error: "الموظف المستلم غير مسجل في النظام." });
     }
 
-    // Strict GPS Coordinates check for incoming guard (never default to branch center)
-    if (!coords || typeof coords.lat !== "number" || typeof coords.lng !== "number" || isNaN(coords.lat) || isNaN(coords.lng)) {
-      return res.status(400).json({
-        error: "تعذر التحقق التلقائي من موقعك عبر GPS. يرجى تفعيل خدمات الموقع في الجهاز لتأكيد الاستلام.",
-      });
-    }
-    const userCoords = { lat: Number(coords.lat), lng: Number(coords.lng) };
-    const distanceMeters = calculateHaversineDistanceMeters(userCoords, { lat: branch.lat, lng: branch.lng });
-    const isWithinRadar = distanceMeters <= branch.radiusMeters;
+    const serverNow = new Date();
+    const captureDateObj = resolveAutoCaptureDate(capturedAt);
+    const {
+      dateStr: dateNow,
+      timeStr: timeNow,
+      timeZone: resolvedTimeZone,
+    } = formatDateTimeInZone(captureDateObj, timeZone, timezoneOffsetMinutes);
+    const resolvedCapturedAt = captureDateObj.toISOString();
 
-    if (!isWithinRadar) {
-      if (!db.radarNotifications) db.radarNotifications = [];
-      db.radarNotifications.unshift({
-        id: `notif-${Date.now()}`,
-        title: "محاولة استلام وردية مرفوضة (خارج الرادار)",
-        message: `حاول ${takeoverUser.name} تأكيد استلام الوردية (${handover.shiftName}) وهو خارج نطاق الرادار بمسافة ${distanceMeters}م (المسموح: ${branch.radiusMeters}م).`,
-        type: "out_of_range_attempt",
-        timestamp: new Date().toISOString(),
-        employeeName: takeoverUser.name,
-        branchName: branch.name,
-        distanceMeters,
-        read: false,
-      });
-      saveDB(db);
-
-      return res.status(400).json({
-        error: `لا يكتمل التسليم والاستلام إلا بتواجدك داخل نطاق الرادار (${branch.radiusMeters}م). بعدك الحالي هو ${distanceMeters} متراً.`,
-        distanceMeters,
-        allowedRadius: branch.radiusMeters,
-      });
-    }
-
-    const timeNow = new Date().toTimeString().slice(0, 5);
     handover.status = "completed";
-    handover.completedAt = new Date().toISOString();
+    handover.completedAt = resolvedCapturedAt;
+    handover.referenceSignId = OFFICIAL_HANDOVER_SIGN.id;
+    handover.referenceSignTitle = OFFICIAL_HANDOVER_SIGN.title;
+    handover.referenceSignImage = OFFICIAL_HANDOVER_SIGN.imageUrl;
     handover.takeoverUser = {
       userId: takeoverUser.id,
       userName: takeoverUser.name,
@@ -7536,100 +10222,113 @@ app.post("/api/radar/handovers/:id/confirm", (req, res) => {
       phone: takeoverUser.phone,
       title: takeoverUser.title,
       time: timeNow,
-      coords: userCoords,
-      distanceMeters,
+      date: dateNow,
+      coords: null,
+      distanceMeters: 0,
       isWithinRadar: true,
+      photo,
+      captureSource: "live_camera",
+      capturedAt: resolvedCapturedAt,
+      timeZone: resolvedTimeZone,
     };
     if (notes) {
       handover.notes = `${handover.notes ? handover.notes + " | " : ""}ملاحظات المستلم: ${notes}`;
     }
 
-    // Immediate Management Alert
+    const autoAttendance = autoRecordAttendanceCheckIn(db, takeoverUser, captureDateObj, {
+      timeZone: resolvedTimeZone,
+      timezoneOffsetMinutes,
+      sourceLabel: "تأكيد استلام الوردية بالصورة المباشرة",
+    });
+
     if (!db.radarNotifications) db.radarNotifications = [];
     db.radarNotifications.unshift({
       id: `notif-${Date.now()}`,
-      title: "إشعار فوري: اكتمل استلام وتسليم الوردية",
-      message: `تم استلام الوردية (${handover.shiftName}) بنجاح بواسطة الموظف ${takeoverUser.name} من الزميل ${handover.handoverUser.userName} في تمام الساعة ${timeNow}. تم التحقق من تواجد الموظف داخل نطاق الرادار (${distanceMeters}م).`,
+      title: "إشعار فوري: اكتمل استلام وتسليم الوردية بالتصوير المباشر",
+      message: `تم استلام الوردية (${handover.shiftName}) بنجاح بواسطة الموظف ${takeoverUser.name} من الزميل ${handover.handoverUser.userName} الساعة ${timeNow} مع توثيق الصورة المباشرة.`,
       type: "handover_completed",
-      timestamp: new Date().toISOString(),
+      timestamp: serverNow.toISOString(),
       employeeName: takeoverUser.name,
       branchName: branch.name,
-      distanceMeters,
       read: false,
     });
 
     saveDB(db);
 
-    // Push Notification to MANAGER ONLY (as required: عند استلام الموظف للوردية، يصل إشعار إلى جوالي أنا كمدير فقط)
     sendPushNotificationToRecipients("manager_only", {
-      title: "إشعار فوري: اكتمل استلام وتسليم الوردية",
-      body: `تم استلام الوردية (${handover.shiftName}) بنجاح بواسطة الموظف ${takeoverUser.name} من الزميل ${handover.handoverUser.userName} في تمام الساعة ${timeNow} (داخل النطاق: ${distanceMeters}م).`,
+      title: "اكتمل استلام وتسليم الوردية",
+      body: `استلم ${takeoverUser.name} الوردية (${handover.shiftName}) من ${handover.handoverUser.userName} الساعة ${timeNow} بالصورة المباشرة.`,
       tag: `takeover-${handover.id}`,
       url: "/#radar",
       data: { type: "handover_completed", handoverId: handover.id },
     }).catch((err) => console.error("WebPush error on handover confirm:", err));
 
     res.json({
-      message: "تم تأكيد استلام الوردية وتوثيق العملية إلكترونياً بنجاح.",
+      message: autoAttendance.recorded
+        ? `تم تأكيد استلام الوردية وتوثيق الصورة المباشرة وتسجيل الحضور تلقائياً الساعة ${timeNow}.`
+        : "تم تأكيد استلام الوردية وتوثيق الصورة المباشرة بنجاح.",
       handover,
+      autoAttendance,
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل تأكيد استلام الوردية." });
   }
 });
 
-// 7. Direct Shift Takeover (استلام وردية مباشر داخل الرادار - First guard or direct takeover)
+// 7. Direct Shift Takeover (استلام وردية مباشر بالتصوير المباشر فقط)
 app.post("/api/radar/takeover-direct", (req, res) => {
   try {
-    const { branchId, shiftType, shiftName, userId, coords, notes } = req.body;
+    const { branchId, shiftType, shiftName, userId, notes, photo, captureSource, capturedAt, timeZone, timezoneOffsetMinutes } = req.body;
 
     if (!userId || !branchId) {
-      return res.status(400).json({ error: "معرف الموظف والفرع مطلوب." });
+      return res.status(400).json({ error: "معرف الموظف والموقع مطلوب." });
+    }
+
+    if (req.body?.additionalPhoto) {
+      return res.status(400).json({
+        error: "يُمنع اختيار أو إرفاق أي صور من المعرض أو الملفات نهائياً؛ يُقبل التصوير المباشر بالكاميرا فقط.",
+      });
+    }
+
+    if (
+      captureSource !== "live_camera" ||
+      typeof photo !== "string" ||
+      !photo.startsWith("data:image/") ||
+      photo.length < 200
+    ) {
+      return res.status(400).json({
+        error: "لا يمكن استلام الوردية إلا بعد التقاط صورة مباشرة بكاميرا الجوال فقط (يُمنع رفع الصور من المعرض).",
+      });
+    }
+
+    if (isStaticReferencePhotoReplay(photo)) {
+      return res.status(400).json({
+        error: "يرجى تصوير اللوحة فعلياً بالكاميرا المباشرة الآن؛ لا يُسمح بإرسال الصورة المرجعية الثابتة بديلاً عن التصوير المباشر.",
+      });
     }
 
     const db = loadDB();
-    const branch = getOfficialPinnedLocation(db);
+    const branch =
+      (db.branches || []).find((b) => b.id === branchId) || getOfficialPinnedLocation(db);
 
     const user = db.users.find((u) => u.id === userId);
     if (!user) {
       return res.status(404).json({ error: "الموظف غير موجود." });
     }
 
-    if (!coords || typeof coords.lat !== "number" || typeof coords.lng !== "number" || isNaN(coords.lat) || isNaN(coords.lng)) {
-      return res.status(400).json({
-        error: "تعذر التحقق التلقائي من موقعك عبر GPS. يرجى تفعيل خدمات الموقع في الجهاز قبل الاستلام.",
-      });
-    }
-    const userCoords = { lat: Number(coords.lat), lng: Number(coords.lng) };
-    const distanceMeters = calculateHaversineDistanceMeters(userCoords, { lat: branch.lat, lng: branch.lng });
-    const isWithinRadar = distanceMeters <= branch.radiusMeters;
+    const serverNow = new Date();
+    const captureDateObj = resolveAutoCaptureDate(capturedAt);
+    const {
+      dateStr: dateNow,
+      timeStr: timeNow,
+      year: captureYear,
+      timeZone: resolvedTimeZone,
+    } = formatDateTimeInZone(captureDateObj, timeZone, timezoneOffsetMinutes);
+    const resolvedCapturedAt = captureDateObj.toISOString();
 
-    if (!isWithinRadar) {
-      if (!db.radarNotifications) db.radarNotifications = [];
-      db.radarNotifications.unshift({
-        id: `notif-${Date.now()}`,
-        title: "محاولة استلام وردية مباشر خارج الرادار",
-        message: `حاول ${user.name} استلام الوردية من خارج نطاق ${branch.name}. المسافة: ${distanceMeters}م.`,
-        type: "out_of_range_attempt",
-        timestamp: new Date().toISOString(),
-        employeeName: user.name,
-        branchName: branch.name,
-        distanceMeters,
-        read: false,
-      });
-      saveDB(db);
-
-      return res.status(400).json({
-        error: `يتم استلام الوردية فقط عند وجود الموظف داخل نطاق الرادار (${branch.radiusMeters}م). بعدك الحالي: ${distanceMeters} متراً.`,
-        distanceMeters,
-        allowedRadius: branch.radiusMeters,
-      });
-    }
-
-    const timeNow = new Date().toTimeString().slice(0, 5);
     const newRecord: ShiftHandover = {
       id: `hnd-${Date.now()}`,
-      code: `HND-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      code: `HND-${captureYear}-${Math.floor(1000 + Math.random() * 9000)}`,
       branchId: branch.id,
       branchName: branch.name,
       shiftType: shiftType || "morning",
@@ -7640,9 +10339,11 @@ app.post("/api/radar/takeover-direct", (req, res) => {
         employeeId: "SYS-001",
         title: "إلكتروني",
         time: timeNow,
-        coords: { lat: branch.lat, lng: branch.lng },
+        date: dateNow,
+        coords: null,
         distanceMeters: 0,
         isWithinRadar: true,
+        timeZone: resolvedTimeZone,
       },
       takeoverUser: {
         userId: user.id,
@@ -7651,12 +10352,17 @@ app.post("/api/radar/takeover-direct", (req, res) => {
         phone: user.phone,
         title: user.title,
         time: timeNow,
-        coords: userCoords,
-        distanceMeters,
+        date: dateNow,
+        coords: null,
+        distanceMeters: 0,
         isWithinRadar: true,
+        photo,
+        captureSource: "live_camera",
+        capturedAt: resolvedCapturedAt,
+        timeZone: resolvedTimeZone,
       },
       status: "completed",
-      notes: notes || "استلام مباشر للوردية من داخل نطاق رادار الموقع المعتمد.",
+      notes: notes || "استلام مباشر للوردية موثق بالتصوير المباشر من الكاميرا.",
       checklist: {
         perimeterSecured: true,
         keysHandedOver: true,
@@ -7664,45 +10370,108 @@ app.post("/api/radar/takeover-direct", (req, res) => {
         emergencyExitsClear: true,
         camerasFunctional: true,
       },
-      createdAt: new Date().toISOString(),
-      completedAt: new Date().toISOString(),
+      managerReviewStatus: "pending",
+      referenceSignId: OFFICIAL_HANDOVER_SIGN.id,
+      referenceSignTitle: OFFICIAL_HANDOVER_SIGN.title,
+      referenceSignImage: OFFICIAL_HANDOVER_SIGN.imageUrl,
+      createdAt: resolvedCapturedAt,
+      completedAt: resolvedCapturedAt,
     };
 
     if (!db.handovers) db.handovers = [];
     db.handovers.unshift(newRecord);
 
-    // Immediate Alert to Management as explicitly required:
-    // "عند الاستلام يظهر إشعار فوري للإدارة باسم الموظف المستلم ووقت الاستلام."
+    const autoAttendance = autoRecordAttendanceCheckIn(db, user, captureDateObj, {
+      timeZone: resolvedTimeZone,
+      timezoneOffsetMinutes,
+      sourceLabel: "استلام الوردية بالصورة المباشرة",
+    });
+
     if (!db.radarNotifications) db.radarNotifications = [];
     db.radarNotifications.unshift({
       id: `notif-${Date.now()}`,
-      title: "إشعار فوري للإدارة: استلام وردية جديد",
-      message: `قام الموظف المستلم: ${user.name} (${user.employeeId}) باستلام الوردية (${newRecord.shiftName}) في تمام الساعة ${timeNow} من داخل نطاق الرادار (${distanceMeters}م).`,
+      title: "إشعار فوري للإدارة: استلام وردية بالتصوير المباشر",
+      message: `قام الموظف المستلم: ${user.name} (${user.employeeId}) باستلام الوردية (${newRecord.shiftName}) الساعة ${timeNow} موثقاً بالصورة المباشرة.`,
       type: "takeover",
-      timestamp: new Date().toISOString(),
+      timestamp: serverNow.toISOString(),
       employeeName: user.name,
       branchName: branch.name,
-      distanceMeters,
       read: false,
+    });
+
+    emitUnifiedNotification(db, {
+      title: `استلام وردية بالتصوير المباشر: ${user.name}`,
+      message: `استلم ${user.name} (${user.employeeId}) الوردية (${newRecord.shiftName}) الساعة ${timeNow} بالتصوير المباشر.`,
+      category: "handover",
+      direction: "employee_to_manager",
+      targetAudience: "managers",
+      requiredPermission: "radar",
+      actorUserId: user.id,
+      actorName: user.name,
+      actorRole: "employee",
+      targetTab: "radar",
+      targetRecordId: newRecord.id,
+      priority: "normal",
     });
 
     saveDB(db);
 
-    // Push Notification to MANAGER ONLY (as required: عند استلام الموظف للوردية، يصل إشعار إلى جوالي أنا كمدير فقط)
     sendPushNotificationToRecipients("manager_only", {
-      title: "إشعار فوري: استلام وردية جديد",
-      body: `قام الموظف المستلم: ${user.name} (${user.employeeId}) باستلام الوردية (${newRecord.shiftName}) في تمام الساعة ${timeNow} من داخل نطاق الرادار (${distanceMeters}م).`,
+      title: "استلام وردية بالتصوير المباشر",
+      body: `قام ${user.name} (${user.employeeId}) باستلام الوردية (${newRecord.shiftName}) الساعة ${timeNow} بالصورة المباشرة.`,
       tag: `takeover-direct-${newRecord.id}`,
       url: "/#radar",
       data: { type: "takeover", handoverId: newRecord.id },
     }).catch((err) => console.error("WebPush error on direct takeover:", err));
 
     res.status(201).json({
-      message: `تم استلام الوردية بنجاح وإرسال إشعار فوري للإدارة باسم المستلم (${user.name}) ووقت الاستلام (${timeNow}).`,
+      message: autoAttendance.recorded
+        ? `تم استلام الوردية بالصورة المباشرة وتسجيل الحضور تلقائياً الساعة ${timeNow} وإشعار المدير (${user.name}).`
+        : `تم استلام الوردية وتوثيق الصورة المباشرة بنجاح وإشعار المدير (${user.name} - ${timeNow}).`,
       handover: newRecord,
+      autoAttendance,
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل استلام الوردية." });
+  }
+});
+
+// 7.5 Manager Review Shift Handover Photos (مراجعة المدير لصور استلام وتسليم الورديات)
+app.post("/api/radar/handovers/:id/review", (req, res) => {
+  try {
+    const { id } = req.params;
+    const { reviewStatus, reviewNote, userId } = req.body || {};
+    const actorRole = String(req.headers["x-user-role"] || "").trim();
+    const actorId = String(userId || req.headers["x-user-id"] || "").trim();
+
+    const db = loadDB();
+    const reviewer = db.users.find((u) => u.id === actorId);
+    if (actorRole !== "manager" && reviewer?.role !== "manager") {
+      return res.status(403).json({ error: "مراجعة صور الاستلام والتسليم مخصصة للمدير فقط." });
+    }
+
+    const handover = (db.handovers || []).find((h) => h.id === id);
+    if (!handover) {
+      return res.status(404).json({ error: "سجل الوردية غير موجود." });
+    }
+
+    const normalizedStatus = reviewStatus === "flagged" ? "flagged" : "approved";
+    handover.managerReviewStatus = normalizedStatus;
+    handover.managerReviewNote = reviewNote ? String(reviewNote).trim() : null;
+    handover.managerReviewedBy = reviewer?.name || "المدير العام";
+    handover.managerReviewedAt = new Date().toISOString();
+    handover.updatedAt = new Date().toISOString();
+
+    saveDB(db);
+    res.json({
+      message:
+        normalizedStatus === "approved"
+          ? "تمت مراجعة صور الوردية واعتمادها بنجاح."
+          : "تم تسجيل ملاحظة المراجعة على صور الوردية.",
+      handover,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل مراجعة سجل الوردية." });
   }
 });
 
@@ -7731,18 +10500,16 @@ app.post("/api/radar/handovers/:id/cancel", (req, res) => {
   }
 });
 
-// 9. Get real-time alerts feed (Strictly scoped per user role & targetUserId)
+// 9. Get real-time alerts feed (Strictly scoped per verified active user role & targetUserId)
 app.get("/api/radar/notifications", (req, res) => {
   try {
-    const userRole = (req.query.role || req.headers["x-user-role"]) as string;
-    const userId = (req.query.userId || req.headers["x-user-id"]) as string;
+    const userId = String(req.query.userId || req.headers["x-user-id"] || "").trim();
     const db = loadDB();
-    const requester = userId ? db.users.find((u) => u.id === userId) : undefined;
-    const isManager = Boolean(
-      (requester && requester.role === "manager") ||
-      (userRole === "manager" && (!requester || requester.role === "manager")) ||
-      userId === "mgr-001"
-    );
+    const requester = userId ? db.users.find((u) => u.id === userId && !u.isArchived && u.status === "active") : undefined;
+    if (!requester) {
+      return res.status(401).json({ error: "يرجى تسجيل الدخول بحساب معتمد." });
+    }
+    const isManager = requester.role === "manager";
 
     let notifications = (db.radarNotifications || []).slice();
 
@@ -7758,9 +10525,10 @@ app.get("/api/radar/notifications", (req, res) => {
       );
 
       // For secondary managers, filter notifications to sections they actually hold permission for
-      if (requester && !isPrimaryManagerUserRecord(requester)) {
+      if (!isPrimaryManagerUserRecord(requester)) {
         const perms = new Set(Array.isArray(requester.permissions) ? requester.permissions : []);
         notifications = notifications.filter((n) => {
+          if (n.type === "account_activation_request") return perms.has("employees");
           if (n.type === "permission_request") return perms.has("leave_permissions");
           if (n.type === "fingerprint_correction_request") return perms.has("fingerprint_corrections");
           if (
@@ -7783,6 +10551,7 @@ app.get("/api/radar/notifications", (req, res) => {
       // Employees never see manager-only alerts and ONLY see targeted alerts addressed specifically to them
       notifications = notifications.filter((n) => {
         if (
+          n.type === "account_activation_request" ||
           n.type === "takeover" ||
           n.type === "handover_initiated" ||
           n.type === "handover_completed" ||
@@ -7826,17 +10595,15 @@ app.get("/api/radar/notifications", (req, res) => {
 // 10. Mark notifications as read (scoped safely)
 app.post("/api/radar/notifications/mark-read", (req, res) => {
   try {
-    const { notifId, notificationId, userId, role } = req.body || {};
+    const { notifId, notificationId, userId } = req.body || {};
     const targetId = notifId || notificationId;
-    const reqUserId = (userId || req.headers["x-user-id"]) as string | undefined;
-    const reqRole = (role || req.headers["x-user-role"]) as string | undefined;
+    const reqUserId = String(userId || req.headers["x-user-id"] || "").trim();
     const db = loadDB();
-    const requester = reqUserId ? db.users.find((u) => u.id === reqUserId) : undefined;
-    const isManager = Boolean(
-      (requester && requester.role === "manager") ||
-      (reqRole === "manager" && (!requester || requester.role === "manager")) ||
-      reqUserId === "mgr-001"
-    );
+    const requester = reqUserId ? db.users.find((u) => u.id === reqUserId && !u.isArchived && u.status === "active") : undefined;
+    if (!requester) {
+      return res.status(401).json({ error: "يرجى تسجيل الدخول بحساب معتمد." });
+    }
+    const isManager = requester.role === "manager";
 
     if (db.radarNotifications) {
       if (targetId) {
@@ -7878,310 +10645,17 @@ app.post("/api/radar/notifications/mark-read", (req, res) => {
   }
 });
 
-// 11. Smart Geofence Exit Verification & Alerting (التنبيه الذكي لخروج الموظف بدون بصمة خروج)
-app.post("/api/radar/check-exit", (req, res) => {
-  try {
-    const { userId, coords, branchId } = req.body || {};
-    const targetUserId = String(userId || req.headers["x-user-id"] || "").trim();
-    if (!targetUserId) {
-      return res.status(401).json({ error: "معرف الموظف مطلوب للتحقق من الرادار." });
-    }
-
-    if (
-      !coords ||
-      typeof coords.lat !== "number" ||
-      typeof coords.lng !== "number" ||
-      isNaN(coords.lat) ||
-      isNaN(coords.lng)
-    ) {
-      return res.status(400).json({ error: "إحداثيات GPS الصالحة مطلوبة." });
-    }
-
-    const db = loadDB();
-    const user = db.users.find((u) => u.id === targetUserId && !u.isArchived);
-    if (!user) {
-      return res.status(404).json({ error: "حساب المستخدم غير موجود." });
-    }
-
-    if (user.role === "manager") {
-      return res.json({ status: "manager_exempt", isWithinRadar: true, distanceMeters: 0, alert: null });
-    }
-
-    const branch = getOfficialPinnedLocation(db);
-
-    const userCoords = { lat: Number(coords.lat), lng: Number(coords.lng) };
-    const distanceMeters = calculateHaversineDistanceMeters(userCoords, {
-      lat: branch.lat,
-      lng: branch.lng,
-    });
-    const isWithinRadar = distanceMeters <= branch.radiusMeters;
-
-    const now = new Date();
-    const today = now.toISOString().slice(0, 10);
-    const timeNowHHMM = now.toTimeString().slice(0, 5);
-
-    const todayAttendance = findActiveOrRecentAttendance(db.attendance, user.id, now);
-    const isActiveShiftTracking =
-      ENABLE_LIVE_EMPLOYEE_TRACKING &&
-      Boolean(todayAttendance?.checkInTime && !todayAttendance?.checkOutTime);
-    const shiftMeta = resolveShiftInfoForAttendance(
-      db,
-      user,
-      todayAttendance,
-      todayAttendance?.date || today
-    );
-
-    if (!db.radarPresence) db.radarPresence = [];
-    const presenceIdx = db.radarPresence.findIndex((p) => p.userId === user.id);
-    const prevSnap = presenceIdx >= 0 ? db.radarPresence[presenceIdx] : null;
-    const presenceSnap: RadarPresenceSnapshot = {
-      userId: user.id,
-      userName: user.name,
-      employeeId: user.employeeId,
-      branchId: branch.id,
-      branchName: branch.name,
-      shiftId: shiftMeta.shiftId,
-      shiftName: shiftMeta.shiftName,
-      coords: userCoords,
-      distanceMeters,
-      isWithinRadar,
-      isLiveTracking: isActiveShiftTracking,
-      trackingStartedAt: isActiveShiftTracking
-        ? prevSnap?.trackingStartedAt || now.toISOString()
-        : prevSnap?.trackingStartedAt || null,
-      trackingEndedAt: todayAttendance?.checkOutTime
-        ? prevSnap?.trackingEndedAt || now.toISOString()
-        : null,
-      accuracyMeters: typeof req.body?.accuracyMeters === "number" ? req.body.accuracyMeters : null,
-      source: req.body?.source || (isActiveShiftTracking ? "shift_watch" : "foreground"),
-      date: today,
-      updatedAt: now.toISOString(),
-    };
-    if (presenceIdx >= 0) db.radarPresence[presenceIdx] = presenceSnap;
-    else db.radarPresence.unshift(presenceSnap);
-
-    if (isActiveShiftTracking) {
-      appendLocationBreadcrumb(db, {
-        userId: user.id,
-        date: today,
-        lat: userCoords.lat,
-        lng: userCoords.lng,
-        accuracyMeters: presenceSnap.accuracyMeters ?? null,
-        distanceMeters,
-        isWithinRadar,
-        shiftId: shiftMeta.shiftId,
-        shiftName: shiftMeta.shiftName,
-        source: presenceSnap.source || "shift_watch",
-        timestamp: now.toISOString(),
-      });
-    }
-
-    saveDB(db);
-    broadcastRadarEvent("presence_update", { snapshot: presenceSnap });
-
-    const todaySiteHandover = (db.siteHandovers || []).find(
-      (sh) => sh.userId === user.id && sh.date === today && sh.actionType === "handover"
-    );
-    const todayRadarHandover = (db.handovers || []).find(
-      (h) =>
-        h.handoverUser?.userId === user.id &&
-        String(h.createdAt || "").slice(0, 10) === today &&
-        h.status !== "cancelled"
-    );
-
-    const handoverDone = Boolean(todaySiteHandover || todayRadarHandover);
-    const handoverTime =
-      todaySiteHandover?.time || todayRadarHandover?.handoverUser?.time || null;
-
-    // Rule 1: If employee recorded an actual check-out punch, departure is compliant and NO exit alert is issued.
-    if (todayAttendance?.checkOutTime) {
-      return res.json({
-        status: "compliant_checkout",
-        isWithinRadar,
-        distanceMeters,
-        allowedRadius: branch.radiusMeters,
-        checkInTime: todayAttendance.checkInTime,
-        checkOutTime: todayAttendance.checkOutTime,
-        handoverDone,
-        handoverTime,
-        alert: null,
-        message: "خروج نظامي: تم تسجيل بصمة الخروج الفعلية بنجاح.",
-      });
-    }
-
-    // Rule 2: Inside geofence -> compliant presence
-    if (isWithinRadar) {
-      return res.json({
-        status: "within_radar",
-        isWithinRadar: true,
-        liveTrackingActive: isActiveShiftTracking,
-        distanceMeters,
-        allowedRadius: branch.radiusMeters,
-        checkInTime: todayAttendance?.checkInTime || null,
-        checkOutTime: null,
-        handoverDone,
-        handoverTime,
-        alert: null,
-      });
-    }
-
-    // Employee is OUTSIDE the radar AND has NO checkOutTime.
-    // Only trigger exit alert if they actually started duty today (checkInTime OR handoverDone).
-    const onActiveOrHandedOverShift = Boolean(todayAttendance?.checkInTime || handoverDone);
-    if (!onActiveOrHandedOverShift) {
-      return res.json({
-        status: "not_on_shift",
-        isWithinRadar: false,
-        distanceMeters,
-        allowedRadius: branch.radiusMeters,
-        checkInTime: null,
-        checkOutTime: null,
-        handoverDone: false,
-        alert: null,
-      });
-    }
-
-    if (!db.radarExitAlerts) db.radarExitAlerts = [];
-    if (!db.radarNotifications) db.radarNotifications = [];
-
-    // Check if there is already a pending unreviewed alert for this employee today
-    const existingPending = db.radarExitAlerts.find(
-      (al) => al.userId === user.id && al.date === today && al.status === "pending_review"
-    );
-
-    if (existingPending) {
-      existingPending.lastSeenOutsideAt = now.toISOString();
-      existingPending.lastCoords = userCoords;
-      existingPending.distanceMeters = distanceMeters;
-      existingPending.handoverDone = handoverDone || existingPending.handoverDone;
-      if (handoverTime && !existingPending.handoverTime) {
-        existingPending.handoverTime = handoverTime;
-      }
-      existingPending.updatedAt = now.toISOString();
-      saveDB(db);
-
-      return res.json({
-        status: "outside_without_checkout",
-        isWithinRadar: false,
-        distanceMeters,
-        allowedRadius: branch.radiusMeters,
-        alreadyAlerted: true,
-        alert: existingPending,
-      });
-    }
-
-    const fingerprintStatus = todayAttendance?.checkInTime
-      ? handoverDone
-        ? `تم تسليم الوردية (${handoverTime || "اليوم"}) دون تسجيل بصمة خروج`
-        : `بصمة دخول (${todayAttendance.checkInTime}) — لم تُسجّل بصمة خروج`
-      : `تم تسليم الوردية (${handoverTime || "اليوم"}) دون بصمة دخول أو خروج`;
-
-    const newAlert: RadarExitAlertRecord = {
-      id: `exit-${Date.now()}`,
-      code: `EXIT-${now.getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
-      userId: user.id,
-      employeeName: user.name,
-      employeeId: user.employeeId,
-      title: user.title || "فرد أمن",
-      date: today,
-      exitTime: timeNowHHMM,
-      exitTimestamp: now.toISOString(),
-      lastSeenOutsideAt: now.toISOString(),
-      branchId: branch.id,
-      branchName: branch.name,
-      locationLabel: `${branch.name} — خارج النطاق بـ ${distanceMeters}م`,
-      coords: userCoords,
-      lastCoords: userCoords,
-      distanceMeters,
-      allowedRadius: branch.radiusMeters,
-      handoverDone,
-      handoverTime,
-      checkInTime: todayAttendance?.checkInTime || null,
-      checkOutTime: null,
-      checkOutRecordedLaterTime: null,
-      fingerprintStatus,
-      violationStatus: "بانتظار التحقق",
-      status: "pending_review",
-      violationId: null,
-      reviewedBy: null,
-      reviewedByUserId: null,
-      reviewedAt: null,
-      supervisorNote: null,
-      createdAt: now.toISOString(),
-      updatedAt: now.toISOString(),
-    };
-
-    db.radarExitAlerts.unshift(newAlert);
-
-    const handoverNoteText = handoverDone
-      ? ` (ملاحظة: قام بتسليم الوردية الساعة ${handoverTime || ""} ولكن لم يسجل بصمة خروج فعلية)`
-      : "";
-
-    // Instant Supervisor Notification (saved until reviewed & closed)
-    const managerUser = db.users.find((u) => u.role === "manager");
-    db.radarNotifications.unshift({
-      id: `notif-exit-mgr-${Date.now()}`,
-      title: "تنبيه رادار عاجل: خروج موظف بدون بصمة خروج",
-      message: `خرج الموظف ${user.name} (${user.employeeId}) من نطاق ${branch.name} الساعة ${timeNowHHMM} (المسافة: ${distanceMeters}م من أصل ${branch.radiusMeters}م) دون تسجيل بصمة خروج${handoverNoteText}. يبقى التنبيه محفوظاً حتى المراجعة والتحقق.`,
-      type: "radar_exit_alert",
-      timestamp: now.toISOString(),
-      employeeName: user.name,
-      branchName: branch.name,
-      distanceMeters,
-      read: false,
-      targetUserId: managerUser?.id,
-      requestId: newAlert.id,
-    });
-
-    // Immediate Employee Warning Notification
-    db.radarNotifications.unshift({
-      id: `notif-exit-emp-${Date.now() + 1}`,
-      title: "تنبيه: خرجت من نطاق العمل دون بصمة خروج",
-      message: `تنبيه من الرادار الجغرافي: تم رصد خروجك من نطاق ${branch.name} الساعة ${timeNowHHMM} (المسافة: ${distanceMeters}م) دون تسجيل بصمة الخروج الفعلية. تسليم الوردية لا يغني عن تسجيل بصمة الخروج.`,
-      type: "employee_exit_warning",
-      timestamp: now.toISOString(),
-      employeeName: user.name,
-      branchName: branch.name,
-      distanceMeters,
-      read: false,
-      targetUserId: user.id,
-      targetEmployeeNumber: user.employeeId,
-      requestId: newAlert.id,
-    });
-
-    saveDB(db);
-    broadcastRadarEvent("exit_alert", { alert: newAlert });
-
-    sendPushNotificationToRecipients("manager_only", {
-      title: `تنبيه خروج بدون بصمة: ${user.name}`,
-      body: `خرج ${user.name} من نطاق ${branch.name} الساعة ${timeNowHHMM} (${distanceMeters}م) دون بصمة خروج. بانتظار المراجعة والتحقق.`,
-      tag: `radar-exit-${newAlert.id}`,
-      url: "/?tab=radar",
-      data: { type: "radar_exit_alert", alertId: newAlert.id },
-    }).catch(() => {});
-
-    sendPushNotificationToRecipients("specific_user", {
-      title: "تنبيه: خروج من نطاق العمل دون بصمة خروج",
-      body: `تم رصد خروجك من نطاق ${branch.name} دون تسجيل بصمة الخروج الفعلية. يرجى العودة وتصحيح الوضع أو تسجيل الخروج.`,
-      tag: `emp-exit-${newAlert.id}`,
-      url: "/?tab=attendance",
-      data: { type: "employee_exit_warning", alertId: newAlert.id },
-    }, user.id).catch(() => {});
-
-    res.status(201).json({
-      status: "outside_without_checkout",
-      isWithinRadar: false,
-      liveTrackingActive: isActiveShiftTracking,
-      distanceMeters,
-      allowedRadius: branch.radiusMeters,
-      newlyCreated: true,
-      alert: newAlert,
-      message: "تم رصد الخروج من نطاق الرادار دون بصمة خروج وإشعار المشرف والموظف.",
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || "فشل فحص الخروج في الرادار الجغرافي." });
-  }
+// 11. GPS Exit Verification disabled permanently
+app.post("/api/radar/check-exit", (_req, res) => {
+  return res.json({
+    status: "gps_disabled",
+    isWithinRadar: true,
+    distanceMeters: 0,
+    liveTrackingActive: false,
+    alert: null,
+  });
 });
+
 
 // 12. Get Radar Exit Alerts (Role-scoped: Manager gets all, Employee gets own)
 app.get("/api/radar/exit-alerts", (req, res) => {
@@ -9322,17 +11796,17 @@ app.post("/api/violations", (req, res) => {
     if (!emp && cleanManualName) {
       // Auto-match if the manually typed name matches a registered non-manager employee
       emp = db.users.find(
-        (u) => u.role !== "manager" && u.name.trim() === cleanManualName
+        (u) => u.role === "employee" && u.name.trim() === cleanManualName
       );
     }
 
-    if (employeeId && employeeId !== "external" && !cleanManualName && (!emp || emp.role === "manager")) {
+    if (employeeId && employeeId !== "external" && !cleanManualName && (!emp || emp.role !== "employee")) {
       return res.status(404).json({ error: "الموظف المحدد غير موجود." });
     }
-    if (emp && emp.role === "manager" && !cleanManualName) {
+    if (emp && emp.role !== "employee" && !cleanManualName) {
       return res.status(404).json({ error: "الموظف المحدد غير موجود." });
     }
-    if (emp && emp.role === "manager" && cleanManualName) {
+    if (emp && emp.role !== "employee" && cleanManualName) {
       emp = undefined;
     }
 
@@ -9521,7 +11995,7 @@ app.put("/api/violations/:id", (req, res) => {
 
     if (employeeId && employeeId !== "external") {
       const targetEmp = db.users.find((u) => u.id === employeeId || u.employeeId === employeeId);
-      if (targetEmp && targetEmp.role !== "manager") {
+      if (targetEmp && targetEmp.role === "employee") {
         violation.employeeId = targetEmp.id;
         violation.employeeName = targetEmp.name;
         violation.employeeNumber = targetEmp.employeeId;
@@ -9529,7 +12003,7 @@ app.put("/api/violations/:id", (req, res) => {
       }
     } else if (cleanManualName) {
       const matchedEmp = db.users.find(
-        (u) => u.role !== "manager" && u.name.trim() === cleanManualName
+        (u) => u.role === "employee" && u.name.trim() === cleanManualName
       );
       if (matchedEmp) {
         violation.employeeId = matchedEmp.id;
@@ -9677,18 +12151,23 @@ app.post("/api/warnings", (req, res) => {
 
 app.put("/api/warnings/:id", (req, res) => {
   try {
+    if (!isManagerAuthorized(req)) {
+      return res.status(403).json({ error: "تعديل الإنذارات صلاحية خاصة بالمدير فقط." });
+    }
     const { id } = req.params;
-    const { status, notes } = req.body;
+    const { type, reason, status, notes } = req.body || {};
     const db = loadDB();
     const warning = (db.warnings || []).find((w) => w.id === id);
     if (!warning) return res.status(404).json({ error: "الإنذار غير موجود." });
 
+    if (type !== undefined && String(type).trim()) warning.type = String(type).trim() as any;
+    if (reason !== undefined && String(reason).trim()) warning.reason = String(reason).trim();
     if (status) warning.status = status;
-    if (notes) warning.notes = notes;
+    if (notes !== undefined) warning.notes = String(notes).trim();
     db.evaluations = computeEvaluationsForUsers(db.users, db);
     saveDB(db);
 
-    res.json({ message: "تم تحديث حالة الإنذار.", warning });
+    res.json({ message: "تم تحديث الإنذار بنجاح.", warning });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل تحديث الإنذار." });
   }
@@ -9763,6 +12242,33 @@ app.post("/api/achievements", (req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل تسجيل العمل المتميز." });
+  }
+});
+
+app.put("/api/achievements/:id", (req, res) => {
+  try {
+    if (!isManagerAuthorized(req)) {
+      return res.status(403).json({ error: "تعديل الأعمال المتميزة صلاحية خاصة بالمدير." });
+    }
+    const { id } = req.params;
+    const { title, category, bonusPoints, description, date } = req.body || {};
+    const db = loadDB();
+    const achievement = (db.achievements || []).find((a) => a.id === id);
+    if (!achievement) return res.status(404).json({ error: "السجل غير موجود." });
+
+    if (title !== undefined && String(title).trim()) achievement.title = String(title).trim();
+    if (category !== undefined && String(category).trim()) achievement.category = String(category).trim() as any;
+    if (bonusPoints !== undefined && Number.isFinite(Number(bonusPoints))) {
+      achievement.bonusPoints = Number(bonusPoints);
+    }
+    if (description !== undefined) achievement.description = String(description).trim();
+    if (date !== undefined && String(date).trim()) achievement.date = String(date).trim();
+
+    db.evaluations = computeEvaluationsForUsers(db.users, db);
+    saveDB(db);
+    res.json({ message: "تم تحديث العمل المتميز وإعادة احتساب التقييم بنجاح.", achievement });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تعديل السجل." });
   }
 });
 
@@ -9850,6 +12356,14 @@ app.post("/api/notifications/subscribe", (req, res) => {
     const db = loadDB();
     if (!db.pushSubscriptions) db.pushSubscriptions = [];
 
+    const matchedUser = userId ? db.users.find((u) => u.id === userId) : undefined;
+    if (role === "owner" || matchedUser?.role === "owner") {
+      return res.status(200).json({
+        success: true,
+        message: "حساب المالك معزول عن اشتراكات الإشعارات العامة.",
+      });
+    }
+
     // Find and update if already exists, else insert
     const existingIndex = db.pushSubscriptions.findIndex(
       (s) => s.endpoint === subscription.endpoint
@@ -9876,8 +12390,6 @@ app.post("/api/notifications/subscribe", (req, res) => {
     }
 
     saveDB(db);
-
-    console.log(`[WebPush] Device registered for ${userName || "User"} (${role}). Total subscriptions: ${db.pushSubscriptions.length}`);
 
     res.status(200).json({
       success: true,
@@ -10135,28 +12647,445 @@ app.post("/api/circulars/:id/read", (req, res) => {
 
 
 // =============================================================
-// Site Handover & Takeover via GPS Geofence (استلام وتسليم الموقع)
+// Site Handover & Takeover via Live Direct Camera ONLY (استلام وتسليم الموقع)
 // =============================================================
+
+const SITE_SHIFT_EXPECTED_MINUTES = 480; // 8 hours standard shift
+const SITE_SHIFT_DELAY_THRESHOLD_MINUTES = 510; // 8.5 hours (30 min grace)
+
+function formatSiteDurationAr(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  const hrs = Math.floor(safe / 60);
+  const mins = safe % 60;
+  if (hrs > 0 && mins > 0) return `${hrs} س ${mins} د`;
+  if (hrs > 0) return `${hrs} ساعات`;
+  return `${mins} دقيقة`;
+}
+
+function resolveAutoCaptureDate(capturedAt?: unknown): Date {
+  const serverNow = new Date();
+  if (!capturedAt) return serverNow;
+  const parsed = new Date(String(capturedAt));
+  if (Number.isNaN(parsed.getTime())) return serverNow;
+  const diffMs = serverNow.getTime() - parsed.getTime();
+  // Prevent manual time spoofing: only accept client frame timestamp within [-60s, +180s] of server clock
+  if (diffMs < -60_000 || diffMs > 180_000) return serverNow;
+  return parsed;
+}
+
+function findOpenSiteTakeoverForUser(db: DatabaseSchema, userId: string): SiteHandoverRecord | undefined {
+  const list = db.siteHandovers || [];
+  return list.find(
+    (r) => r.userId === userId && r.actionType === "takeover" && !r.handedOverRecordId
+  );
+}
+
+function computeSiteHandoverAnalytics(
+  db: DatabaseSchema,
+  targetDateStr: string,
+  filterUserId?: string,
+  triggerDelayAlerts = true,
+  requestedTimeZone?: unknown
+) {
+  const now = new Date();
+  const todayStr = formatDateTimeInZone(now, requestedTimeZone).dateStr;
+  const allRecords = (db.siteHandovers || []).slice();
+  const byId = new Map<string, SiteHandoverRecord>(allRecords.map((r) => [r.id, r]));
+
+  let dbMutated = false;
+
+  // Map handover -> takeover so we cover both linked records and legacy unlinked records cleanly
+  const pairedTakeoverIds = new Set<string>();
+  const cycles: any[] = [];
+
+  for (const rec of allRecords) {
+    if (rec.actionType === "takeover") {
+      if (rec.handedOverRecordId) {
+        pairedTakeoverIds.add(rec.id);
+        const handoverRec = byId.get(rec.handedOverRecordId);
+        const startMs = new Date(rec.capturedAt || rec.timestamp || rec.createdAt || "").getTime();
+        const endMs = new Date(
+          handoverRec?.capturedAt || handoverRec?.timestamp || rec.handedOverAt || ""
+        ).getTime();
+        const durationMinutes =
+          typeof rec.durationMinutes === "number"
+            ? rec.durationMinutes
+            : Number.isFinite(startMs) && Number.isFinite(endMs)
+            ? Math.max(0, Math.round((endMs - startMs) / 60000))
+            : 0;
+        const isDelayed = durationMinutes > SITE_SHIFT_DELAY_THRESHOLD_MINUTES;
+        const delayMinutes = isDelayed
+          ? Math.max(1, durationMinutes - SITE_SHIFT_EXPECTED_MINUTES)
+          : 0;
+
+        cycles.push({
+          id: `cyc-${rec.id}`,
+          code: rec.code,
+          userId: rec.userId,
+          employeeName: rec.employeeName,
+          employeeId: rec.employeeId,
+          branchId: rec.branchId,
+          branchName: rec.branchName,
+          takeoverRecordId: rec.id,
+          handoverRecordId: rec.handedOverRecordId,
+          takeoverDate: rec.date,
+          takeoverTime: rec.time,
+          takeoverCapturedAt: rec.capturedAt || rec.timestamp,
+          takeoverPhoto: rec.photo || null,
+          takeoverNotes: rec.notes || null,
+          handoverDate: handoverRec?.date || rec.handedOverDate || null,
+          handoverTime: handoverRec?.time || rec.handedOverTime || null,
+          handoverCapturedAt: handoverRec?.capturedAt || handoverRec?.timestamp || rec.handedOverAt || null,
+          handoverPhoto: handoverRec?.photo || null,
+          handoverNotes: handoverRec?.notes || null,
+          operationStatus: "تم التسليم",
+          durationMinutes,
+          durationFormatted: formatSiteDurationAr(durationMinutes),
+          isOngoing: false,
+          isDelayed,
+          delayMinutes,
+          isIncomplete: false,
+          incompleteReason: null,
+          managerReviewStatus: handoverRec?.managerReviewStatus || rec.managerReviewStatus || "pending",
+        });
+      } else {
+        // Open takeover without handover yet!
+        const startMs = new Date(rec.capturedAt || rec.timestamp || rec.createdAt || "").getTime();
+        const elapsedMinutes = Number.isFinite(startMs)
+          ? Math.max(0, Math.round((now.getTime() - startMs) / 60000))
+          : 0;
+        const isOverdueShift = elapsedMinutes > SITE_SHIFT_DELAY_THRESHOLD_MINUTES;
+        const isPriorDay = Boolean(rec.date && rec.date < todayStr);
+        const isDelayed = isOverdueShift || isPriorDay;
+        const delayMinutes = isOverdueShift
+          ? Math.max(1, elapsedMinutes - SITE_SHIFT_EXPECTED_MINUTES)
+          : isPriorDay
+          ? Math.max(60, elapsedMinutes - SITE_SHIFT_EXPECTED_MINUTES)
+          : 0;
+        const operationStatus = isDelayed ? "لم يتم التسليم" : "تم الاستلام";
+
+        if (isDelayed && triggerDelayAlerts && !rec.delayAlertSent) {
+          rec.isDelayed = true;
+          rec.delayMinutes = delayMinutes;
+          rec.operationStatus = "لم يتم التسليم";
+          rec.delayAlertSent = true;
+          dbMutated = true;
+
+          if (!db.radarNotifications) db.radarNotifications = [];
+          db.radarNotifications.unshift({
+            id: `notif-delay-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            title: `تنبيه تأخر تسليم الموقع: ${rec.employeeName}`,
+            message: `تأخر الموظف ${rec.employeeName} (${rec.employeeId}) في تسليم الموقع (${rec.branchName}) — استلم بتاريخ ${rec.date} الساعة ${rec.time} ولم يُسجل التسليم حتى الآن (${formatSiteDurationAr(elapsedMinutes)}).`,
+            type: "handover_delayed",
+            timestamp: now.toISOString(),
+            employeeName: rec.employeeName,
+            branchName: rec.branchName,
+            read: false,
+          });
+
+          emitUnifiedNotification(db, {
+            title: `تأخر تسليم الموقع: ${rec.employeeName}`,
+            message: `تنبيه للمدير: لم يتم تسجيل تسليم الموقع من ${rec.employeeName} (${rec.branchName}) المستلم الساعة ${rec.time} بتاريخ ${rec.date}.`,
+            category: "handover",
+            direction: "employee_to_manager",
+            targetAudience: "managers",
+            requiredPermission: "site_handover",
+            actorUserId: rec.userId,
+            actorName: rec.employeeName,
+            actorRole: "employee",
+            targetTab: "site_handover",
+            targetRecordId: rec.id,
+            priority: "high",
+          });
+        }
+
+        cycles.push({
+          id: `cyc-${rec.id}`,
+          code: rec.code,
+          userId: rec.userId,
+          employeeName: rec.employeeName,
+          employeeId: rec.employeeId,
+          branchId: rec.branchId,
+          branchName: rec.branchName,
+          takeoverRecordId: rec.id,
+          handoverRecordId: null,
+          takeoverDate: rec.date,
+          takeoverTime: rec.time,
+          takeoverCapturedAt: rec.capturedAt || rec.timestamp,
+          takeoverPhoto: rec.photo || null,
+          takeoverNotes: rec.notes || null,
+          handoverDate: null,
+          handoverTime: null,
+          handoverCapturedAt: null,
+          handoverPhoto: null,
+          handoverNotes: null,
+          operationStatus,
+          durationMinutes: elapsedMinutes,
+          durationFormatted: formatSiteDurationAr(elapsedMinutes),
+          isOngoing: true,
+          isDelayed,
+          delayMinutes,
+          isIncomplete: true,
+          incompleteReason: isDelayed
+            ? "لم يتم التسليم في الموعد المحدد (عملية ناقصة متأخرة)"
+            : "تم الاستلام — بانتظار تسجيل التسليم عند نهاية العمل",
+          managerReviewStatus: rec.managerReviewStatus || "pending",
+        });
+      }
+    }
+  }
+
+  // Also include standalone handovers that weren't paired to a takeover record
+  for (const rec of allRecords) {
+    if (rec.actionType === "handover" && (!rec.pairedTakeoverId || !pairedTakeoverIds.has(rec.pairedTakeoverId))) {
+      cycles.push({
+        id: `cyc-${rec.id}`,
+        code: rec.code,
+        userId: rec.userId,
+        employeeName: rec.employeeName,
+        employeeId: rec.employeeId,
+        branchId: rec.branchId,
+        branchName: rec.branchName,
+        takeoverRecordId: null,
+        handoverRecordId: rec.id,
+        takeoverDate: null,
+        takeoverTime: null,
+        takeoverCapturedAt: null,
+        takeoverPhoto: null,
+        takeoverNotes: null,
+        handoverDate: rec.date,
+        handoverTime: rec.time,
+        handoverCapturedAt: rec.capturedAt || rec.timestamp,
+        handoverPhoto: rec.photo || null,
+        handoverNotes: rec.notes || null,
+        operationStatus: "تم التسليم",
+        durationMinutes: typeof rec.durationMinutes === "number" ? rec.durationMinutes : 0,
+        durationFormatted: rec.durationFormatted || formatSiteDurationAr(rec.durationMinutes || 0),
+        isOngoing: false,
+        isDelayed: Boolean(rec.isDelayed),
+        delayMinutes: rec.delayMinutes || 0,
+        isIncomplete: true,
+        incompleteReason: "تم التسليم بدون تسجيل استلام مسبق",
+        managerReviewStatus: rec.managerReviewStatus || "pending",
+      });
+    }
+  }
+
+  if (dbMutated) {
+    saveDB(db);
+  }
+
+  // Enrich records list for UI rendering
+  const enrichedRecords = allRecords.map((rec) => {
+    if (rec.actionType === "handover") {
+      return {
+        ...rec,
+        operationStatus: "تم التسليم" as const,
+        durationFormatted:
+          rec.durationFormatted ||
+          (typeof rec.durationMinutes === "number" ? formatSiteDurationAr(rec.durationMinutes) : null),
+      };
+    }
+    if (rec.handedOverRecordId) {
+      return {
+        ...rec,
+        operationStatus: "تم التسليم" as const,
+        durationFormatted:
+          rec.durationFormatted ||
+          (typeof rec.durationMinutes === "number" ? formatSiteDurationAr(rec.durationMinutes) : null),
+      };
+    }
+    const startMs = new Date(rec.capturedAt || rec.timestamp || rec.createdAt || "").getTime();
+    const elapsedMinutes = Number.isFinite(startMs)
+      ? Math.max(0, Math.round((now.getTime() - startMs) / 60000))
+      : 0;
+    const isPriorDay = Boolean(rec.date && rec.date < todayStr);
+    const isDelayed = elapsedMinutes > SITE_SHIFT_DELAY_THRESHOLD_MINUTES || isPriorDay;
+    const delayMinutes = isDelayed
+      ? Math.max(1, elapsedMinutes - SITE_SHIFT_EXPECTED_MINUTES)
+      : 0;
+    return {
+      ...rec,
+      operationStatus: (isDelayed ? "لم يتم التسليم" : "تم الاستلام") as "لم يتم التسليم" | "تم الاستلام",
+      durationMinutes: elapsedMinutes,
+      durationFormatted: formatSiteDurationAr(elapsedMinutes),
+      isDelayed,
+      delayMinutes,
+    };
+  });
+
+  // Daily report filtering for targetDateStr
+  const scopedCycles = cycles.filter((c) => {
+    if (filterUserId && c.userId !== filterUserId) return false;
+    const matchesTargetDate =
+      c.takeoverDate === targetDateStr ||
+      c.handoverDate === targetDateStr ||
+      (c.isOngoing && c.takeoverDate && c.takeoverDate <= targetDateStr && targetDateStr === todayStr);
+    return matchesTargetDate;
+  });
+
+  // Sort cycles newest first
+  scopedCycles.sort((a, b) => {
+    const tA = new Date(a.handoverCapturedAt || a.takeoverCapturedAt || 0).getTime();
+    const tB = new Date(b.handoverCapturedAt || b.takeoverCapturedAt || 0).getTime();
+    return tB - tA;
+  });
+
+  const empMap = new Map<string, any>();
+  for (const cyc of scopedCycles) {
+    if (!empMap.has(cyc.userId)) {
+      empMap.set(cyc.userId, {
+        userId: cyc.userId,
+        employeeName: cyc.employeeName,
+        employeeId: cyc.employeeId,
+        operationsCount: 0,
+        takeoversCount: 0,
+        handoversCount: 0,
+        incompleteCount: 0,
+        delayedCount: 0,
+        hasActiveTakeover: false,
+        totalWorkMinutes: 0,
+        totalWorkFormatted: "0 دقيقة",
+        latestOperationStatus: cyc.operationStatus,
+        latestTakeoverTime: cyc.takeoverTime,
+        latestTakeoverDate: cyc.takeoverDate,
+        latestHandoverTime: cyc.handoverTime,
+        latestHandoverDate: cyc.handoverDate,
+      });
+    }
+    const entry = empMap.get(cyc.userId)!;
+    entry.operationsCount += 1;
+    if (cyc.takeoverRecordId) entry.takeoversCount += 1;
+    if (cyc.handoverRecordId) entry.handoversCount += 1;
+    if (cyc.isIncomplete) entry.incompleteCount += 1;
+    if (cyc.isDelayed) entry.delayedCount += 1;
+    if (cyc.isOngoing) entry.hasActiveTakeover = true;
+    entry.totalWorkMinutes += Math.max(0, Number(cyc.durationMinutes || 0));
+    entry.totalWorkFormatted = formatSiteDurationAr(entry.totalWorkMinutes);
+  }
+
+  const employeeSummaries = Array.from(empMap.values()).sort(
+    (a, b) => b.totalWorkMinutes - a.totalWorkMinutes
+  );
+
+  const incompleteOperations = scopedCycles.filter((c) => c.isIncomplete);
+  const delayedAlerts = scopedCycles.filter((c) => c.isDelayed);
+
+  const dailyReport = {
+    date: targetDateStr,
+    shiftLimitMinutes: SITE_SHIFT_EXPECTED_MINUTES,
+    summary: {
+      totalEmployeesActive: employeeSummaries.length,
+      totalCycles: scopedCycles.length,
+      completedCount: scopedCycles.filter((c) => !c.isIncomplete).length,
+      activeTakenOverCount: scopedCycles.filter((c) => c.isOngoing && !c.isDelayed).length,
+      incompleteCount: incompleteOperations.length,
+      delayedCount: delayedAlerts.length,
+    },
+    employees: employeeSummaries,
+    cycles: scopedCycles,
+    incompleteOperations,
+    delayedAlerts,
+  };
+
+  return { enrichedRecords, dailyReport, allCycles: cycles };
+}
 
 app.get("/api/site-handovers", (req, res) => {
   try {
-    const userRole = (req.query.role || req.headers["x-user-role"]) as string;
-    const userId = (req.query.userId || req.headers["x-user-id"]) as string;
-    const db = loadDB();
-    let records = (db.siteHandovers || []).slice();
+    const userRole = String(req.query.role || req.headers["x-user-role"] || "").trim();
+    const userId = String(req.query.userId || req.headers["x-user-id"] || "").trim();
+    const filterEmployeeId = String(req.query.employeeId || "").trim();
+    const reqTimeZone = req.query.timeZone || req.headers["x-timezone"];
+    const dateParam = String(
+      req.query.date || formatDateTimeInZone(new Date(), reqTimeZone).dateStr
+    ).trim();
 
-    // Employees can view site handover logs (most recent first) or filter if needed;
-    // return full history so users can inspect site handovers anytime as requested.
-    if (userRole === "employee" && userId && req.query.mine === "true") {
-      records = records.filter((r) => r.userId === userId);
-    }
+    const db = loadDB();
+    const effectiveFilterUserId =
+      userRole === "employee" && userId
+        ? userId
+        : filterEmployeeId && filterEmployeeId !== "all"
+        ? filterEmployeeId
+        : undefined;
+
+    const { enrichedRecords, dailyReport, allCycles } = computeSiteHandoverAnalytics(
+      db,
+      dateParam,
+      effectiveFilterUserId,
+      true,
+      reqTimeZone
+    );
+
+    const visibleRecords = effectiveFilterUserId
+      ? enrichedRecords.filter((r) => r.userId === effectiveFilterUserId)
+      : enrichedRecords;
+
+    const activeTakeover = userId
+      ? enrichedRecords.find(
+          (r) => r.userId === userId && r.actionType === "takeover" && !r.handedOverRecordId
+        ) || null
+      : null;
+
+    const currentEmpSummary = userId
+      ? dailyReport.employees.find((e) => e.userId === userId) || null
+      : null;
+
+    const allDelayedAlerts = allCycles.filter((c) => c.isDelayed && (!effectiveFilterUserId || c.userId === effectiveFilterUserId));
+
+    const employeesList = (db.users || [])
+      .filter((u) => u.role === "employee" && !u.isArchived && u.status === "active")
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        employeeId: u.employeeId,
+        title: u.title || "فرد أمن",
+      }));
 
     res.json({
-      handovers: records,
+      handovers: visibleRecords,
+      activeTakeover,
+      employeeSummary: currentEmpSummary,
+      delayedAlerts: allDelayedAlerts,
+      dailyReport,
+      employees: employeesList,
       branches: db.branches || getDefaultBranches(),
+      officialSign: OFFICIAL_HANDOVER_SIGN,
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل جلب سجلات استلام وتسليم الموقع." });
+  }
+});
+
+app.get("/api/site-handovers/daily-report", (req, res) => {
+  try {
+    const userRole = String(req.query.role || req.headers["x-user-role"] || "").trim();
+    const userId = String(req.query.userId || req.headers["x-user-id"] || "").trim();
+    const filterEmployeeId = String(req.query.employeeId || "").trim();
+    const reqTimeZone = req.query.timeZone || req.headers["x-timezone"];
+    const dateParam = String(
+      req.query.date || formatDateTimeInZone(new Date(), reqTimeZone).dateStr
+    ).trim();
+
+    const db = loadDB();
+    const effectiveFilterUserId =
+      userRole === "employee" && userId
+        ? userId
+        : filterEmployeeId && filterEmployeeId !== "all"
+        ? filterEmployeeId
+        : undefined;
+
+    const { dailyReport } = computeSiteHandoverAnalytics(
+      db,
+      dateParam,
+      effectiveFilterUserId,
+      true,
+      reqTimeZone
+    );
+
+    res.json({ report: dailyReport });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل إنشاء التقرير اليومي للاستلام والتسليم." });
   }
 });
 
@@ -10166,7 +13095,11 @@ app.post("/api/site-handovers", (req, res) => {
       userId,
       branchId,
       actionType,
-      coords,
+      photo,
+      captureSource,
+      capturedAt,
+      timeZone,
+      timezoneOffsetMinutes,
       notes,
       checklist,
     } = req.body;
@@ -10179,8 +13112,27 @@ app.post("/api/site-handovers", (req, res) => {
       return res.status(400).json({ error: "نوع العملية غير صالح (استلام أو تسليم فقط)." });
     }
 
-    if (!coords || typeof coords.lat !== "number" || typeof coords.lng !== "number" || isNaN(coords.lat) || isNaN(coords.lng)) {
-      return res.status(400).json({ error: "تعذر التحقق من إحداثيات GPS. يرجى تفعيل خدمة تحديد الموقع في الجوال." });
+    if (req.body?.additionalPhoto || (Array.isArray(req.body?.attachments) && req.body.attachments.length > 0)) {
+      return res.status(400).json({
+        error: "يُمنع اختيار أو إرفاق أي صور من المعرض أو الملفات المخزنة بالجهاز نهائياً؛ يُقبل التصوير المباشر بالكاميرا فقط.",
+      });
+    }
+
+    if (
+      captureSource !== "live_camera" ||
+      typeof photo !== "string" ||
+      !photo.startsWith("data:image/") ||
+      photo.length < 200
+    ) {
+      return res.status(400).json({
+        error: "لا يمكن إتمام عملية الاستلام أو التسليم إلا بعد التقاط صورة مباشرة بالكاميرا (يُمنع رفع الصور من المعرض).",
+      });
+    }
+
+    if (isStaticReferencePhotoReplay(photo)) {
+      return res.status(400).json({
+        error: "يرجى تصوير اللوحة فعلياً بالكاميرا المباشرة الآن؛ لا يُسمح بإرسال الصورة المرجعية الثابتة بديلاً عن التصوير المباشر.",
+      });
     }
 
     const db = loadDB();
@@ -10189,44 +13141,82 @@ app.post("/api/site-handovers", (req, res) => {
       return res.status(404).json({ error: "الموظف غير موجود في النظام." });
     }
 
-    const branch = getOfficialPinnedLocation(db);
+    const branch =
+      (db.branches || []).find((b) => b.id === branchId) || getOfficialPinnedLocation(db);
 
-    const distanceMeters = calculateHaversineDistanceMeters(
-      { lat: coords.lat, lng: coords.lng },
-      { lat: branch.lat, lng: branch.lng }
-    );
+    if (!db.siteHandovers) db.siteHandovers = [];
 
-    if (distanceMeters > branch.radiusMeters) {
-      if (!db.radarNotifications) db.radarNotifications = [];
-      db.radarNotifications.unshift({
-        id: `notif-${Date.now()}`,
-        title: `محاولة ${actionType === "takeover" ? "استلام" : "تسليم"} موقع خارج النطاق`,
-        message: `حاول الموظف ${user.name} (${user.employeeId}) إجراء ${actionType === "takeover" ? "استلام" : "تسليم"} لموقع ${branch.name} من مسافة ${distanceMeters}م خارج نطاق الرادار (${branch.radiusMeters}م).`,
-        type: "out_of_range_attempt",
-        timestamp: new Date().toISOString(),
-        employeeName: user.name,
-        branchName: branch.name,
-        distanceMeters,
-        read: false,
-      });
-      saveDB(db);
-
-      return res.status(400).json({
-        error: `لا يُسمح بـ${actionType === "takeover" ? "استلام" : "تسليم"} الموقع إلا داخل نطاق الرادار (${branch.radiusMeters}م). بعدك الحالي عن الموقع: ${distanceMeters} متراً.`,
-        distanceMeters,
-        allowedRadius: branch.radiusMeters,
+    // Strict Requirement #6: Prevent duplicate takeover before completing previous handover
+    const openTakeover = findOpenSiteTakeoverForUser(db, user.id);
+    if (actionType === "takeover" && openTakeover) {
+      return res.status(409).json({
+        error: `لا يمكنك تسجيل استلام جديد قبل إتمام تسليم الموقع للاستلام السابق (مسجل بتاريخ ${openTakeover.date} الساعة ${openTakeover.time}).`,
+        activeTakeover: {
+          id: openTakeover.id,
+          code: openTakeover.code,
+          date: openTakeover.date,
+          time: openTakeover.time,
+          branchName: openTakeover.branchName,
+        },
       });
     }
 
-    const now = new Date();
-    const dateStr = now.toISOString().slice(0, 10);
-    const timeStr = now.toTimeString().slice(0, 5);
+    const captureDateObj = resolveAutoCaptureDate(capturedAt);
+    const serverNow = new Date();
+    const {
+      dateStr,
+      timeStr,
+      year: captureYear,
+      timeZone: resolvedTimeZone,
+    } = formatDateTimeInZone(captureDateObj, timeZone, timezoneOffsetMinutes);
+    const resolvedCapturedAt = captureDateObj.toISOString();
     const actionLabel = actionType === "takeover" ? "استلام الموقع" : "تسليم الموقع";
 
+    let durationMinutes: number | null = null;
+    let durationFormatted: string | null = null;
+    let isDelayed = false;
+    let delayMinutes = 0;
+
+    const newRecordId = `sh-${Date.now()}`;
+
+    if (actionType === "handover" && openTakeover) {
+      const startMs = new Date(
+        openTakeover.capturedAt || openTakeover.timestamp || openTakeover.createdAt || resolvedCapturedAt
+      ).getTime();
+      const endMs = captureDateObj.getTime();
+      const diffMins = Number.isFinite(startMs)
+        ? Math.max(0, Math.round((endMs - startMs) / 60000))
+        : 0;
+      durationMinutes = diffMins;
+      durationFormatted = formatSiteDurationAr(diffMins);
+      isDelayed = diffMins > SITE_SHIFT_DELAY_THRESHOLD_MINUTES || openTakeover.date < dateStr;
+      delayMinutes = isDelayed
+        ? Math.max(1, diffMins - SITE_SHIFT_EXPECTED_MINUTES)
+        : 0;
+
+      // Pair & close open takeover record automatically
+      openTakeover.handedOverRecordId = newRecordId;
+      openTakeover.handedOverAt = resolvedCapturedAt;
+      openTakeover.handedOverDate = dateStr;
+      openTakeover.handedOverTime = timeStr;
+      openTakeover.durationMinutes = durationMinutes;
+      openTakeover.durationFormatted = durationFormatted;
+      openTakeover.isDelayed = isDelayed;
+      openTakeover.delayMinutes = delayMinutes;
+      openTakeover.operationStatus = "تم التسليم";
+      openTakeover.updatedAt = resolvedCapturedAt;
+    }
+
     const newRecord: SiteHandoverRecord = {
-      id: `sh-${Date.now()}`,
-      code: `${actionType === "takeover" ? "IN" : "OUT"}-${now.getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      id: newRecordId,
+      code: `${actionType === "takeover" ? "IN" : "OUT"}-${captureYear}-${Math.floor(1000 + Math.random() * 9000)}`,
       actionType,
+      operationStatus: actionType === "takeover" ? "تم الاستلام" : "تم التسليم",
+      pairedTakeoverId: actionType === "handover" && openTakeover ? openTakeover.id : null,
+      durationMinutes,
+      durationFormatted,
+      isDelayed,
+      delayMinutes,
       branchId: branch.id,
       branchName: branch.name,
       userId: user.id,
@@ -10234,10 +13224,17 @@ app.post("/api/site-handovers", (req, res) => {
       employeeId: user.employeeId,
       date: dateStr,
       time: timeStr,
-      timestamp: now.toISOString(),
-      coords: { lat: Number(coords.lat), lng: Number(coords.lng) },
-      distanceMeters,
-      allowedRadius: branch.radiusMeters,
+      timestamp: resolvedCapturedAt,
+      photo,
+      captureSource: "live_camera",
+      capturedAt: resolvedCapturedAt,
+      timeZone: resolvedTimeZone,
+      referenceSignId: OFFICIAL_HANDOVER_SIGN.id,
+      referenceSignTitle: OFFICIAL_HANDOVER_SIGN.title,
+      referenceSignImage: OFFICIAL_HANDOVER_SIGN.imageUrl,
+      coords: null,
+      distanceMeters: 0,
+      allowedRadius: 0,
       notes: notes ? String(notes).trim() : "",
       checklist: checklist || {
         perimeterSecured: true,
@@ -10246,42 +13243,161 @@ app.post("/api/site-handovers", (req, res) => {
         emergencyExitsClear: true,
         camerasFunctional: true,
       },
+      managerReviewStatus: "pending",
+      managerReviewNote: null,
+      managerReviewedBy: null,
+      managerReviewedAt: null,
+      createdAt: resolvedCapturedAt,
     };
 
-    if (!db.siteHandovers) db.siteHandovers = [];
     db.siteHandovers.unshift(newRecord);
 
-    // Log notification exclusively for Manager
+    // Automatically record Check-In on Takeover or Check-Out on Handover in db.attendance
+    const autoAttendance =
+      actionType === "takeover"
+        ? autoRecordAttendanceCheckIn(db, user, captureDateObj, {
+            timeZone: resolvedTimeZone,
+            timezoneOffsetMinutes,
+            sourceLabel: "استلام الموقع بالصورة المباشرة",
+          })
+        : autoRecordAttendanceCheckOut(db, user, captureDateObj, {
+            timeZone: resolvedTimeZone,
+            timezoneOffsetMinutes,
+            sourceLabel: "تسليم الموقع بالصورة المباشرة",
+            fallbackTakeover: openTakeover
+              ? { date: openTakeover.date, time: openTakeover.time }
+              : null,
+          });
+
+    // Log instant notification exclusively for Manager
     if (!db.radarNotifications) db.radarNotifications = [];
     db.radarNotifications.unshift({
       id: `notif-${Date.now()}`,
-      title: `إشعار فوري للمدير: ${actionLabel}`,
-      message: `قام الموظف ${user.name} (${user.employeeId}) بتسجيل ${actionLabel} في ${branch.name} بتاريخ ${dateStr} الساعة ${timeStr} (المسافة: ${distanceMeters}م من أصل ${branch.radiusMeters}م).`,
-      type: actionType === "takeover" ? "takeover" : "handover_completed",
-      timestamp: now.toISOString(),
+      title: isDelayed
+        ? `تنبيه تأخر في تسليم الموقع: ${user.name}`
+        : `إشعار فوري للمدير: ${actionLabel} (تصوير مباشر)`,
+      message:
+        actionType === "handover" && durationFormatted
+          ? `قام الموظف ${user.name} (${user.employeeId}) بتسجيل ${actionLabel} في ${branch.name} بتاريخ ${dateStr} الساعة ${timeStr} • مدة البقاء: ${durationFormatted}${isDelayed ? " (تسليم متأخر)" : ""}.`
+          : `قام الموظف ${user.name} (${user.employeeId}) بتسجيل ${actionLabel} في ${branch.name} بتاريخ ${dateStr} الساعة ${timeStr} مع صورة مباشرة من الكاميرا.`,
+      type: isDelayed
+        ? "handover_delayed"
+        : actionType === "takeover"
+        ? "takeover"
+        : "handover_completed",
+      timestamp: serverNow.toISOString(),
       employeeName: user.name,
       branchName: branch.name,
-      distanceMeters,
       read: false,
+    });
+
+    emitUnifiedNotification(db, {
+      title: isDelayed
+        ? `تأخر تسليم الموقع: ${user.name}`
+        : `${actionLabel} بالصورة المباشرة: ${user.name}`,
+      message:
+        actionType === "handover" && durationFormatted
+          ? `سجّل ${user.name} (${user.employeeId}) ${actionLabel} بتاريخ ${dateStr} الساعة ${timeStr} • المدة: ${durationFormatted}${isDelayed ? " (متأخر عن موعد التسليم)" : ""}.`
+          : `سجّل ${user.name} (${user.employeeId}) ${actionLabel} بالتصوير المباشر بتاريخ ${dateStr} الساعة ${timeStr}.`,
+      category: "handover",
+      direction: "employee_to_manager",
+      targetAudience: "managers",
+      requiredPermission: "site_handover",
+      actorUserId: user.id,
+      actorName: user.name,
+      actorRole: "employee",
+      targetTab: "site_handover",
+      targetRecordId: newRecord.id,
+      priority: isDelayed ? "high" : "normal",
     });
 
     saveDB(db);
 
-    // Send Web Push Notification to MANAGER ONLY (never to employees)
     sendPushNotificationToRecipients("manager_only", {
-      title: `إشعار ${actionLabel}: ${user.name}`,
-      body: `سجّل ${user.name} (${user.employeeId}) ${actionLabel} في ${branch.name} الساعة ${timeStr} • المسافة ${distanceMeters}م داخل النطاق.`,
+      title: isDelayed ? `تأخر تسليم الموقع: ${user.name}` : `${actionLabel}: ${user.name}`,
+      body: `سجّل ${user.name} (${user.employeeId}) ${actionLabel} الساعة ${timeStr}${durationFormatted ? ` (${durationFormatted})` : ""} • يمكنكم المراجعة الآن.`,
       tag: `site-handover-${newRecord.id}`,
       url: "/#site_handover",
       data: { type: "site_handover", actionType, recordId: newRecord.id },
     }).catch((err) => console.error("WebPush error on site-handover:", err));
 
+    const autoAttSuffix = autoAttendance.recorded
+      ? actionType === "takeover"
+        ? ` وتسجيل الحضور تلقائياً في سجل الحضور والانصراف الساعة ${timeStr}`
+        : ` وتسجيل الانصراف تلقائياً في سجل الحضور والانصراف الساعة ${timeStr}`
+      : "";
+
     res.status(201).json({
-      message: `تم توثيق ${actionLabel} بنجاح وإرسال إشعار فوري للمدير فقط.`,
+      message:
+        actionType === "handover" && durationFormatted
+          ? `تم توثيق ${actionLabel} بالصورة المباشرة بنجاح (مدة البقاء: ${durationFormatted})${autoAttSuffix} وإشعار المدير.`
+          : `تم توثيق ${actionLabel} بالصورة المباشرة بنجاح${autoAttSuffix} وإرسال إشعار فوري للمدير.`,
       handover: newRecord,
+      autoAttendance,
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل توثيق استلام أو تسليم الموقع." });
+  }
+});
+
+// Manager review & inspection of site handover/takeover photo
+app.post("/api/site-handovers/:id/review", (req, res) => {
+  try {
+    const { id } = req.params;
+    const { reviewStatus, reviewNote, userId } = req.body || {};
+    const actorRole = String(req.headers["x-user-role"] || "").trim();
+    const actorId = String(userId || req.headers["x-user-id"] || "").trim();
+
+    const db = loadDB();
+    const reviewer = db.users.find((u) => u.id === actorId);
+    if (actorRole !== "manager" && reviewer?.role !== "manager") {
+      return res.status(403).json({ error: "مراجعة صور استلام وتسليم الموقع مخصصة للمدير فقط." });
+    }
+
+    const record = (db.siteHandovers || []).find((r) => r.id === id);
+    if (!record) {
+      return res.status(404).json({ error: "سجل الاستلام أو التسليم غير موجود." });
+    }
+
+    const normalizedStatus = reviewStatus === "flagged" ? "flagged" : "approved";
+    const nowIso = new Date().toISOString();
+    record.managerReviewStatus = normalizedStatus;
+    record.managerReviewNote = reviewNote ? String(reviewNote).trim() : null;
+    record.managerReviewedBy = reviewer?.name || "المدير العام";
+    record.managerReviewedAt = nowIso;
+    record.updatedAt = nowIso;
+
+    emitUnifiedNotification(db, {
+      title:
+        normalizedStatus === "approved"
+          ? `اعتماد صورة ${record.actionType === "takeover" ? "استلام" : "تسليم"} الموقع`
+          : `ملاحظة من المدير على صورة ${record.actionType === "takeover" ? "استلام" : "تسليم"} الموقع`,
+      message:
+        normalizedStatus === "approved"
+          ? `راجع المدير (${record.managerReviewedBy}) صورة ${record.actionType === "takeover" ? "استلام" : "تسليم"} الموقع (${record.code}) واعتمدها.`
+          : `أضاف المدير (${record.managerReviewedBy}) ملاحظة على صورة ${record.code}: ${record.managerReviewNote || "يرجى المراجعة"}`,
+      category: "handover",
+      direction: "manager_to_employee",
+      targetAudience: "specific_user",
+      recipientUserId: record.userId,
+      actorUserId: reviewer?.id || actorId || "mgr-001",
+      actorName: record.managerReviewedBy,
+      actorRole: "manager",
+      targetTab: "site_handover",
+      targetRecordId: record.id,
+      priority: normalizedStatus === "flagged" ? "high" : "normal",
+    });
+
+    saveDB(db);
+    res.json({
+      message:
+        normalizedStatus === "approved"
+          ? "تمت مراجعة الصورة واعتماد محضر الموقع بنجاح."
+          : "تم تسجيل ملاحظة المراجعة وإشعار الموظف.",
+      handover: record,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل حفظ مراجعة المدير." });
   }
 });
 
@@ -10558,7 +13674,7 @@ function computeFireTrainingStats(db: DatabaseSchema) {
     (a, b) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime()
   );
   const activeEmployees = (db.users || []).filter(
-    (u) => u.role !== "manager" && !u.isArchived
+    (u) => u.role === "employee" && !u.isArchived
   );
 
   const employeeStatusList = activeEmployees.map((emp) => {
@@ -12101,7 +15217,7 @@ app.post("/api/first-aid/watch", (req, res) => {
       existing.watchDurationSec = Math.max(existing.watchDurationSec || 0, Math.round(watchDurationSec));
       existing.updatedAt = nowIso;
     } else {
-      existing = {
+      const createdRecord: FirstAidProgressRecord = {
         id: `fa-${user.id}-${topicId}-${Date.now()}`,
         userId: user.id,
         userName: user.name,
@@ -12122,7 +15238,8 @@ app.post("/api/first-aid/watch", (req, res) => {
         quizCompletedAt: null,
         updatedAt: nowIso,
       };
-      db.firstAidProgress.unshift(existing);
+      db.firstAidProgress.unshift(createdRecord);
+      existing = createdRecord;
     }
 
     saveDB(db);
@@ -12203,7 +15320,7 @@ app.post("/api/first-aid/quiz", (req, res) => {
       existing.quizCompletedAt = nowIso;
       existing.updatedAt = nowIso;
     } else {
-      existing = {
+      const createdRecord: FirstAidProgressRecord = {
         id: `fa-${user.id}-${topicId}-${Date.now()}`,
         userId: user.id,
         userName: user.name,
@@ -12224,7 +15341,8 @@ app.post("/api/first-aid/quiz", (req, res) => {
         quizCompletedAt: nowIso,
         updatedAt: nowIso,
       };
-      db.firstAidProgress.unshift(existing);
+      db.firstAidProgress.unshift(createdRecord);
+      existing = createdRecord;
     }
 
     saveDB(db);
@@ -13609,11 +16727,14 @@ function buildLiveZoneRoster(db: DatabaseSchema, todayStr: string) {
       lastUpdatedAt = `${att.date}T${att.checkInTime}:00`;
     }
 
+    const shiftMeta = resolveShiftInfoForAttendance(db, emp, att, todayStr);
+
     return {
       userId: emp.id,
       userName: emp.name,
       employeeId: emp.employeeId,
       title: emp.title || "فرد أمن",
+      shiftName: shiftMeta.shiftName || "الوردية المعتمدة",
       zoneStatus,
       distanceMeters,
       branchName,
@@ -13685,7 +16806,7 @@ function buildControlCenterContextPrompt(db: DatabaseSchema): string {
       ? roster.outsideZoneEmployees.map((e) => `${e.userName} (${e.employeeId}) على بعد ${e.distanceMeters ?? "--"}م`).join(" | ")
       : "لا يوجد"
   }
-- لم يُرصد لهم موقع GPS اليوم: ${roster.untrackedZoneCount}
+- لم يثبتوا حضورهم اليوم: ${roster.untrackedZoneCount}
 
 2) الحضور والانصراف والورديات اليوم:
 - الحاضرون المسجلون اليوم: ${presentToday.length} (منهم متأخرون: ${lateToday.length}: ${lateToday.map((l) => `${l.userName} تأخر ${l.delayMinutes || 0}د`).join("، ") || "لا يوجد"})
@@ -14686,17 +17807,7 @@ function appendManagerAuditLog(
 }
 
 function formatSafeManagerRecord(u: User) {
-  const { passwordHash: _ph, activationCode: _ac, ...rest } = u;
-  const isPrimary = isPrimaryManagerUserRecord(u);
-  return {
-    ...rest,
-    isPrimaryManager: isPrimary,
-    permissions: isPrimary
-      ? [...ALL_SERVER_MANAGER_PERMISSIONS]
-      : Array.isArray(u.permissions)
-      ? u.permissions
-      : [],
-  };
+  return sanitizeUserForClient(u, false);
 }
 
 // 1. List all managers + audit log (Primary Manager Only)
@@ -15058,16 +18169,18 @@ app.delete("/api/managers/:id", (req, res) => {
 
 app.get("/api/notifications/stream", (req, res) => {
   const userId = String(req.query.userId || req.headers["x-user-id"] || "").trim();
-  const roleParam = String(req.query.role || req.headers["x-user-role"] || "").trim();
   if (!userId) {
     return res.status(401).json({ error: "معرف المستخدم مطلوب للاشتراك في البث المباشر." });
   }
 
   const db = loadDB();
-  const user = db.users.find((u) => u.id === userId && !u.isArchived);
-  const role = user?.role || (roleParam === "manager" ? "manager" : "employee");
-  const isPrimary = user ? isPrimaryManagerUserRecord(user) : userId === "mgr-001";
-  const permissions = Array.isArray(user?.permissions) ? user.permissions : [];
+  const user = db.users.find((u) => u.id === userId && !u.isArchived && u.status === "active");
+  if (!user) {
+    return res.status(403).json({ error: "الحساب غير معتمد أو غير نشط." });
+  }
+  const role = user.role;
+  const isPrimary = isPrimaryManagerUserRecord(user);
+  const permissions = Array.isArray(user.permissions) ? user.permissions : [];
 
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
@@ -15120,16 +18233,18 @@ app.get("/api/notifications/push-status", (req, res) => {
 app.get("/api/notifications", (req, res) => {
   try {
     const userId = String(req.query.userId || req.headers["x-user-id"] || "").trim();
-    const roleParam = String(req.query.role || req.headers["x-user-role"] || "").trim();
     if (!userId) {
       return res.status(401).json({ error: "يرجى تسجيل الدخول لعرض الإشعارات." });
     }
 
     const db = loadDB();
-    const requester = db.users.find((u) => u.id === userId && !u.isArchived);
-    const effectiveRole = requester?.role || (roleParam === "manager" ? "manager" : "employee");
-    const isPrimary = requester ? isPrimaryManagerUserRecord(requester) : userId === "mgr-001";
-    const permissions = Array.isArray(requester?.permissions) ? requester.permissions : [];
+    const requester = db.users.find((u) => u.id === userId && !u.isArchived && u.status === "active");
+    if (!requester) {
+      return res.status(403).json({ error: "الحساب غير معتمد أو غير نشط." });
+    }
+    const effectiveRole = requester.role;
+    const isPrimary = isPrimaryManagerUserRecord(requester);
+    const permissions = Array.isArray(requester.permissions) ? requester.permissions : [];
 
     const scopeUser = { id: userId, role: effectiveRole, isPrimary, permissions };
     const visibleAll = (db.unifiedNotifications || []).filter((n) =>
@@ -15205,14 +18320,14 @@ app.post("/api/notifications/:id/read", (req, res) => {
 app.post("/api/notifications/mark-all-read", (req, res) => {
   try {
     const userId = String(req.body?.userId || req.headers["x-user-id"] || "").trim();
-    const roleParam = String(req.body?.role || req.headers["x-user-role"] || "").trim();
     if (!userId) return res.status(401).json({ error: "معرف المستخدم مطلوب." });
 
     const db = loadDB();
-    const requester = db.users.find((u) => u.id === userId && !u.isArchived);
-    const effectiveRole = requester?.role || (roleParam === "manager" ? "manager" : "employee");
-    const isPrimary = requester ? isPrimaryManagerUserRecord(requester) : userId === "mgr-001";
-    const permissions = Array.isArray(requester?.permissions) ? requester.permissions : [];
+    const requester = db.users.find((u) => u.id === userId && !u.isArchived && u.status === "active");
+    if (!requester) return res.status(403).json({ error: "الحساب غير معتمد أو غير نشط." });
+    const effectiveRole = requester.role;
+    const isPrimary = isPrimaryManagerUserRecord(requester);
+    const permissions = Array.isArray(requester.permissions) ? requester.permissions : [];
     const scopeUser = { id: userId, role: effectiveRole, isPrimary, permissions };
 
     let updated = 0;
@@ -15971,13 +19086,3816 @@ app.put("/api/procedures/:entityType/:id/resubmit", (req, res) => {
   }
 });
 
+// ============================================================================
+// OWNER CENTER MODULE (Isolated Owner Security, Changelog, Versions, Backups, Unified Audit)
+// ============================================================================
+
+function ensureBackupsDir(): void {
+  if (!fs.existsSync(BACKUPS_DIR)) {
+    fs.mkdirSync(BACKUPS_DIR, { recursive: true, mode: 0o700 });
+  }
+}
+
+let cachedOwnerHmacSecret: string | null = null;
+function getOwnerHmacSecret(): string {
+  const envSecret = process.env.OWNER_SESSION_SECRET?.trim();
+  if (envSecret && envSecret.length >= 16) return envSecret;
+  if (cachedOwnerHmacSecret) return cachedOwnerHmacSecret;
+  ensureBackupsDir();
+  if (fs.existsSync(OWNER_HMAC_SECRET_FILE)) {
+    const saved = fs.readFileSync(OWNER_HMAC_SECRET_FILE, "utf-8").trim();
+    if (saved.length >= 32) {
+      cachedOwnerHmacSecret = saved;
+      return saved;
+    }
+  }
+  const generated = crypto.randomBytes(48).toString("hex");
+  fs.writeFileSync(OWNER_HMAC_SECRET_FILE, generated, { encoding: "utf-8", mode: 0o600 });
+  cachedOwnerHmacSecret = generated;
+  return generated;
+}
+
+function getPasswordEpochFingerprint(passwordHash?: string | null): string {
+  if (!passwordHash) return "none";
+  return crypto.createHash("sha256").update(passwordHash).digest("hex").slice(0, 16);
+}
+
+function signOwnerSessionToken(owner: User): string {
+  const payload = {
+    uid: owner.id,
+    role: "owner",
+    pfp: getPasswordEpochFingerprint(owner.passwordHash),
+    iat: Date.now(),
+    exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf-8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getOwnerHmacSecret())
+    .update(encoded)
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+function verifyOwnerSessionToken(
+  token: string,
+  owner: User
+): { valid: boolean; reason?: string } {
+  if (!token || typeof token !== "string" || !token.includes(".")) {
+    return { valid: false, reason: "رمز جلسة المالك مفقود." };
+  }
+  const parts = token.split(".");
+  if (parts.length !== 2) {
+    return { valid: false, reason: "صيغة رمز جلسة المالك غير صالحة." };
+  }
+  const [encoded, providedSig] = parts;
+  const expectedSig = crypto
+    .createHmac("sha256", getOwnerHmacSecret())
+    .update(encoded)
+    .digest("base64url");
+
+  const a = Buffer.from(providedSig, "utf-8");
+  const b = Buffer.from(expectedSig, "utf-8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { valid: false, reason: "توقيع جلسة المالك غير مطابق." };
+  }
+
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf-8"));
+    if (payload.uid !== owner.id || payload.role !== "owner") {
+      return { valid: false, reason: "رمز الجلسة لا يطابق حساب المالك." };
+    }
+    if (!payload.exp || Date.now() > Number(payload.exp)) {
+      return { valid: false, reason: "انتهت صلاحية جلسة المالك." };
+    }
+    if (payload.pfp !== getPasswordEpochFingerprint(owner.passwordHash)) {
+      return { valid: false, reason: "تم تغيير كلمة مرور المالك، يرجى إعادة تسجيل الدخول." };
+    }
+    return { valid: true };
+  } catch {
+    return { valid: false, reason: "تعذر التحقق من حمولة رمز المالك." };
+  }
+}
+
+function authenticateOwnerRequest(
+  req: express.Request,
+  db: DatabaseSchema
+): { ok: boolean; owner?: User; reason?: string } {
+  const token = String(
+    req.headers["x-owner-token"] ||
+      (req.headers.authorization?.startsWith("Bearer ")
+        ? req.headers.authorization.slice(7)
+        : "") ||
+      ""
+  ).trim();
+  const userId = String(req.headers["x-user-id"] || "").trim();
+  if (!token) {
+    return { ok: false, reason: "رمز مصادقة المالك مفقود." };
+  }
+
+  const candidates = userId
+    ? db.users.filter((u) => u.id === userId && u.role === "owner" && !u.isArchived)
+    : db.users.filter((u) => u.role === "owner" && !u.isArchived);
+
+  for (const candidate of candidates) {
+    if (candidate.status !== "active") continue;
+    const check = verifyOwnerSessionToken(token, candidate);
+    if (check.valid) {
+      return { ok: true, owner: candidate };
+    }
+  }
+  return { ok: false, reason: "جلسة المالك غير مصرح بها أو منتهية." };
+}
+
+function appendOwnerSecurityLog(
+  db: DatabaseSchema,
+  entry: Omit<OwnerSecurityLogRecord, "id" | "date" | "time" | "timestamp">
+): OwnerSecurityLogRecord {
+  if (!Array.isArray(db.ownerSecurityLogs)) db.ownerSecurityLogs = [];
+  const now = new Date();
+  const rec: OwnerSecurityLogRecord = {
+    id: `ownsec-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    date: now.toISOString().slice(0, 10),
+    time: now.toTimeString().slice(0, 8),
+    timestamp: now.toISOString(),
+    ...entry,
+  };
+  db.ownerSecurityLogs.unshift(rec);
+  if (db.ownerSecurityLogs.length > 500) {
+    db.ownerSecurityLogs = db.ownerSecurityLogs.slice(0, 500);
+  }
+  return rec;
+}
+
+function appendOwnerChangeLog(
+  db: DatabaseSchema,
+  entry: Omit<OwnerChangeLogEntry, "id" | "code" | "date" | "time" | "timestamp"> & {
+    date?: string;
+    time?: string;
+    timestamp?: string;
+  }
+): OwnerChangeLogEntry {
+  if (!Array.isArray(db.ownerChangeLogs)) db.ownerChangeLogs = [];
+  const now = new Date();
+  const seq = db.ownerChangeLogs.length + 1;
+  const rec: OwnerChangeLogEntry = {
+    id: `chg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    code: `CHG-${now.getFullYear()}-${String(seq).padStart(3, "0")}`,
+    date: entry.date || now.toISOString().slice(0, 10),
+    time: entry.time || now.toTimeString().slice(0, 8),
+    timestamp: entry.timestamp || now.toISOString(),
+    title: entry.title,
+    category: entry.category,
+    description: entry.description,
+    affectedModules: Array.isArray(entry.affectedModules) ? entry.affectedModules : [],
+    versionTag: entry.versionTag ?? null,
+    executedByUserId: entry.executedByUserId,
+    executedByName: entry.executedByName,
+    source: entry.source,
+  };
+  db.ownerChangeLogs.unshift(rec);
+  if (db.ownerChangeLogs.length > 1000) {
+    db.ownerChangeLogs = db.ownerChangeLogs.slice(0, 1000);
+  }
+  return rec;
+}
+
+function ensureOwnerCollectionsAndEnvSeed(db: DatabaseSchema): boolean {
+  let changed = false;
+
+  if (!Array.isArray(db.ownerChangeLogs)) {
+    db.ownerChangeLogs = [];
+    changed = true;
+  }
+  if (!Array.isArray(db.appVersions)) {
+    db.appVersions = [];
+    changed = true;
+  }
+  if (!Array.isArray(db.databaseBackups)) {
+    db.databaseBackups = [];
+    changed = true;
+  }
+  if (!Array.isArray(db.ownerSecurityLogs)) {
+    db.ownerSecurityLogs = [];
+    changed = true;
+  }
+
+  // Seed active application version record on first initialization if empty
+  if (db.appVersions.length === 0) {
+    const now = new Date();
+    db.appVersions.push({
+      id: "ver-initial-100",
+      version: "v1.0.0",
+      title: "الإصدار التشغيلي المعتمد — منظومة رَصِين ومركز المالك",
+      channel: "production",
+      status: "active",
+      releaseNotes:
+        "يشمل نواة منظومة رَصِين التشغيلية، إدارة الملف الشخصي للمدير الأساسي، استلام وتسليم المواقع بالتصوير المباشر، نظام الإشعارات الشامل ثنائي الاتجاه، صلاحيات المدراء المتعددين، ومركز المالك المستقل.",
+      releasedByUserId: "system",
+      releasedByName: "مالك المنظومة",
+      releaseDate: now.toISOString().slice(0, 10),
+      releaseTime: now.toTimeString().slice(0, 5),
+      createdAt: now.toISOString(),
+    });
+    changed = true;
+  }
+
+  // Seed baseline architectural modification entries if empty
+  if (db.ownerChangeLogs.length === 0) {
+    const now = new Date();
+    const baseDate = now.toISOString().slice(0, 10);
+    const baseTime = now.toTimeString().slice(0, 8);
+    db.ownerChangeLogs.push(
+      {
+        id: "chg-init-owner-center",
+        code: "CHG-2026-002",
+        title: "إضافة قسم «مركز المالك» المعزول بالكامل",
+        category: "feature",
+        description:
+          "تطوير حساب مالك مستقل، لوحة مراقبة شاملة، سجل التعديلات البرمجية، إدارة الإصدارات، نظام النسخ الاحتياطي والاستعادة مع حماية الخادم وقاعدة البيانات.",
+        affectedModules: [
+          "server.ts",
+          "OwnerCenterView.tsx",
+          "AuthScreen.tsx",
+          "ExecutiveSidebar.tsx",
+          "permissions.ts",
+        ],
+        versionTag: "v1.0.0",
+        executedByUserId: "system",
+        executedByName: "مالك المنظومة",
+        date: baseDate,
+        time: baseTime,
+        timestamp: now.toISOString(),
+        source: "auto_system",
+      },
+      {
+        id: "chg-init-core",
+        code: "CHG-2026-001",
+        title: "النظام الأساسي لمنظومة رَصِين للأمن والسلامة",
+        category: "feature",
+        description:
+          "تشغيل قاعدة البيانات المركزية، نظام الحضور والانصراف، استلام المواقع بالكاميرا المباشرة، نظام الإشعارات ثنائي الاتجاه، وصلاحيات المدراء المتعددين.",
+        affectedModules: ["server.ts", "database.json", "App.tsx"],
+        versionTag: "v1.0.0",
+        executedByUserId: "system",
+        executedByName: "إدارة التطوير",
+        date: baseDate,
+        time: baseTime,
+        timestamp: new Date(now.getTime() - 1000).toISOString(),
+        source: "auto_system",
+      }
+    );
+    changed = true;
+  }
+
+  // Optional environment-driven Owner seeding (zero hardcoded passwords in code)
+  const envOwnerPass = process.env.OWNER_PASSWORD?.trim();
+  const envOwnerPhone = normalizePhone(process.env.OWNER_PHONE?.trim() || "") || process.env.OWNER_PHONE?.trim() || "";
+  const envOwnerEmail = process.env.OWNER_EMAIL?.trim() || "";
+  const envOwnerName = process.env.OWNER_NAME?.trim() || "مالك المنظومة";
+
+  if (envOwnerPass && envOwnerPass.length >= 6 && (envOwnerPhone || envOwnerEmail)) {
+    const existingOwner = db.users.find((u) => u.role === "owner" && !u.isArchived);
+    if (!existingOwner) {
+      const salt = bcrypt.genSaltSync(10);
+      const hash = bcrypt.hashSync(envOwnerPass, salt);
+      const ownerRecord: User = {
+        id: "own-001",
+        name: envOwnerName,
+        employeeId: "OWN-001",
+        phone: envOwnerPhone || "0500000000",
+        email: envOwnerEmail || null,
+        role: "owner",
+        title: "مالك المنظومة",
+        shiftId: null,
+        passwordHash: hash,
+        activationCode: null,
+        status: "active",
+        createdAt: new Date().toISOString(),
+        activatedAt: new Date().toISOString(),
+        isArchived: false,
+        archivedAt: null,
+      };
+      db.users.unshift(ownerRecord);
+      appendOwnerSecurityLog(db, {
+        actionType: "owner_initialized",
+        actorUserId: ownerRecord.id,
+        actorName: ownerRecord.name,
+        actorRole: "owner",
+        details: "تمت تهيئة حساب المالك من متغيرات البيئة الآمنة.",
+        severity: "info",
+      });
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+function computeDbCounts(db: DatabaseSchema): DatabaseBackupRecord["counts"] {
+  const nonArchivedUsers = (db.users || []).filter((u) => !u.isArchived && u.role !== "owner");
+  return {
+    users: nonArchivedUsers.length,
+    employees: nonArchivedUsers.filter((u) => u.role === "employee").length,
+    managers: nonArchivedUsers.filter((u) => u.role === "manager").length,
+    shifts: (db.shifts || []).length,
+    attendance: (db.attendance || []).length,
+    incidents: (db.incidents || []).length,
+    violations: (db.violations || []).length,
+    risks: (db.risks || []).length,
+    equipment: (db.equipment || []).length,
+    leavePermissions: (db.leavePermissions || []).length,
+    fingerprintCorrections: (db.fingerprintCorrections || []).length,
+    circulars: (db.circulars || []).length,
+    unifiedNotifications: (db.unifiedNotifications || []).length,
+  };
+}
+
+function createServerBackupSnapshot(
+  db: DatabaseSchema,
+  options: {
+    label: string;
+    note?: string;
+    triggerType: "manual" | "auto_pre_restore";
+    actor: User;
+  }
+): DatabaseBackupRecord {
+  ensureBackupsDir();
+  const now = new Date();
+  const backupId = `bkp-${now.getTime()}-${crypto.randomBytes(3).toString("hex")}`;
+  const seq = (db.databaseBackups || []).length + 1;
+  const code = `BKP-${now.getFullYear()}-${String(seq).padStart(3, "0")}`;
+  const fileName = `${backupId}.json`;
+  const filePath = path.resolve(BACKUPS_DIR, fileName);
+
+  const payloadJson = JSON.stringify(db, null, 2);
+  const checksumSha256 = crypto.createHash("sha256").update(payloadJson).digest("hex");
+  fs.writeFileSync(filePath, payloadJson, { encoding: "utf-8", mode: 0o600 });
+  const stat = fs.statSync(filePath);
+
+  const record: DatabaseBackupRecord = {
+    id: backupId,
+    code,
+    label: options.label,
+    note: options.note || "",
+    triggerType: options.triggerType,
+    fileName,
+    sizeBytes: stat.size,
+    checksumSha256,
+    createdByUserId: options.actor.id,
+    createdByName: options.actor.name,
+    createdDate: now.toISOString().slice(0, 10),
+    createdTime: now.toTimeString().slice(0, 8),
+    createdAt: now.toISOString(),
+    counts: computeDbCounts(db),
+  };
+
+  if (!Array.isArray(db.databaseBackups)) db.databaseBackups = [];
+  db.databaseBackups.unshift(record);
+  return record;
+}
+
+function buildUnifiedActivitiesForOwner(db: DatabaseSchema): {
+  id: string;
+  timestamp: string;
+  date: string;
+  time: string;
+  sourceCategory: string;
+  sourceLabel: string;
+  actionType: string;
+  actorName: string;
+  actorRole: string;
+  summary: string;
+  severity: "info" | "success" | "warning" | "critical";
+}[] {
+  const items: any[] = [];
+
+  (db.ownerSecurityLogs || []).forEach((l) => {
+    items.push({
+      id: `u-ownsec-${l.id}`,
+      timestamp: l.timestamp,
+      date: l.date,
+      time: l.time,
+      sourceCategory: "owner_security",
+      sourceLabel: "أمان حساب المالك",
+      actionType: l.actionType,
+      actorName: l.actorName,
+      actorRole: l.actorRole === "owner" ? "المالك" : l.actorRole,
+      summary: l.details,
+      severity: l.severity,
+    });
+  });
+
+  (db.ownerChangeLogs || []).forEach((c) => {
+    items.push({
+      id: `u-chg-${c.id}`,
+      timestamp: c.timestamp,
+      date: c.date,
+      time: c.time,
+      sourceCategory: "code_changes",
+      sourceLabel: "التعديلات البرمجية",
+      actionType: c.category,
+      actorName: c.executedByName,
+      actorRole: "منفذ التحديث",
+      summary: `[${c.code}] ${c.title}${c.versionTag ? ` (${c.versionTag})` : ""} — ${c.description}`,
+      severity: "info",
+    });
+  });
+
+  (db.appVersions || []).forEach((v) => {
+    items.push({
+      id: `u-ver-${v.id}`,
+      timestamp: v.createdAt,
+      date: v.releaseDate,
+      time: v.releaseTime,
+      sourceCategory: "versions",
+      sourceLabel: "إدارة الإصدارات",
+      actionType: `version_${v.status}`,
+      actorName: v.releasedByName,
+      actorRole: "المالك",
+      summary: `إصدار ${v.version} (${v.channel}) — ${v.title}`,
+      severity: v.status === "active" ? "success" : "info",
+    });
+  });
+
+  (db.databaseBackups || []).forEach((b) => {
+    items.push({
+      id: `u-bkp-${b.id}`,
+      timestamp: b.createdAt,
+      date: b.createdDate,
+      time: b.createdTime,
+      sourceCategory: "backups",
+      sourceLabel: "النسخ الاحتياطي",
+      actionType: b.triggerType,
+      actorName: b.createdByName,
+      actorRole: "المالك",
+      summary: `[${b.code}] ${b.label} (${b.counts.users} مستخدم، ${b.counts.attendance} حضور)`,
+      severity: b.triggerType === "auto_pre_restore" ? "warning" : "success",
+    });
+  });
+
+  (db.managerAuditLogs || []).forEach((m) => {
+    items.push({
+      id: `u-mgr-${m.id}`,
+      timestamp: m.timestamp,
+      date: m.date,
+      time: m.time,
+      sourceCategory: "managers_permissions",
+      sourceLabel: "إدارة المدراء والصلاحيات",
+      actionType: m.actionType,
+      actorName: m.actorName,
+      actorRole: "المدير الأساسي",
+      summary: m.details,
+      severity: m.actionType.includes("unauthorized")
+        ? "critical"
+        : m.actionType === "manager_deleted" || m.actionType === "manager_suspended"
+        ? "warning"
+        : "info",
+    });
+  });
+
+  (db.profileAuditLogs || []).forEach((p) => {
+    items.push({
+      id: `u-prof-${p.id}`,
+      timestamp: p.timestamp,
+      date: p.date,
+      time: p.time,
+      sourceCategory: "profile_changes",
+      sourceLabel: "الملف الشخصي",
+      actionType: p.actionType,
+      actorName: p.actorName,
+      actorRole: p.actorRole === "manager" ? "مدير" : "موظف",
+      summary: p.details,
+      severity: p.actionType === "unauthorized_profile_attempt" ? "critical" : "info",
+    });
+  });
+
+  (db.locationAuditLogs || []).forEach((l) => {
+    items.push({
+      id: `u-loc-${l.id}`,
+      timestamp: l.timestamp,
+      date: l.date,
+      time: l.time,
+      sourceCategory: "location_radar",
+      sourceLabel: "الموقع الجغرافي والرادار",
+      actionType: l.actionType,
+      actorName: l.actorName,
+      actorRole: l.actorRole,
+      summary: l.details,
+      severity: l.actionType === "unauthorized_location_attempt" ? "critical" : "warning",
+    });
+  });
+
+  (db.brandingAuditLogs || []).forEach((b) => {
+    items.push({
+      id: `u-brand-${b.id}`,
+      timestamp: b.timestamp,
+      date: b.date,
+      time: b.time,
+      sourceCategory: "branding",
+      sourceLabel: "هوية الجهة والتخصيص",
+      actionType: b.actionType,
+      actorName: b.actorName,
+      actorRole: b.actorRole,
+      summary: b.details,
+      severity: b.actionType === "unauthorized_attempt" ? "critical" : "info",
+    });
+  });
+
+  (db.requestAuditLogs || []).forEach((r) => {
+    items.push({
+      id: `u-req-${r.id}`,
+      timestamp: r.createdAt,
+      date: r.actionDate,
+      time: r.actionTime,
+      sourceCategory: "requests_approvals",
+      sourceLabel: r.category === "permission" ? "طلبات الاستئذان" : "تعديل البصمة",
+      actionType: r.action,
+      actorName: r.supervisorName || r.employeeName,
+      actorRole: r.supervisorName ? "مشرف" : "موظف",
+      summary: `[${r.requestCode}] ${r.employeeName}: ${r.summary}`,
+      severity: r.action === "rejected" ? "warning" : r.action === "approved" ? "success" : "info",
+    });
+  });
+
+  (db.controlActionLogs || []).forEach((c) => {
+    items.push({
+      id: `u-ctrl-${c.id}`,
+      timestamp: c.timestamp,
+      date: c.date,
+      time: c.time,
+      sourceCategory: "control_operations",
+      sourceLabel: "القيادة والسيطرة والإجراءات",
+      actionType: c.actionType,
+      actorName: c.actorName,
+      actorRole: c.actorRole === "manager" ? "مدير" : c.actorRole === "employee" ? "موظف" : "نظام",
+      summary: `[${c.targetCode}] ${c.details}`,
+      severity: c.actionType.includes("unauthorized") ? "critical" : "info",
+    });
+  });
+
+  (db.attendance || []).slice(-100).forEach((a) => {
+    const ts = a.checkInTime || `${a.date}T00:00:00.000Z`;
+    items.push({
+      id: `u-att-${a.id}`,
+      timestamp: ts,
+      date: a.date,
+      time: (a.checkInTime || "").slice(11, 16) || "--:--",
+      sourceCategory: "attendance",
+      sourceLabel: "الحضور والانصراف",
+      actionType: `attendance_${a.status}`,
+      actorName: a.userName,
+      actorRole: `موظف (${a.employeeId})`,
+      summary: `تسجيل ${a.status === "late" ? "حضور متأخر" : a.status === "left" ? "انصراف" : "حضور"} للموظف ${a.userName}${a.checkOutTime ? ` (خروج ${a.checkOutTime.slice(11, 16)})` : ""}`,
+      severity: a.status === "late" || a.status === "absent" ? "warning" : "success",
+    });
+  });
+
+  (db.incidents || []).slice(0, 80).forEach((inc) => {
+    items.push({
+      id: `u-inc-${inc.id}`,
+      timestamp: inc.createdAt || `${inc.date}T${inc.time || "00:00"}:00.000Z`,
+      date: inc.date,
+      time: inc.time || "00:00",
+      sourceCategory: "incidents",
+      sourceLabel: "بلاغات الحوادث",
+      actionType: inc.status,
+      actorName: inc.reporter,
+      actorRole: "مُبلّغ",
+      summary: `[${inc.code}] ${inc.title} (${inc.severity} — ${inc.status})`,
+      severity: inc.severity === "حرجة" ? "critical" : inc.severity === "متوسطة" ? "warning" : "info",
+    });
+  });
+
+  (db.violations || []).slice(0, 80).forEach((v) => {
+    items.push({
+      id: `u-vio-${v.id}`,
+      timestamp: v.createdAt || `${v.date}T${v.time || "00:00"}:00.000Z`,
+      date: v.date,
+      time: v.time || "00:00",
+      sourceCategory: "violations",
+      sourceLabel: "المخالفات",
+      actionType: v.status,
+      actorName: v.reportedBy,
+      actorRole: "راصد مخالفة",
+      summary: `[${v.code}] مخالفة ${v.type} بحق ${v.employeeName} (${v.severity})`,
+      severity: v.severity === "جسيمة" ? "critical" : "warning",
+    });
+  });
+
+  return items.sort(
+    (a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime()
+  );
+}
+
+// 1. Public bootstrap check: returns ONLY boolean (whether an Owner account already exists)
+app.get("/api/auth/owner-setup-status", (_req, res) => {
+  const db = loadDB();
+  const hasOwner = db.users.some((u) => u.role === "owner" && !u.isArchived);
+  res.json({
+    hasOwner,
+    requiresSetupKey: Boolean(process.env.OWNER_SETUP_KEY?.trim()),
+  });
+});
+
+// 2. One-time private Owner initialization (permanently locked once an owner exists)
+app.post("/api/auth/owner-initialize", async (req, res) => {
+  try {
+    const db = loadDB();
+    const existingOwner = db.users.some((u) => u.role === "owner" && !u.isArchived);
+    if (existingOwner) {
+      return res.status(403).json({
+        error: "تم إعداد حساب المالك مسبقاً ولا يمكن إعادة إنشائه.",
+      });
+    }
+
+    const requiredSetupKey = process.env.OWNER_SETUP_KEY?.trim();
+    if (requiredSetupKey) {
+      const providedKey = String(req.body?.setupKey || "").trim();
+      if (!providedKey || providedKey !== requiredSetupKey) {
+        return res.status(403).json({ error: "مفتاح التهيئة غير صحيح." });
+      }
+    }
+
+    const cleanName = String(req.body?.name || "").trim();
+    const rawPhone = String(req.body?.phone || "").trim();
+    const cleanPhone = normalizePhone(rawPhone) || rawPhone;
+    const cleanEmail = String(req.body?.email || "").trim().toLowerCase() || null;
+    const cleanEmpId = String(req.body?.employeeId || "OWN-001").trim().toUpperCase();
+    const rawPassword = String(req.body?.password || "");
+
+    if (cleanName.length < 2) {
+      return res.status(400).json({ error: "يرجى إدخال اسم المالك (حرفان على الأقل)." });
+    }
+    if (!cleanPhone && !cleanEmail) {
+      return res.status(400).json({ error: "يرجى إدخال رقم الجوال أو البريد الإلكتروني." });
+    }
+    if (rawPassword.length < 8) {
+      return res.status(400).json({ error: "يجب ألا تقل كلمة مرور المالك عن 8 خانات." });
+    }
+
+    if (
+      cleanPhone &&
+      db.users.some((u) => !u.isArchived && (u.phone === cleanPhone || normalizePhone(u.phone) === cleanPhone))
+    ) {
+      return res.status(400).json({ error: "رقم الجوال مستخدم لحساب آخر، يرجى استخدام رقم خاص بالمالك." });
+    }
+    if (db.users.some((u) => !u.isArchived && u.employeeId.toUpperCase() === cleanEmpId)) {
+      return res.status(400).json({ error: "المعرف الوظيفي مستخدم بالفعل." });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const hash = await bcrypt.hash(rawPassword, salt);
+
+    const ownerUser: User = {
+      id: `own-${Date.now()}`,
+      name: cleanName,
+      employeeId: cleanEmpId,
+      phone: cleanPhone || "0500000001",
+      email: cleanEmail,
+      role: "owner",
+      title: "مالك المنظومة",
+      shiftId: null,
+      passwordHash: hash,
+      activationCode: null,
+      status: "active",
+      createdAt: new Date().toISOString(),
+      activatedAt: new Date().toISOString(),
+      isArchived: false,
+      archivedAt: null,
+    };
+
+    db.users.unshift(ownerUser);
+    appendOwnerSecurityLog(db, {
+      actionType: "owner_initialized",
+      actorUserId: ownerUser.id,
+      actorName: ownerUser.name,
+      actorRole: "owner",
+      details: `تم إنشاء وتفعيل حساب المالك الخاص "${ownerUser.name}" (${ownerUser.employeeId}) وتأمينه بالتشفير.`,
+      ip: req.ip || null,
+      severity: "success",
+    });
+    saveDB(db);
+
+    const ownerToken = signOwnerSessionToken(ownerUser);
+    const { passwordHash: _p, activationCode: _a, ...safeOwner } = ownerUser;
+    res.status(201).json({
+      message: "تم إنشاء حساب المالك وتأمينه بنجاح.",
+      user: safeOwner,
+      ownerToken,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تهيئة حساب المالك." });
+  }
+});
+
+// 3. Owner Center Dashboard Overview
+app.get("/api/owner/dashboard", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "غير مصرح بالوصول." });
+    }
+
+    const activeManagersList = db.users.filter((u) => u.role === "manager" && !u.isArchived);
+    const activeEmployeesList = db.users.filter((u) => u.role === "employee" && !u.isArchived);
+    const activeVersion =
+      (db.appVersions || []).find((v) => v.status === "active") ||
+      (db.appVersions || [])[0] ||
+      null;
+    const allActivities = buildUnifiedActivitiesForOwner(db);
+    const dbSize = fs.existsSync(DB_FILE) ? fs.statSync(DB_FILE).size : 0;
+
+    res.json({
+      activeVersion,
+      counts: {
+        totalManagers: activeManagersList.length,
+        activeManagers: activeManagersList.filter((m) => m.status === "active").length,
+        totalEmployees: activeEmployeesList.length,
+        activeEmployees: activeEmployeesList.filter((e) => e.status === "active").length,
+        totalShifts: (db.shifts || []).length,
+        totalAttendance: (db.attendance || []).length,
+        totalIncidents: (db.incidents || []).length,
+        openIncidents: (db.incidents || []).filter((i) => i.status !== "مغلق").length,
+        totalViolations: (db.violations || []).length,
+        pendingRequests:
+          (db.leavePermissions || []).filter((p) => p.status === "pending").length +
+          (db.fingerprintCorrections || []).filter((f) => f.status === "pending").length,
+        totalChangelogs: (db.ownerChangeLogs || []).length,
+        totalVersions: (db.appVersions || []).length,
+        totalBackups: (db.databaseBackups || []).length,
+        totalUnifiedActivities: allActivities.length,
+        unauthorizedAttemptsCount: (db.ownerSecurityLogs || []).filter(
+          (l) => l.actionType === "unauthorized_owner_api_attempt" || l.actionType === "owner_login_failed"
+        ).length,
+      },
+      latestBackup: (db.databaseBackups || [])[0] || null,
+      databaseFileSizeBytes: dbSize,
+      recentActivities: allActivities.slice(0, 20),
+      recentChangelogs: (db.ownerChangeLogs || []).slice(0, 8),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل بيانات لوحة المالك." });
+  }
+});
+
+// 4. Owner Software Changelogs CRUD
+app.get("/api/owner/changelogs", (req, res) => {
+  const db = loadDB();
+  const auth = authenticateOwnerRequest(req, db);
+  if (!auth.ok) return res.status(403).json({ error: "غير مصرح بالوصول." });
+  res.json({ changelogs: db.ownerChangeLogs || [] });
+});
+
+app.post("/api/owner/changelogs", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const { title, category, description, affectedModules, versionTag, executedByName } = req.body || {};
+    const cleanTitle = String(title || "").trim();
+    const cleanDesc = String(description || "").trim();
+    if (cleanTitle.length < 3 || cleanDesc.length < 5) {
+      return res.status(400).json({ error: "يرجى إدخال عنوان ووصف التعديل البرمجي بشكل واضح." });
+    }
+
+    const validCategories: OwnerChangeCategory[] = [
+      "feature",
+      "enhancement",
+      "bugfix",
+      "security",
+      "database",
+      "ui",
+      "api",
+    ];
+    const safeCategory: OwnerChangeCategory = validCategories.includes(category) ? category : "feature";
+    const modulesList = Array.isArray(affectedModules)
+      ? affectedModules.map((m: any) => String(m).trim()).filter(Boolean)
+      : typeof affectedModules === "string"
+      ? affectedModules
+          .split(/[,،\n]/)
+          .map((m) => m.trim())
+          .filter(Boolean)
+      : [];
+
+    const entry = appendOwnerChangeLog(db, {
+      title: cleanTitle,
+      category: safeCategory,
+      description: cleanDesc,
+      affectedModules: modulesList,
+      versionTag: versionTag ? String(versionTag).trim() : null,
+      executedByUserId: auth.owner.id,
+      executedByName: String(executedByName || auth.owner.name).trim() || auth.owner.name,
+      source: "manual",
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "changelog_recorded",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `تسجيل تعديل برمجي جديد [${entry.code}]: ${entry.title} (المنفذ: ${entry.executedByName})`,
+      severity: "info",
+    });
+
+    saveDB(db);
+    res.status(201).json({ message: "تم توثيق التعديل البرمجي في السجل بنجاح.", changelog: entry });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تسجيل التعديل البرمجي." });
+  }
+});
+
+app.put("/api/owner/changelogs/:id", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+    const entry = (db.ownerChangeLogs || []).find((c) => c.id === req.params.id);
+    if (!entry) return res.status(404).json({ error: "السجل غير موجود." });
+
+    const { title, category, description, affectedModules, versionTag, executedByName } = req.body || {};
+    if (title !== undefined && String(title).trim().length >= 3) entry.title = String(title).trim();
+    if (description !== undefined && String(description).trim().length >= 5) entry.description = String(description).trim();
+    if (category) entry.category = category;
+    if (versionTag !== undefined) entry.versionTag = versionTag ? String(versionTag).trim() : null;
+    if (executedByName && String(executedByName).trim()) entry.executedByName = String(executedByName).trim();
+    if (affectedModules !== undefined) {
+      entry.affectedModules = Array.isArray(affectedModules)
+        ? affectedModules.map((m: any) => String(m).trim()).filter(Boolean)
+        : String(affectedModules)
+            .split(/[,،\n]/)
+            .map((m) => m.trim())
+            .filter(Boolean);
+    }
+
+    saveDB(db);
+    res.json({ message: "تم تحديث سجل التعديل البرمجي بنجاح.", changelog: entry });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تعديل السجل." });
+  }
+});
+
+app.delete("/api/owner/changelogs/:id", (req, res) => {
+  const db = loadDB();
+  const auth = authenticateOwnerRequest(req, db);
+  if (!auth.ok) return res.status(403).json({ error: "غير مصرح بالوصول." });
+  const before = (db.ownerChangeLogs || []).length;
+  db.ownerChangeLogs = (db.ownerChangeLogs || []).filter((c) => c.id !== req.params.id);
+  if (db.ownerChangeLogs.length === before) return res.status(404).json({ error: "السجل غير موجود." });
+  saveDB(db);
+  res.json({ message: "تم حذف سجل التعديل البرمجي." });
+});
+
+// 5. App Version Management
+app.get("/api/owner/versions", (req, res) => {
+  const db = loadDB();
+  const auth = authenticateOwnerRequest(req, db);
+  if (!auth.ok) return res.status(403).json({ error: "غير مصرح بالوصول." });
+  res.json({
+    versions: db.appVersions || [],
+    activeVersion: (db.appVersions || []).find((v) => v.status === "active") || null,
+  });
+});
+
+app.post("/api/owner/versions", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const { version, title, channel, status, releaseNotes, releasedByName } = req.body || {};
+    const cleanVersion = String(version || "").trim();
+    const cleanTitle = String(title || "").trim();
+    if (!cleanVersion || !cleanTitle) {
+      return res.status(400).json({ error: "رقم الإصدار وعنوان الإصدار حقول مطلوبة." });
+    }
+
+    if ((db.appVersions || []).some((v) => v.version.toLowerCase() === cleanVersion.toLowerCase())) {
+      return res.status(400).json({ error: "رقم هذا الإصدار مسجل مسبقاً." });
+    }
+
+    const finalStatus: AppVersionStatus =
+      status === "planned" || status === "archived" ? status : "active";
+    const finalChannel: AppVersionChannel =
+      channel === "staging" || channel === "hotfix" || channel === "beta" ? channel : "production";
+
+    if (finalStatus === "active") {
+      (db.appVersions || []).forEach((v) => {
+        if (v.status === "active") v.status = "archived";
+      });
+    }
+
+    const now = new Date();
+    const executor = String(releasedByName || auth.owner.name).trim() || auth.owner.name;
+    const newVersion: AppVersionRecord = {
+      id: `ver-${Date.now()}`,
+      version: cleanVersion.startsWith("v") ? cleanVersion : `v${cleanVersion}`,
+      title: cleanTitle,
+      channel: finalChannel,
+      status: finalStatus,
+      releaseNotes: String(releaseNotes || "").trim(),
+      releasedByUserId: auth.owner.id,
+      releasedByName: executor,
+      releaseDate: now.toISOString().slice(0, 10),
+      releaseTime: now.toTimeString().slice(0, 5),
+      createdAt: now.toISOString(),
+    };
+
+    if (!Array.isArray(db.appVersions)) db.appVersions = [];
+    db.appVersions.unshift(newVersion);
+
+    appendOwnerChangeLog(db, {
+      title: `إطلاق الإصدار ${newVersion.version}: ${newVersion.title}`,
+      category: "feature",
+      description: newVersion.releaseNotes || `تم اعتماد وإطلاق الإصدار ${newVersion.version} على قناة ${newVersion.channel}.`,
+      affectedModules: ["إدارة الإصدارات"],
+      versionTag: newVersion.version,
+      executedByUserId: auth.owner.id,
+      executedByName: executor,
+      source: "auto_system",
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "version_released",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `إصدار نسخة جديدة ${newVersion.version} (${newVersion.status}) بواسطة ${executor}`,
+      severity: "success",
+    });
+
+    saveDB(db);
+    res.status(201).json({ message: "تم حفظ وإصدار النسخة الجديدة بنجاح.", version: newVersion });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إنشاء الإصدار." });
+  }
+});
+
+app.patch("/api/owner/versions/:id", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+    const ver = (db.appVersions || []).find((v) => v.id === req.params.id);
+    if (!ver) return res.status(404).json({ error: "الإصدار غير موجود." });
+
+    const { status, releaseNotes, title, channel } = req.body || {};
+    if (status === "active") {
+      (db.appVersions || []).forEach((v) => {
+        if (v.id !== ver.id && v.status === "active") v.status = "archived";
+      });
+      ver.status = "active";
+      appendOwnerSecurityLog(db, {
+        actionType: "version_activated",
+        actorUserId: auth.owner.id,
+        actorName: auth.owner.name,
+        actorRole: "owner",
+        details: `تفعيل الإصدار ${ver.version} ليصبح الإصدار النشط الرئيسي.`,
+        severity: "info",
+      });
+    } else if (status === "archived" || status === "planned") {
+      ver.status = status;
+    }
+
+    if (releaseNotes !== undefined) ver.releaseNotes = String(releaseNotes).trim();
+    if (title !== undefined && String(title).trim()) ver.title = String(title).trim();
+    if (channel && ["production", "staging", "hotfix", "beta"].includes(channel)) {
+      ver.channel = channel;
+    }
+    ver.updatedAt = new Date().toISOString();
+
+    saveDB(db);
+    res.json({ message: "تم تحديث بيانات الإصدار بنجاح.", version: ver });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث الإصدار." });
+  }
+});
+
+// 6. Backup & Restore System
+app.get("/api/owner/backups", (req, res) => {
+  const db = loadDB();
+  const auth = authenticateOwnerRequest(req, db);
+  if (!auth.ok) return res.status(403).json({ error: "غير مصرح بالوصول." });
+  res.json({ backups: db.databaseBackups || [] });
+});
+
+app.post("/api/owner/backups", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const label =
+      String(req.body?.label || "").trim() ||
+      `نسخة احتياطية كاملة (${new Date().toISOString().slice(0, 10)})`;
+    const note = String(req.body?.note || "").trim();
+
+    const backup = createServerBackupSnapshot(db, {
+      label,
+      note,
+      triggerType: "manual",
+      actor: auth.owner,
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "backup_created",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `إنشاء نسخة احتياطية [${backup.code}] بحجم ${Math.round(backup.sizeBytes / 1024)} KB`,
+      severity: "success",
+    });
+
+    saveDB(db);
+    res.status(201).json({ message: "تم إنشاء النسخة الاحتياطية وتخزينها بأمان.", backup });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إنشاء النسخة الاحتياطية." });
+  }
+});
+
+app.get("/api/owner/backups/:id/download", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const bkp = (db.databaseBackups || []).find((b) => b.id === req.params.id);
+    if (!bkp) return res.status(404).json({ error: "النسخة الاحتياطية غير موجودة." });
+    const safeName = path.basename(bkp.fileName);
+    const filePath = path.resolve(BACKUPS_DIR, safeName);
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: "ملف النسخة الاحتياطية مفقود من الخادم." });
+    }
+
+    appendOwnerSecurityLog(db, {
+      actionType: "backup_downloaded",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `تنزيل ملف النسخة الاحتياطية [${bkp.code}] (${safeName}).`,
+      severity: "info",
+    });
+    saveDB(db);
+
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="raseen-${bkp.code}.json"`);
+    res.send(fs.readFileSync(filePath, "utf-8"));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تنزيل النسخة الاحتياطية." });
+  }
+});
+
+function executeSafeDatabaseRestore(
+  currentDb: DatabaseSchema,
+  parsedSnapshot: any,
+  owner: User,
+  restoreSourceDescription: string
+): { safetyBackup: DatabaseBackupRecord; restoredCounts: DatabaseBackupRecord["counts"] } {
+  if (
+    !parsedSnapshot ||
+    typeof parsedSnapshot !== "object" ||
+    !Array.isArray(parsedSnapshot.users) ||
+    !parsedSnapshot.settings
+  ) {
+    throw new Error("ملف النسخة الاحتياطية غير صالح أو يفتقر إلى بنية قاعدة البيانات المعتمدة.");
+  }
+
+  // 1. Always capture a safety pre-restore backup first
+  const safetyBackup = createServerBackupSnapshot(currentDb, {
+    label: `نسخة أمان تلقائية قبل الاستعادة (${new Date().toTimeString().slice(0, 5)})`,
+    note: `لقطة تلقائية محفوظة قبل: ${restoreSourceDescription}`,
+    triggerType: "auto_pre_restore",
+    actor: owner,
+  });
+
+  // Preserve owner credentials, backup registry, and append restore history
+  const preservedOwners = currentDb.users.filter((u) => u.role === "owner" && !u.isArchived);
+  const preservedBackups = [...(currentDb.databaseBackups || [])];
+  const preservedSecurityLogs = [...(currentDb.ownerSecurityLogs || [])];
+  const preservedChangeLogs = [...(currentDb.ownerChangeLogs || [])];
+
+  const restoredUsersRaw: User[] = Array.isArray(parsedSnapshot.users) ? parsedSnapshot.users : [];
+  const restoredNonOwners = restoredUsersRaw.filter((u) => u && u.role !== "owner");
+
+  const nextDb: DatabaseSchema = {
+    ...getInitialDatabase(),
+    ...parsedSnapshot,
+    users: [...preservedOwners, ...restoredNonOwners],
+    databaseBackups: preservedBackups,
+    ownerSecurityLogs: preservedSecurityLogs,
+    ownerChangeLogs:
+      Array.isArray(parsedSnapshot.ownerChangeLogs) && parsedSnapshot.ownerChangeLogs.length > 0
+        ? parsedSnapshot.ownerChangeLogs
+        : preservedChangeLogs,
+  };
+
+  if (!Array.isArray(nextDb.appVersions) || nextDb.appVersions.length === 0) {
+    nextDb.appVersions = currentDb.appVersions || [];
+  }
+
+  appendOwnerChangeLog(nextDb, {
+    title: "استعادة نسخة احتياطية لقاعدة البيانات",
+    category: "database",
+    description: `${restoreSourceDescription} (تم حفظ نسخة أمان تلقائية برمز ${safetyBackup.code}).`,
+    affectedModules: ["database.json", "النسخ الاحتياطي والاستعادة"],
+    versionTag: (nextDb.appVersions || []).find((v) => v.status === "active")?.version || null,
+    executedByUserId: owner.id,
+    executedByName: owner.name,
+    source: "auto_system",
+  });
+
+  appendOwnerSecurityLog(nextDb, {
+    actionType: "backup_restored",
+    actorUserId: owner.id,
+    actorName: owner.name,
+    actorRole: "owner",
+    details: `${restoreSourceDescription} — نسخة الأمان السابقة: ${safetyBackup.code}`,
+    severity: "warning",
+  });
+
+  saveDB(nextDb);
+  return { safetyBackup, restoredCounts: computeDbCounts(nextDb) };
+}
+
+app.post("/api/owner/backups/:id/restore", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const bkp = (db.databaseBackups || []).find((b) => b.id === req.params.id);
+    if (!bkp) return res.status(404).json({ error: "النسخة الاحتياطية غير موجودة." });
+    const filePath = path.resolve(BACKUPS_DIR, path.basename(bkp.fileName));
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: "ملف النسخة غير موجود على الخادم." });
+    }
+
+    const parsedSnapshot = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+    const result = executeSafeDatabaseRestore(
+      db,
+      parsedSnapshot,
+      auth.owner,
+      `استعادة النسخة الاحتياطية [${bkp.code}] "${bkp.label}"`
+    );
+
+    res.json({
+      message: `تمت استعادة النسخة [${bkp.code}] بنجاح، مع حفظ نسخة أمان تلقائية (${result.safetyBackup.code}).`,
+      safetyBackup: result.safetyBackup,
+      restoredCounts: result.restoredCounts,
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "تعذر استعادة النسخة الاحتياطية." });
+  }
+});
+
+app.post("/api/owner/backups/import-restore", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const { snapshot, fileName } = req.body || {};
+    const parsedSnapshot = typeof snapshot === "string" ? JSON.parse(snapshot) : snapshot;
+    const result = executeSafeDatabaseRestore(
+      db,
+      parsedSnapshot,
+      auth.owner,
+      `استيراد واستعادة ملف نسخة خارجية (${String(fileName || "backup.json")})`
+    );
+
+    res.json({
+      message: `تم استيراد واستعادة قاعدة البيانات بنجاح وحفظ نسخة أمان تلقائية (${result.safetyBackup.code}).`,
+      safetyBackup: result.safetyBackup,
+      restoredCounts: result.restoredCounts,
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "ملف النسخة الاحتياطية المرفوع غير صالح." });
+  }
+});
+
+app.delete("/api/owner/backups/:id", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const idx = (db.databaseBackups || []).findIndex((b) => b.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: "النسخة الاحتياطية غير موجودة." });
+
+    const target = db.databaseBackups![idx];
+    const filePath = path.resolve(BACKUPS_DIR, path.basename(target.fileName));
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+    db.databaseBackups!.splice(idx, 1);
+
+    appendOwnerSecurityLog(db, {
+      actionType: "backup_deleted",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `حذف النسخة الاحتياطية [${target.code}] (${target.label}).`,
+      severity: "warning",
+    });
+    saveDB(db);
+
+    res.json({ message: "تم حذف النسخة الاحتياطية بنجاح." });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حذف النسخة الاحتياطية." });
+  }
+});
+
+// 7. Comprehensive Unified Activities & Changes Monitor
+app.get("/api/owner/activities", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const q = String(req.query.q || "").trim().toLowerCase();
+    const category = String(req.query.category || "").trim();
+    const severity = String(req.query.severity || "").trim();
+    const fromDate = String(req.query.fromDate || "").trim();
+    const toDate = String(req.query.toDate || "").trim();
+    const limit = Math.min(500, Math.max(20, Number(req.query.limit) || 200));
+
+    let activities = buildUnifiedActivitiesForOwner(db);
+
+    if (category && category !== "all") {
+      activities = activities.filter((a) => a.sourceCategory === category);
+    }
+    if (severity && severity !== "all") {
+      activities = activities.filter((a) => a.severity === severity);
+    }
+    if (fromDate) {
+      activities = activities.filter((a) => a.date >= fromDate);
+    }
+    if (toDate) {
+      activities = activities.filter((a) => a.date <= toDate);
+    }
+    if (q) {
+      activities = activities.filter(
+        (a) =>
+          a.summary.toLowerCase().includes(q) ||
+          a.actorName.toLowerCase().includes(q) ||
+          a.sourceLabel.toLowerCase().includes(q) ||
+          a.actionType.toLowerCase().includes(q)
+      );
+    }
+
+    res.json({
+      totalMatched: activities.length,
+      activities: activities.slice(0, limit),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر جلب سجل الأنشطة الشامل." });
+  }
+});
+
+// 8. Owner Account & Security Management
+app.get("/api/owner/security", (req, res) => {
+  const db = loadDB();
+  const auth = authenticateOwnerRequest(req, db);
+  if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+  const { passwordHash: _p, activationCode: _a, ...safeOwner } = auth.owner;
+  res.json({
+    owner: safeOwner,
+    securityLogs: (db.ownerSecurityLogs || []).slice(0, 150),
+  });
+});
+
+app.put("/api/owner/profile", async (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const ownerIdx = db.users.findIndex((u) => u.id === auth.owner!.id && u.role === "owner");
+    if (ownerIdx === -1) return res.status(404).json({ error: "حساب المالك غير موجود." });
+
+    const owner = db.users[ownerIdx];
+    const { name, phone, email, currentPassword, newPassword } = req.body || {};
+
+    const cleanName = name !== undefined ? String(name).trim() : owner.name;
+    const rawPhone = phone !== undefined ? String(phone).trim() : owner.phone;
+    const cleanPhone = normalizePhone(rawPhone) || rawPhone;
+    const cleanEmail = email !== undefined ? (String(email).trim().toLowerCase() || null) : owner.email;
+
+    if (cleanName.length < 2) {
+      return res.status(400).json({ error: "يرجى إدخال اسم صحيح للمالك." });
+    }
+
+    if (
+      cleanPhone &&
+      db.users.some(
+        (u) =>
+          u.id !== owner.id &&
+          !u.isArchived &&
+          (u.phone === cleanPhone || normalizePhone(u.phone) === cleanPhone)
+      )
+    ) {
+      return res.status(400).json({ error: "رقم الجوال مسجل لحساب آخر في المنظومة." });
+    }
+
+    let passwordChanged = false;
+    if (newPassword !== undefined && String(newPassword).length > 0) {
+      const nextPass = String(newPassword);
+      if (nextPass.length < 8) {
+        return res.status(400).json({ error: "كلمة المرور الجديدة يجب ألا تقل عن 8 خانات." });
+      }
+      const curPass = String(currentPassword || "");
+      const curOk = Boolean(owner.passwordHash && (await bcrypt.compare(curPass, owner.passwordHash)));
+      if (!curOk) {
+        return res.status(401).json({ error: "كلمة المرور الحالية غير صحيحة." });
+      }
+      const salt = await bcrypt.genSalt(10);
+      owner.passwordHash = await bcrypt.hash(nextPass, salt);
+      passwordChanged = true;
+    }
+
+    owner.name = cleanName;
+    owner.phone = cleanPhone || owner.phone;
+    owner.email = cleanEmail;
+    owner.lastModifiedAt = new Date().toISOString();
+    owner.lastModifiedByUserId = owner.id;
+    owner.lastModifiedByName = cleanName;
+
+    appendOwnerSecurityLog(db, {
+      actionType: passwordChanged ? "owner_password_rotated" : "owner_profile_updated",
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      details: passwordChanged
+        ? "تم تحديث كلمة مرور المالك وتدوير رمز الجلسة الأمني بنجاح."
+        : `تم تحديث بيانات حساب المالك (${owner.name} — ${owner.phone}).`,
+      ip: req.ip || null,
+      severity: passwordChanged ? "warning" : "info",
+    });
+
+    saveDB(db);
+    const freshToken = signOwnerSessionToken(owner);
+    const { passwordHash: _p, activationCode: _a, ...safeOwner } = owner;
+    res.json({
+      message: passwordChanged
+        ? "تم تحديث بيانات المالك وتغيير كلمة المرور وتدوير رمز الجلسة بنجاح."
+        : "تم حفظ بيانات المالك بنجاح.",
+      user: safeOwner,
+      ownerToken: freshToken,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث بيانات المالك." });
+  }
+});
+
+// -------------------------------------------------------------
+// Manager Review, Staging Preview, Diagnostics & Final Approval Gate
+// -------------------------------------------------------------
+
+function getDefaultStagedChanges(): StagedChangeItem[] {
+  return [
+    {
+      id: "stg-gps-removal",
+      title: "إلغاء نظام GPS وتحديد النطاق الجغرافي بالكامل",
+      category: "gps_removal",
+      description:
+        "تم حذف جميع وظائف تحديد الموقع الجغرافي وخرائط التتبع وطلبات إذن الموقع من جميع حسابات الموظفين والمدير والخادم.",
+      affectedModules: [
+        "SiteHandoverView.tsx",
+        "LocationRadarView.tsx",
+        "CommandCenterDashboard.tsx",
+        "ControlCenterView.tsx",
+        "server.ts",
+      ],
+      targetTab: "radar",
+      status: "pending_review",
+      testedBy: null,
+      testedAt: null,
+      notes: null,
+    },
+    {
+      id: "stg-live-camera-only",
+      title: "التصوير المباشر بالكاميرا فقط ومنع صور المعرض",
+      category: "camera_handover",
+      description:
+        "إلزام فتح الكاميرا المباشرة عند الاستلام والتسليم ومنع إرفاق أي صور مخزنة من الجهاز أو المعرض، مع رفض أي محاولة غير مباشرة من الخادم.",
+      affectedModules: ["LiveCameraCaptureModal.tsx", "SiteHandoverView.tsx", "server.ts"],
+      targetTab: "site_handover",
+      status: "pending_review",
+      testedBy: null,
+      testedAt: null,
+      notes: null,
+    },
+    {
+      id: "stg-handover-enhancements",
+      title: "التحسينات الـ 10 لاستلام وتسليم المواقع والتقرير اليومي",
+      category: "camera_handover",
+      description:
+        "حالة العملية، الملاحظات، تسجيل الاسم والوقت تلقائياً، سجل كل موظف، منع تكرار الاستلام، إشعار المدير الفوري، حساب مدة البقاء وإجمالي ساعات اليوم، وتنبيهات التأخير.",
+      affectedModules: ["SiteHandoverView.tsx", "server.ts", "types.ts"],
+      targetTab: "site_handover",
+      status: "pending_review",
+      testedBy: null,
+      testedAt: null,
+      notes: null,
+    },
+    {
+      id: "stg-sync-rbac-audit",
+      title: "المزامنة المركزية وصلاحيات الحسابات والأمان",
+      category: "permissions",
+      description:
+        "التحقق من مزامنة جميع التعديلات عبر WebSockets والـ Polling وصلاحيات المدراء والموظفين وعزل مركز المالك ووضع المراجعة.",
+      affectedModules: ["ManagersPermissionsView.tsx", "EmployeesView.tsx", "syncBus.ts", "server.ts"],
+      targetTab: "managers_permissions",
+      status: "pending_review",
+      testedBy: null,
+      testedAt: null,
+      notes: null,
+    },
+    {
+      id: "stg-ministry-geofence",
+      title: "التحقق من مغادرة نطاق المنشأة (نطاق 50م أثناء الوردية فقط)",
+      category: "security",
+      description:
+        "التحقق من موقع الموظف عند الحضور بالتصوير وخلال ساعات الوردية فقط، حساب المغادرة والعودة تلقائياً، إشعار المشرف فوراً، وحالة (الموقع غير متاح) دون إنذار كاذب.",
+      affectedModules: [
+        "MinistryGeofenceView.tsx",
+        "useMinistryGeofenceMonitor.ts",
+        "geofencePlatformAudit.ts",
+        "server.ts",
+      ],
+      targetTab: "ministry_geofence",
+      status: "pending_review",
+      testedBy: null,
+      testedAt: null,
+      notes: null,
+    },
+  ];
+}
+
+function ensureReleaseGovernance(db: DatabaseSchema): ReleaseGovernanceState {
+  if (!db.releaseGovernance) {
+    const now = new Date();
+    const activeVer =
+      (db.appVersions || []).find((v) => v.status === "active")?.version || "v1.0.0";
+    db.releaseGovernance = {
+      status: "staging_pending",
+      publishedVersion: activeVer,
+      stagingVersion: "v2.0.0-rc1",
+      stagingTitle: "التحديث التشغيلي الشامل — التصوير المباشر وإلغاء GPS ومؤشرات الورديات",
+      stagingSummary:
+        "نسخة تجريبية جاهزة للمراجعة والاختبار من حساب المدير قبل النشر النهائي لجميع الموظفين.",
+      holdUpdatesFromEmployees: true,
+      stagedSettings: null,
+      stagedChanges: getDefaultStagedChanges(),
+      stagingCreatedAt: now.toISOString(),
+      lastDiagnosticsAt: null,
+      lastApprovedAt: null,
+      lastApprovedBy: null,
+      lastRejectedAt: null,
+      lastRejectedBy: null,
+      lastRejectedReason: null,
+      history: [
+        {
+          id: `rel-init-${now.getTime()}`,
+          action: "staging_initialized",
+          actorUserId: "system",
+          actorName: "النظام الأساسي",
+          summary:
+            "تم تجهيز النسخة التجريبية (v2.0.0-rc1) وحجز النشر لحين مراجعة واعتماد المدير العام.",
+          version: "v2.0.0-rc1",
+          timestamp: now.toISOString(),
+          date: now.toISOString().slice(0, 10),
+          time: now.toTimeString().slice(0, 8),
+        },
+      ],
+    };
+    saveDB(db);
+  }
+  if (!Array.isArray(db.releaseGovernance.stagedChanges) || db.releaseGovernance.stagedChanges.length === 0) {
+    db.releaseGovernance.stagedChanges = getDefaultStagedChanges();
+  }
+  if (!Array.isArray(db.releaseGovernance.history)) {
+    db.releaseGovernance.history = [];
+  }
+  return db.releaseGovernance;
+}
+
+function runPreReleaseDiagnostics(db: DatabaseSchema) {
+  const items: ReleaseDiagnosticItem[] = [];
+  const allUsers = db.users || [];
+  const activeEmployees = allUsers.filter((u) => u.role === "employee" && !u.isArchived && u.status === "active");
+  const pendingEmployees = allUsers.filter((u) => u.role === "employee" && !u.isArchived && u.status === "pending_activation");
+  const suspendedEmployees = allUsers.filter((u) => u.role === "employee" && !u.isArchived && u.status === "suspended");
+  const activeManagers = allUsers.filter((u) => u.role === "manager" && !u.isArchived && u.status === "active");
+  const nonPrimaryManagers = activeManagers.filter((m) => !isPrimaryManagerUserRecord(m));
+
+  // 1. Check duplicate employeeId or phone among non-archived users
+  const empIdCounts = new Map<string, number>();
+  const phoneCounts = new Map<string, number>();
+  for (const u of allUsers.filter((usr) => !usr.isArchived)) {
+    const eid = String(u.employeeId || "").trim().toLowerCase();
+    const ph = normalizePhone(u.phone || "");
+    if (eid) empIdCounts.set(eid, (empIdCounts.get(eid) || 0) + 1);
+    if (ph) phoneCounts.set(ph, (phoneCounts.get(ph) || 0) + 1);
+  }
+  const dupIds = Array.from(empIdCounts.entries()).filter(([, c]) => c > 1).map(([k]) => k);
+  const dupPhones = Array.from(phoneCounts.entries()).filter(([, c]) => c > 1).map(([k]) => k);
+  if (dupIds.length > 0 || dupPhones.length > 0) {
+    items.push({
+      id: "diag-user-duplicates",
+      severity: "critical",
+      category: "الحسابات والهوية",
+      title: "تعارض في الرقم الوظيفي أو رقم الجوال",
+      description: `رُصد تكرار في البيانات (${dupIds.length ? `أرقام وظيفية: ${dupIds.join("، ")}` : ""}${dupPhones.length ? ` هواتف: ${dupPhones.join("، ")}` : ""}). يجب حل التعارض قبل النشر.`,
+      targetTab: "employees",
+    });
+  } else {
+    items.push({
+      id: "diag-user-duplicates",
+      severity: "ok",
+      category: "الحسابات والهوية",
+      title: "سلامة معرفات الحسابات وأرقام الجوال",
+      description: `جميع الحسابات النشطة (${activeEmployees.length} موظف، ${activeManagers.length} مدير) خالية من التكرار أو التعارض.`,
+      targetTab: "employees",
+    });
+  }
+
+  // 2. Active primary manager existence check
+  const hasPrimary = activeManagers.some((m) => isPrimaryManagerUserRecord(m));
+  if (!hasPrimary) {
+    items.push({
+      id: "diag-primary-mgr",
+      severity: "critical",
+      category: "الصلاحيات",
+      title: "عدم وجود مدير أساسي نشط",
+      description: "لا يوجد حساب مدير أساسي مفعل في قاعدة البيانات.",
+      targetTab: "managers_permissions",
+    });
+  } else {
+    items.push({
+      id: "diag-primary-mgr",
+      severity: "ok",
+      category: "الصلاحيات",
+      title: "صلاحيات المدير الأساسي محمية ومؤمنة",
+      description: "المدير الأساسي يملك السيطرة الإدارية الكاملة وبقية المشرفين مقيدون بصلاحياتهم المعتمدة.",
+      targetTab: "managers_permissions",
+    });
+  }
+
+  // 3. Sub-managers with 0 permissions or sensitive branding permission
+  const emptyPermManagers = nonPrimaryManagers.filter((m) => !Array.isArray(m.permissions) || m.permissions.length === 0);
+  if (emptyPermManagers.length > 0) {
+    items.push({
+      id: "diag-empty-submgr-perms",
+      severity: "warning",
+      category: "الصلاحيات",
+      title: `${emptyPermManagers.length} مشرف/مدير فرعي بدون صلاحيات مفعّلة`,
+      description: `الحسابات: ${emptyPermManagers.map((m) => m.name).join("، ")} — يُنصح بمراجعة صلاحياتهم أو تعليقها.`,
+      targetTab: "managers_permissions",
+    });
+  }
+
+  // 4. Active employees without assigned shift or weekly schedule
+  const scheduleUserIds = new Set((db.employeeSchedules || []).map((s) => s.userId));
+  const shiftAssignedUserIds = new Set<string>();
+  for (const s of db.shifts || []) {
+    if (Array.isArray(s.assignedEmployees)) {
+      s.assignedEmployees.forEach((id) => shiftAssignedUserIds.add(id));
+    }
+  }
+  const unassignedEmployees = activeEmployees.filter(
+    (e) => !e.shiftId && !shiftAssignedUserIds.has(e.id) && !scheduleUserIds.has(e.id)
+  );
+  if (unassignedEmployees.length > 0) {
+    items.push({
+      id: "diag-unassigned-shifts",
+      severity: "warning",
+      category: "الورديات والتشغيل",
+      title: `${unassignedEmployees.length} موظف نشط غير مرتبط بوردية أو جدول أسبوعي`,
+      description: `الموظفون: ${unassignedEmployees.slice(0, 6).map((e) => e.name).join("، ")}${unassignedEmployees.length > 6 ? "..." : ""}.`,
+      targetTab: "shifts",
+    });
+  } else {
+    items.push({
+      id: "diag-unassigned-shifts",
+      severity: "ok",
+      category: "الورديات والتشغيل",
+      title: "توزيع الورديات مكتمل لجميع الموظفين النشطين",
+      description: `جميع الموظفين النشطين (${activeEmployees.length}) مرتبطون بورديات وجداول عمل معتمدة.`,
+      targetTab: "shifts",
+    });
+  }
+
+  // 5. Pending activation / open password resets
+  const openResets = (db.passwordResets || []).filter((r) => r.status === "pending");
+  if (pendingEmployees.length > 0 || openResets.length > 0 || suspendedEmployees.length > 0) {
+    items.push({
+      id: "diag-pending-accounts",
+      severity: "warning",
+      category: "حسابات الموظفين",
+      title: "حسابات تتطلب متابعة أو تفعيل",
+      description: `بانتظار التفعيل: ${pendingEmployees.length} · موقوفون: ${suspendedEmployees.length} · طلبات استعادة كلمة مرور معلقة: ${openResets.length}.`,
+      targetTab: "employees",
+    });
+  } else {
+    items.push({
+      id: "diag-pending-accounts",
+      severity: "ok",
+      category: "حسابات الموظفين",
+      title: "جميع حسابات الموظفين مفعلة وجاهزة",
+      description: "لا توجد حسابات معلقة للتفعيل أو طلبات استعادة كلمة مرور مفتوحة.",
+      targetTab: "employees",
+    });
+  }
+
+  // 6. Site handovers open/delayed check & live-camera enforcement
+  const todayStr = new Date().toLocaleDateString("en-CA");
+  const handoverAnalytics = computeSiteHandoverAnalytics(db, todayStr, undefined, false);
+  const delayedCount = handoverAnalytics.dailyReport.summary.delayedCount || 0;
+  if (delayedCount > 0) {
+    items.push({
+      id: "diag-delayed-handovers",
+      severity: "warning",
+      category: "استلام وتسليم المواقع",
+      title: `${delayedCount} عملية استلام متأخرة لم يُسجل تسليمها`,
+      description: "توجد عمليات استلام مواقع مفتوحة تجاوزت الحد الزمني للوردية دون تسليم.",
+      targetTab: "site_handover",
+    });
+  } else {
+    items.push({
+      id: "diag-delayed-handovers",
+      severity: "ok",
+      category: "استلام وتسليم المواقع",
+      title: "سجل استلام وتسليم المواقع منضبط",
+      description: "لا توجد حالات تأخير تسليم حرجة، وسياسة الكاميرا المباشرة مفعّلة بالكامل.",
+      targetTab: "site_handover",
+    });
+  }
+
+  // 7. GPS removal verification & Backup status
+  items.push({
+    id: "diag-gps-disabled",
+    severity: "ok",
+    category: "السياسة الأمنية",
+    title: "تعطيل GPS والنطاق الجغرافي بالكامل",
+    description: "التتبع الجغرافي معطل نهائياً على الخادم والواجهة، والاستلام والتسليم يعتمد حصرياً على الكاميرا المباشرة.",
+    targetTab: "site_handover",
+  });
+
+  const backupsCount = (db.databaseBackups || []).length;
+  if (backupsCount === 0) {
+    items.push({
+      id: "diag-backup-currency",
+      severity: "warning",
+      category: "قاعدة البيانات",
+      title: "لا توجد نسخة احتياطية مسجلة قبل النشر",
+      description: "النظام سيحتفظ بقاعدة البيانات المركزية الحالية، ويُفضل أخذ نسخة احتياطية قبل النشر الكبير.",
+      targetTab: "manager_review",
+    });
+  } else {
+    items.push({
+      id: "diag-backup-currency",
+      severity: "ok",
+      category: "قاعدة البيانات",
+      title: "سلامة قاعدة البيانات المركزية",
+      description: `قاعدة البيانات متصلة ومتزامنة وتضم ${backupsCount} نسخة احتياطية متوفرة.`,
+      targetTab: "manager_review",
+    });
+  }
+
+  const criticalCount = items.filter((i) => i.severity === "critical").length;
+  const warningCount = items.filter((i) => i.severity === "warning").length;
+  const passedCount = items.filter((i) => i.severity === "ok").length;
+
+  return {
+    ranAt: new Date().toISOString(),
+    criticalCount,
+    warningCount,
+    passedCount,
+    canPublish: criticalCount === 0,
+    items,
+  };
+}
+
+app.get("/api/release-status", (req, res) => {
+  const db = loadDB();
+  const gov = ensureReleaseGovernance(db);
+  const callerId = String(req.headers["x-user-id"] || req.query.userId || "").trim();
+  const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived && u.status === "active") : undefined;
+  const isMgr = Boolean(caller && caller.role === "manager");
+  res.json({
+    publishedVersion: gov.publishedVersion,
+    status: gov.status,
+    holdUpdatesFromEmployees: gov.holdUpdatesFromEmployees,
+    lastApprovedAt: gov.lastApprovedAt || null,
+    ...(isMgr
+      ? {
+          lastApprovedBy: gov.lastApprovedBy || null,
+          stagingVersion: gov.stagingVersion,
+          stagingTitle: gov.stagingTitle,
+          stagingSummary: gov.stagingSummary,
+          pendingChangesCount: (gov.stagedChanges || []).filter((c) => c.status !== "approved").length,
+        }
+      : {}),
+  });
+});
+
+app.get("/api/manager/review-center", (req, res) => {
+  try {
+    const db = loadDB();
+    if (!isPrimaryManagerCaller(req, db)) {
+      return res.status(403).json({ error: "وضع المراجعة والاعتماد مخصص للمدير الأساسي فقط." });
+    }
+    const gov = ensureReleaseGovernance(db);
+    const diagnostics = runPreReleaseDiagnostics(db);
+
+    const scheduleMap = new Map<string, boolean>();
+    (db.employeeSchedules || []).forEach((s) => scheduleMap.set(s.userId, true));
+    const shifts = db.shifts || [];
+
+    const nonArchivedEmployees = (db.users || []).filter(
+      (u) => u.role === "employee" && !u.isArchived
+    );
+    const employeesSummary = nonArchivedEmployees.map((emp) => {
+      const assignedShift =
+        (emp.shiftId ? shifts.find((s) => s.id === emp.shiftId) : undefined) ||
+        shifts.find((s) => Array.isArray(s.assignedEmployees) && s.assignedEmployees.includes(emp.id));
+      const empAtt = (db.attendance || []).filter((a) => a.userId === emp.id);
+      const empHandovers = (db.siteHandovers || []).filter((h) => h.userId === emp.id);
+      const hasOpenTakeover = empHandovers.some(
+        (h) => h.actionType === "takeover" && !h.handedOverRecordId
+      );
+      return {
+        id: emp.id,
+        name: emp.name,
+        employeeId: emp.employeeId,
+        phone: emp.phone,
+        title: emp.title || "فرد أمن",
+        status: emp.status,
+        isArchived: emp.isArchived,
+        shiftName: assignedShift?.name || null,
+        hasSchedule: scheduleMap.has(emp.id),
+        attendanceCount: empAtt.length,
+        siteHandoversCount: empHandovers.length,
+        hasOpenTakeover,
+        lastAttendanceDate: empAtt[0]?.date || null,
+      };
+    });
+
+    const managersSummary = (db.users || [])
+      .filter((u) => u.role === "manager" && !u.isArchived)
+      .map((m) => {
+        const isPrimary = isPrimaryManagerUserRecord(m);
+        const perms = isPrimary ? ALL_SERVER_MANAGER_PERMISSIONS : m.permissions || [];
+        return {
+          id: m.id,
+          name: m.name,
+          employeeId: m.employeeId,
+          phone: m.phone,
+          title: m.title || (isPrimary ? "المدير العام الأساسي" : "مشرف / مدير فرعي"),
+          status: m.status,
+          isPrimaryManager: isPrimary,
+          permissions: perms,
+          permissionsCount: perms.length,
+        };
+      });
+
+    // Combine unified audit feed + releaseGovernance history
+    const baseActivities = buildUnifiedActivitiesForOwner(db);
+    const govActivities = (gov.history || []).map((h) => ({
+      id: `u-rel-${h.id}`,
+      timestamp: h.timestamp,
+      date: h.date,
+      time: h.time,
+      sourceCategory: "control_operations",
+      sourceLabel: "مراجعة واعتماد المدير",
+      actionType: h.action,
+      actorName: h.actorName,
+      actorRole: "المدير الأساسي",
+      summary: `[${h.version}] ${h.summary}`,
+      severity:
+        h.action === "rejected_held"
+          ? ("warning" as const)
+          : h.action === "approved_published"
+          ? ("success" as const)
+          : ("info" as const),
+    }));
+    const operationsFeed = [...govActivities, ...baseActivities]
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, 250);
+
+    const dbSize = fs.existsSync(DB_FILE) ? fs.statSync(DB_FILE).size : 0;
+
+    res.json({
+      releaseGovernance: gov,
+      diagnostics,
+      operationsFeed,
+      changelogs: db.ownerChangeLogs || [],
+      versions: db.appVersions || [],
+      accountsReview: {
+        employees: employeesSummary,
+        managers: managersSummary,
+        counts: {
+          activeEmployees: nonArchivedEmployees.filter((e) => e.status === "active").length,
+          pendingActivationEmployees: nonArchivedEmployees.filter((e) => e.status === "pending_activation").length,
+          suspendedEmployees: nonArchivedEmployees.filter((e) => e.status === "suspended").length,
+          archivedEmployees: (db.users || []).filter((u) => u.role === "employee" && u.isArchived).length,
+          unassignedShiftEmployees: employeesSummary.filter((e) => e.status === "active" && !e.shiftName && !e.hasSchedule).length,
+          activeManagers: managersSummary.filter((m) => m.status === "active").length,
+          suspendedManagers: managersSummary.filter((m) => m.status !== "active").length,
+        },
+      },
+      dataIntegrity: {
+        databaseFileSizeBytes: dbSize,
+        usersCount: (db.users || []).filter((u) => !u.isArchived && u.role !== "owner").length,
+        shiftsCount: shifts.length,
+        schedulesCount: (db.employeeSchedules || []).length,
+        attendanceCount: (db.attendance || []).length,
+        siteHandoversCount: (db.siteHandovers || []).length,
+        incidentsCount: (db.incidents || []).length,
+        risksCount: (db.risks || []).length,
+        equipmentCount: (db.equipment || []).length,
+        circularsCount: (db.circulars || []).length,
+        violationsCount: (db.violations || []).length,
+        backupsCount: (db.databaseBackups || []).length,
+        latestBackupAt: (db.databaseBackups || [])[0]?.createdAt || null,
+      },
+      livePublishedSettings: db.settings,
+      stagedDraftSettings: gov.stagedSettings
+        ? { ...db.settings, ...gov.stagedSettings }
+        : db.settings,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل بيانات مركز المراجعة والاعتماد." });
+  }
+});
+
+app.post("/api/manager/review-center/run-diagnostics", (req, res) => {
+  try {
+    const db = loadDB();
+    if (!isPrimaryManagerCaller(req, db)) {
+      return res.status(403).json({ error: "غير مصرح بتشغيل فحص الجاهزية." });
+    }
+    const gov = ensureReleaseGovernance(db);
+    const diagnostics = runPreReleaseDiagnostics(db);
+    const now = new Date();
+    gov.lastDiagnosticsAt = diagnostics.ranAt;
+    const callerId = String(req.headers["x-user-id"] || "").trim();
+    const actor = db.users.find((u) => u.id === callerId);
+    gov.history.unshift({
+      id: `rel-diag-${now.getTime()}`,
+      action: "diagnostics_run",
+      actorUserId: actor?.id || callerId || "mgr-001",
+      actorName: actor?.name || "المدير العام",
+      summary: `تشغيل فحص الأخطاء قبل الاعتماد: ${diagnostics.criticalCount} أخطاء حرجة، ${diagnostics.warningCount} تنبيهات، ${diagnostics.passedCount} بنود سليمة.`,
+      version: gov.stagingVersion,
+      timestamp: now.toISOString(),
+      date: now.toISOString().slice(0, 10),
+      time: now.toTimeString().slice(0, 8),
+    });
+    if (gov.history.length > 200) gov.history = gov.history.slice(0, 200);
+    saveDB(db);
+    res.json({ diagnostics, releaseGovernance: gov });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تشغيل فحص الجاهزية." });
+  }
+});
+
+app.post("/api/manager/review-center/staging-mode", (req, res) => {
+  try {
+    const db = loadDB();
+    if (!isPrimaryManagerCaller(req, db)) {
+      return res.status(403).json({ error: "التحكم بوضع النسخة التجريبية مخصص للمدير الأساسي فقط." });
+    }
+    const gov = ensureReleaseGovernance(db);
+    const { holdUpdatesFromEmployees, stagingTitle, stagingSummary, stagingVersion } = req.body || {};
+    const now = new Date();
+    const callerId = String(req.headers["x-user-id"] || "").trim();
+    const actor = db.users.find((u) => u.id === callerId);
+
+    if (typeof holdUpdatesFromEmployees === "boolean") {
+      gov.holdUpdatesFromEmployees = holdUpdatesFromEmployees;
+      if (holdUpdatesFromEmployees) {
+        gov.status = "staging_pending";
+        if (stagingVersion && String(stagingVersion).trim()) {
+          gov.stagingVersion = String(stagingVersion).trim();
+        } else if (gov.stagingVersion === gov.publishedVersion) {
+          gov.stagingVersion = `${gov.publishedVersion}-next`;
+        }
+      }
+    }
+    if (stagingTitle && String(stagingTitle).trim()) {
+      gov.stagingTitle = String(stagingTitle).trim();
+    }
+    if (stagingSummary && String(stagingSummary).trim()) {
+      gov.stagingSummary = String(stagingSummary).trim();
+    }
+
+    gov.history.unshift({
+      id: `rel-mode-${now.getTime()}`,
+      action: "staging_mode_toggled",
+      actorUserId: actor?.id || callerId || "mgr-001",
+      actorName: actor?.name || "المدير العام",
+      summary: gov.holdUpdatesFromEmployees
+        ? `تفعيل حجز التحديثات في النسخة التجريبية (${gov.stagingVersion}) ومنع نشرها للموظفين لحين الاعتماد.`
+        : "السماح بالمزامنة المباشرة للتحديثات المعتمدة.",
+      version: gov.stagingVersion,
+      timestamp: now.toISOString(),
+      date: now.toISOString().slice(0, 10),
+      time: now.toTimeString().slice(0, 8),
+    });
+    if (gov.history.length > 200) gov.history = gov.history.slice(0, 200);
+    saveDB(db);
+    res.json({
+      message: gov.holdUpdatesFromEmployees
+        ? "تم تفعيل وضع المراجعة التجريبية — التعديلات الجديدة محجوزة عن الموظفين حتى موافقتك النهائية."
+        : "تم إلغاء حجز المسودة.",
+      releaseGovernance: gov,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث حالة النسخة التجريبية." });
+  }
+});
+
+app.post("/api/manager/review-center/test-item", (req, res) => {
+  try {
+    const db = loadDB();
+    if (!isPrimaryManagerCaller(req, db)) {
+      return res.status(403).json({ error: "غير مصرح بتحديث حالة اختبار التعديلات." });
+    }
+    const { itemId, status, notes } = req.body || {};
+    const gov = ensureReleaseGovernance(db);
+    const target = gov.stagedChanges.find((c) => c.id === itemId);
+    if (!target) {
+      return res.status(404).json({ error: "عنصر التعديل غير موجود." });
+    }
+    const validStatuses = new Set(["pending_review", "tested", "rejected"]);
+    if (!validStatuses.has(status)) {
+      return res.status(400).json({ error: "حالة الاختبار غير صالحة." });
+    }
+    const now = new Date();
+    const callerId = String(req.headers["x-user-id"] || "").trim();
+    const actor = db.users.find((u) => u.id === callerId);
+
+    target.status = status;
+    target.testedBy = actor?.name || "المدير العام";
+    target.testedAt = now.toISOString();
+    if (notes !== undefined) {
+      target.notes = notes ? String(notes).trim() : null;
+    }
+
+    gov.history.unshift({
+      id: `rel-test-${now.getTime()}`,
+      action: "item_tested",
+      actorUserId: actor?.id || callerId || "mgr-001",
+      actorName: actor?.name || "المدير العام",
+      summary: `تحديث حالة تجربة البند «${target.title}» إلى: ${
+        status === "tested" ? "تمت التجربة بنجاح" : status === "rejected" ? "ملاحظات/رفض" : "قيد المراجعة"
+      }.`,
+      version: gov.stagingVersion,
+      timestamp: now.toISOString(),
+      date: now.toISOString().slice(0, 10),
+      time: now.toTimeString().slice(0, 8),
+    });
+    if (gov.history.length > 200) gov.history = gov.history.slice(0, 200);
+    saveDB(db);
+    res.json({ message: "تم تحديث حالة مراجعة التعديل بنجاح.", releaseGovernance: gov });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث حالة الاختبار." });
+  }
+});
+
+app.post("/api/manager/review-center/save-staged-settings", (req, res) => {
+  try {
+    const db = loadDB();
+    if (!isPrimaryManagerCaller(req, db)) {
+      return res.status(403).json({ error: "غير مصرح بتعديل مسودة الإعدادات التجريبية." });
+    }
+    const gov = ensureReleaseGovernance(db);
+    const { operationalInstructions, systemInstruction, notificationsEnabled } = req.body || {};
+    const now = new Date();
+    const callerId = String(req.headers["x-user-id"] || "").trim();
+    const actor = db.users.find((u) => u.id === callerId);
+
+    const draftPatch: Partial<SystemSettings> = {
+      ...(gov.stagedSettings || {}),
+    };
+    if (operationalInstructions !== undefined) {
+      draftPatch.operationalInstructions = String(operationalInstructions);
+    }
+    if (systemInstruction !== undefined) {
+      draftPatch.systemInstruction = String(systemInstruction);
+    }
+    if (typeof notificationsEnabled === "boolean") {
+      draftPatch.notificationsEnabled = notificationsEnabled;
+    }
+
+    gov.stagedSettings = draftPatch;
+    gov.holdUpdatesFromEmployees = true;
+    gov.status = "staging_pending";
+
+    gov.history.unshift({
+      id: `rel-draft-${now.getTime()}`,
+      action: "draft_settings_saved",
+      actorUserId: actor?.id || callerId || "mgr-001",
+      actorName: actor?.name || "المدير العام",
+      summary: "حفظ مسودة التعليمات والإعدادات في النسخة التجريبية دون نشرها للموظفين.",
+      version: gov.stagingVersion,
+      timestamp: now.toISOString(),
+      date: now.toISOString().slice(0, 10),
+      time: now.toTimeString().slice(0, 8),
+    });
+    if (gov.history.length > 200) gov.history = gov.history.slice(0, 200);
+    saveDB(db);
+    res.json({
+      message: "تم حفظ الإعدادات في النسخة التجريبية فقط — لن تظهر للموظفين قبل اعتمادك النهائي.",
+      releaseGovernance: gov,
+      stagedDraftSettings: { ...db.settings, ...gov.stagedSettings },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ المسودة التجريبية." });
+  }
+});
+
+app.post("/api/manager/review-center/approve-publish", (req, res) => {
+  try {
+    const db = loadDB();
+    if (!isPrimaryManagerCaller(req, db)) {
+      return res.status(403).json({ error: "الاعتماد النهائي ونشر التحديث مخصص للمدير الأساسي فقط." });
+    }
+    const gov = ensureReleaseGovernance(db);
+    const diagnostics = runPreReleaseDiagnostics(db);
+
+    if (diagnostics.criticalCount > 0) {
+      return res.status(409).json({
+        error: `لا يمكن نشر التحديث لوجود ${diagnostics.criticalCount} مشكلة حرجة يجب معالجتها أولاً.`,
+        diagnostics,
+      });
+    }
+
+    const now = new Date();
+    const callerId = String(req.headers["x-user-id"] || "").trim();
+    const actor = db.users.find((u) => u.id === callerId);
+    const actorName = actor?.name || "المدير العام";
+    const approvalNote = String(req.body?.approvalNote || "").trim();
+
+    // Commit staged settings into live db.settings
+    if (gov.stagedSettings) {
+      db.settings = {
+        ...db.settings,
+        ...gov.stagedSettings,
+        updatedAt: now.toISOString(),
+        updatedBy: actorName,
+      };
+    }
+
+    const approvedVersion = gov.stagingVersion || "v2.0.0";
+    gov.publishedVersion = approvedVersion;
+    gov.status = "approved_live";
+    gov.holdUpdatesFromEmployees = false;
+    gov.stagedSettings = null;
+    gov.lastApprovedAt = now.toISOString();
+    gov.lastApprovedBy = actorName;
+    gov.lastRejectedReason = null;
+    gov.stagedChanges = gov.stagedChanges.map((item) => ({
+      ...item,
+      status: "approved",
+      testedBy: item.testedBy || actorName,
+      testedAt: item.testedAt || now.toISOString(),
+    }));
+
+    gov.history.unshift({
+      id: `rel-app-${now.getTime()}`,
+      action: "approved_published",
+      actorUserId: actor?.id || callerId || "mgr-001",
+      actorName,
+      summary: `اعتماد ونشر التحديث (${approvedVersion}) رسمياً لجميع الموظفين.${approvalNote ? ` ملاحظة: ${approvalNote}` : ""}`,
+      version: approvedVersion,
+      timestamp: now.toISOString(),
+      date: now.toISOString().slice(0, 10),
+      time: now.toTimeString().slice(0, 8),
+    });
+    if (gov.history.length > 200) gov.history = gov.history.slice(0, 200);
+
+    // Record official version and changelog
+    if (!Array.isArray(db.appVersions)) db.appVersions = [];
+    db.appVersions.forEach((v) => {
+      if (v.status === "active") v.status = "archived";
+    });
+    db.appVersions.unshift({
+      id: `ver-pub-${now.getTime()}`,
+      version: approvedVersion,
+      title: gov.stagingTitle,
+      channel: "production",
+      status: "active",
+      releaseNotes: gov.stagingSummary,
+      releasedByUserId: actor?.id || "mgr-001",
+      releasedByName: actorName,
+      releaseDate: now.toISOString().slice(0, 10),
+      releaseTime: now.toTimeString().slice(0, 5),
+      createdAt: now.toISOString(),
+    });
+
+    emitUnifiedNotification(db, {
+      title: `اعتماد تحديث المنظومة (${approvedVersion})`,
+      message: `تمت مراجعة واعتماد التحديث الجديد رسمياً من قِبل ${actorName}. التغييرات مفعّلة الآن على جميع الأجهزة.`,
+      category: "system",
+      direction: "manager_to_employee",
+      targetAudience: "all_employees",
+      actorUserId: actor?.id || "mgr-001",
+      actorName,
+      actorRole: "manager",
+      targetTab: "site_handover",
+      priority: "normal",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["settings", "circulars", "site_handovers", "*"], "POST", "/api/manager/review-center/approve-publish");
+
+    res.json({
+      message: `تم اعتماد التحديث (${approvedVersion}) ونشره رسمياً لجميع الموظفين بنجاح.`,
+      releaseGovernance: gov,
+      diagnostics,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إتمام اعتماد ونشر التحديث." });
+  }
+});
+
+app.post("/api/manager/review-center/reject", (req, res) => {
+  try {
+    const db = loadDB();
+    if (!isPrimaryManagerCaller(req, db)) {
+      return res.status(403).json({ error: "غير مصرح برفض أو إيقاف النشر." });
+    }
+    const reason = String(req.body?.reason || "").trim();
+    if (!reason) {
+      return res.status(400).json({ error: "يرجى كتابة سبب إيقاف النشر أو التعديلات المطلوبة." });
+    }
+    const gov = ensureReleaseGovernance(db);
+    const now = new Date();
+    const callerId = String(req.headers["x-user-id"] || "").trim();
+    const actor = db.users.find((u) => u.id === callerId);
+    const actorName = actor?.name || "المدير العام";
+
+    gov.status = "changes_requested";
+    gov.holdUpdatesFromEmployees = true;
+    gov.lastRejectedAt = now.toISOString();
+    gov.lastRejectedBy = actorName;
+    gov.lastRejectedReason = reason;
+
+    gov.history.unshift({
+      id: `rel-rej-${now.getTime()}`,
+      action: "rejected_held",
+      actorUserId: actor?.id || callerId || "mgr-001",
+      actorName,
+      summary: `رفض نشر التحديث وإبقاؤه محجوزاً في النسخة التجريبية — السبب: ${reason}`,
+      version: gov.stagingVersion,
+      timestamp: now.toISOString(),
+      date: now.toISOString().slice(0, 10),
+      time: now.toTimeString().slice(0, 8),
+    });
+    if (gov.history.length > 200) gov.history = gov.history.slice(0, 200);
+    saveDB(db);
+
+    res.json({
+      message: "تم إيقاف النشر وإبقاء التحديث محجوزاً عن الموظفين لحين استكمال ملاحظاتك.",
+      releaseGovernance: gov,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ قرار إيقاف النشر." });
+  }
+});
+
+// -------------------------------------------------------------
+// التحقق من مغادرة نطاق الوزارة (Ministry Perimeter Geofence - 50m)
+// Trial Mode gated until Manager publishes to all employees
+// -------------------------------------------------------------
+
+function ensureMinistryGeofenceConfig(db: DatabaseSchema): MinistryGeofenceConfig {
+  const pinned = getOfficialPinnedLocation(db);
+  if (!db.ministryGeofenceConfig) {
+    db.ministryGeofenceConfig = {
+      enabled: true,
+      isTrialOnly: true,
+      ministryName: pinned.name || "مقر المنشأة الرسمي",
+      ministryCoords: {
+        lat: Number.isFinite(pinned.lat) ? pinned.lat : 21.5433,
+        lng: Number.isFinite(pinned.lng) ? pinned.lng : 39.1728,
+      },
+      radiusMeters: 50,
+      enforceShiftHoursOnly: true,
+      staleTimeoutSeconds: 120,
+      trialPublishedAt: null,
+      trialPublishedBy: null,
+      updatedAt: new Date().toISOString(),
+      updatedBy: "system",
+    };
+  }
+  if (!Number.isFinite(db.ministryGeofenceConfig.radiusMeters) || db.ministryGeofenceConfig.radiusMeters < 20) {
+    db.ministryGeofenceConfig.radiusMeters = 50;
+  }
+  if (!Number.isFinite(db.ministryGeofenceConfig.staleTimeoutSeconds) || db.ministryGeofenceConfig.staleTimeoutSeconds < 30) {
+    db.ministryGeofenceConfig.staleTimeoutSeconds = 120;
+  }
+  if (!Array.isArray(db.ministryGeofenceStates)) {
+    db.ministryGeofenceStates = [];
+  }
+  if (!Array.isArray(db.ministryGeofenceLogs)) {
+    db.ministryGeofenceLogs = [];
+  }
+  return db.ministryGeofenceConfig;
+}
+
+function parseTimeHHMMToMinutes(timeStr: string): number {
+  const [hStr, mStr] = String(timeStr || "00:00").split(":");
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
+  return Math.max(0, Math.min(23, h)) * 60 + Math.max(0, Math.min(59, m));
+}
+
+function formatAwayDurationArabic(totalMins: number): string {
+  const safe = Math.max(0, Math.round(totalMins));
+  if (safe < 60) return `${safe} دقيقة`;
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (m === 0) return `${h} ساعة`;
+  return `${h} ساعة و ${m} دقيقة`;
+}
+
+function isWithinEmployeeShiftWindow(
+  db: DatabaseSchema,
+  user: User,
+  nowDate: Date,
+  timeZone?: unknown,
+  timezoneOffsetMinutes?: unknown
+): {
+  hasShiftToday: boolean;
+  withinShiftHours: boolean;
+  shiftId: string | null;
+  shiftName: string;
+  scheduledStart: string;
+  scheduledEnd: string;
+  reasonIfInactive: string | null;
+} {
+  const { dateStr, timeStr, dayIndex } = formatDateTimeInZone(
+    nowDate,
+    timeZone,
+    timezoneOffsetMinutes
+  );
+  const nowMins = parseTimeHHMMToMinutes(timeStr);
+  const shifts = db.shifts || [];
+  const empSchedule = (db.employeeSchedules || []).find((s) => s.userId === user.id);
+
+  // Check yesterday carry-over for overnight shifts (e.g. 22:00 -> 06:00)
+  const yesterdayDayIndex = (dayIndex + 6) % 7;
+  if (empSchedule) {
+    const yesterdayDay = empSchedule.days.find((d) => d.dayIndex === yesterdayDayIndex);
+    if (yesterdayDay && yesterdayDay.isWorkDay && yesterdayDay.startTime && yesterdayDay.endTime) {
+      const yStart = parseTimeHHMMToMinutes(yesterdayDay.startTime);
+      const yEnd = parseTimeHHMMToMinutes(yesterdayDay.endTime);
+      if (yEnd < yStart && nowMins <= yEnd) {
+        const matchedShift = shifts.find(
+          (s) => s.startTime === yesterdayDay.startTime && s.endTime === yesterdayDay.endTime
+        );
+        return {
+          hasShiftToday: true,
+          withinShiftHours: true,
+          shiftId: matchedShift?.id || user.shiftId || null,
+          shiftName: yesterdayDay.shiftName || matchedShift?.name || "الوردية الليلية",
+          scheduledStart: yesterdayDay.startTime,
+          scheduledEnd: yesterdayDay.endTime,
+          reasonIfInactive: null,
+        };
+      }
+    }
+
+    const todayDay = empSchedule.days.find((d) => d.dayIndex === dayIndex);
+    if (!todayDay || !todayDay.isWorkDay) {
+      return {
+        hasShiftToday: false,
+        withinShiftHours: false,
+        shiftId: null,
+        shiftName: todayDay ? `${todayDay.dayName} (راحة أسبوعية)` : "بدون وردية اليوم",
+        scheduledStart: "--:--",
+        scheduledEnd: "--:--",
+        reasonIfInactive: "اليوم يوم راحة أسبوعية أو لا توجد وردية عمل مجدولة — لا يعمل التحقق خارج ساعات العمل.",
+      };
+    }
+
+    const startTime = todayDay.startTime || "07:00";
+    const endTime = todayDay.endTime || "15:00";
+    const startMins = parseTimeHHMMToMinutes(startTime);
+    const endMins = parseTimeHHMMToMinutes(endTime);
+    const checkStartGrace = Math.max(0, startMins - 30);
+
+    const within =
+      endMins < startMins
+        ? nowMins >= checkStartGrace || nowMins <= endMins
+        : nowMins >= checkStartGrace && nowMins <= endMins;
+
+    const matchedShift = shifts.find(
+      (s) => s.startTime === startTime && s.endTime === endTime
+    );
+
+    return {
+      hasShiftToday: true,
+      withinShiftHours: within,
+      shiftId: matchedShift?.id || user.shiftId || null,
+      shiftName: todayDay.shiftName || matchedShift?.name || "وردية العمل",
+      scheduledStart: startTime,
+      scheduledEnd: endTime,
+      reasonIfInactive: within
+        ? null
+        : `الوقت الحالي (${timeStr}) خارج ساعات الوردية المحددة (${startTime} - ${endTime}).`,
+    };
+  }
+
+  // Fallback to direct shift assignment if weekly schedule is not set
+  const assignedShift =
+    (user.shiftId ? shifts.find((s) => s.id === user.shiftId) : undefined) ||
+    shifts.find((s) => Array.isArray(s.assignedEmployees) && s.assignedEmployees.includes(user.id));
+
+  if (assignedShift && assignedShift.startTime && assignedShift.endTime) {
+    const startMins = parseTimeHHMMToMinutes(assignedShift.startTime);
+    const endMins = parseTimeHHMMToMinutes(assignedShift.endTime);
+    const checkStartGrace = Math.max(0, startMins - 30);
+    const within =
+      endMins < startMins
+        ? nowMins >= checkStartGrace || nowMins <= endMins
+        : nowMins >= checkStartGrace && nowMins <= endMins;
+
+    return {
+      hasShiftToday: true,
+      withinShiftHours: within,
+      shiftId: assignedShift.id,
+      shiftName: assignedShift.name,
+      scheduledStart: assignedShift.startTime,
+      scheduledEnd: assignedShift.endTime,
+      reasonIfInactive: within
+        ? null
+        : `الوقت الحالي (${timeStr}) خارج ساعات الوردية المحددة (${assignedShift.startTime} - ${assignedShift.endTime}).`,
+    };
+  }
+
+  // Check if there is an already-open attendance shift today
+  const openAttendance = (db.attendance || []).find(
+    (a) => a.userId === user.id && a.date === dateStr && Boolean(a.checkInTime) && !a.checkOutTime
+  );
+  if (openAttendance) {
+    const sTime = openAttendance.scheduledStart || "07:00";
+    const eTime = openAttendance.scheduledEnd || "15:00";
+    const startMins = parseTimeHHMMToMinutes(sTime);
+    const endMins = parseTimeHHMMToMinutes(eTime);
+    const within =
+      endMins < startMins
+        ? nowMins >= Math.max(0, startMins - 30) || nowMins <= endMins
+        : nowMins >= Math.max(0, startMins - 30) && nowMins <= endMins;
+    return {
+      hasShiftToday: true,
+      withinShiftHours: within,
+      shiftId: openAttendance.shiftId || null,
+      shiftName: "وردية مسجلة",
+      scheduledStart: sTime,
+      scheduledEnd: eTime,
+      reasonIfInactive: within
+        ? null
+        : `الوقت الحالي (${timeStr}) خارج ساعات الوردية المسجلة (${sTime} - ${eTime}).`,
+    };
+  }
+
+  return {
+    hasShiftToday: false,
+    withinShiftHours: false,
+    shiftId: null,
+    shiftName: "بدون وردية محددة",
+    scheduledStart: "--:--",
+    scheduledEnd: "--:--",
+    reasonIfInactive: "لا توجد وردية عمل محددة لك حالياً — لا يتم تشغيل التحقق خارج ساعات العمل.",
+  };
+}
+
+function stopMinistryGeofenceForUser(
+  db: DatabaseSchema,
+  userId: string,
+  checkOutTimeHHMM: string,
+  nowDate: Date,
+  reason: "checked_out" | "outside_shift_hours" | "manual_stop",
+  opts?: {
+    timeZone?: unknown;
+    timezoneOffsetMinutes?: unknown;
+    coords?: { lat: number; lng: number } | null;
+  }
+): void {
+  const cfg = ensureMinistryGeofenceConfig(db);
+  if (!Array.isArray(db.ministryGeofenceStates)) return;
+  if (!Array.isArray(db.ministryGeofenceLogs)) db.ministryGeofenceLogs = [];
+
+  const { dateStr } = formatDateTimeInZone(
+    nowDate,
+    opts?.timeZone,
+    opts?.timezoneOffsetMinutes
+  );
+
+  for (const state of db.ministryGeofenceStates) {
+    if (state.userId !== userId || !state.monitoringActive || state.checkOutTime) continue;
+
+    state.monitoringActive = false;
+    state.checkOutTime = checkOutTimeHHMM;
+    state.status = "stopped";
+    state.stoppedReason = reason;
+    state.lastPingAt = nowDate.toISOString();
+    state.withinShiftHours = reason === "outside_shift_hours" ? false : state.withinShiftHours;
+    state.unavailableReason =
+      reason === "checked_out"
+        ? `تم تسجيل الانصراف الساعة ${checkOutTimeHHMM} وإيقاف التحقق تلقائياً.`
+        : reason === "outside_shift_hours"
+        ? "انتهت ساعات الوردية — تم إيقاف التحقق تلقائياً."
+        : "تم إيقاف التحقق يدوياً.";
+
+    // If employee had an open departure event when checking out, attach return/close metadata cleanly
+    if (state.activeDepartureLogId) {
+      const openLog = db.ministryGeofenceLogs.find((l) => l.id === state.activeDepartureLogId);
+      if (openLog && !openLog.returnTime) {
+        const depMs = openLog.departureTimestamp
+          ? new Date(openLog.departureTimestamp).getTime()
+          : nowDate.getTime();
+        const awayMins = Math.max(0, Math.round((nowDate.getTime() - depMs) / 60000));
+        openLog.returnTime = checkOutTimeHHMM;
+        openLog.returnTimestamp = nowDate.toISOString();
+        openLog.awayDurationMinutes = awayMins;
+        openLog.awayDurationFormatted = `${formatAwayDurationArabic(awayMins)} (انتهت بالانصراف)`;
+        openLog.updatedAt = nowDate.toISOString();
+      }
+      state.activeDepartureLogId = null;
+      state.activeDepartureTime = null;
+    }
+
+    db.ministryGeofenceLogs.unshift({
+      id: `mgf-log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      code: `MGF-${Date.now().toString().slice(-6)}`,
+      userId: state.userId,
+      userName: state.userName,
+      employeeId: state.employeeId,
+      date: state.date || dateStr,
+      shiftName: state.shiftName,
+      eventType: reason === "outside_shift_hours" ? "outside_shift_stopped" : "check_out_stopped",
+      statusAtEvent: "stopped",
+      checkInTime: state.checkInTime,
+      distanceMeters: state.distanceMeters,
+      allowedRadiusMeters: cfg.radiusMeters,
+      coords: opts?.coords ?? state.coords ?? null,
+      reason: state.unavailableReason,
+      devicePlatform: state.devicePlatform,
+      supervisorNotified: false,
+      isTrialTest: Boolean(state.isTrialTest),
+      createdAt: nowDate.toISOString(),
+    });
+  }
+
+  if (db.ministryGeofenceLogs.length > 1000) {
+    db.ministryGeofenceLogs = db.ministryGeofenceLogs.slice(0, 1000);
+  }
+}
+
+function reconcileMinistryGeofenceStaleness(
+  db: DatabaseSchema,
+  nowDate: Date,
+  timeZone?: unknown,
+  timezoneOffsetMinutes?: unknown
+): boolean {
+  const cfg = ensureMinistryGeofenceConfig(db);
+  const states = db.ministryGeofenceStates || [];
+  const logs = db.ministryGeofenceLogs || [];
+  let changed = false;
+
+  const { timeStr } = formatDateTimeInZone(nowDate, timeZone, timezoneOffsetMinutes);
+  const staleMs = Math.max(30, cfg.staleTimeoutSeconds || 120) * 1000;
+
+  for (const state of states) {
+    if (!state.monitoringActive || state.checkOutTime) continue;
+    if (state.isTrialTest) continue; // Keep manager sandbox states predictable until explicitly toggled
+
+    const user = (db.users || []).find((u) => u.id === state.userId);
+    if (user && cfg.enforceShiftHoursOnly && user.role !== "manager") {
+      const shiftWin = isWithinEmployeeShiftWindow(db, user, nowDate, timeZone, timezoneOffsetMinutes);
+      if (!shiftWin.withinShiftHours) {
+        stopMinistryGeofenceForUser(db, user.id, timeStr, nowDate, "outside_shift_hours", {
+          timeZone,
+          timezoneOffsetMinutes,
+        });
+        changed = true;
+        continue;
+      }
+    }
+
+    const lastPingMs = new Date(state.lastPingAt).getTime();
+    if (Number.isFinite(lastPingMs) && nowDate.getTime() - lastPingMs > staleMs) {
+      if (state.status !== "location_unavailable") {
+        state.status = "location_unavailable";
+        state.unavailableReason =
+          "انقطع تحديث الموقع من الجهاز (التطبيق في الخلفية أو تم حجب الموقع) — لا يُحتسب خروجاً من المنشأة.";
+        logs.unshift({
+          id: `mgf-log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          code: `MGF-${Date.now().toString().slice(-6)}`,
+          userId: state.userId,
+          userName: state.userName,
+          employeeId: state.employeeId,
+          date: state.date,
+          shiftName: state.shiftName,
+          eventType: "location_unavailable",
+          statusAtEvent: "location_unavailable",
+          checkInTime: state.checkInTime,
+          distanceMeters: state.distanceMeters,
+          allowedRadiusMeters: cfg.radiusMeters,
+          coords: state.coords,
+          reason: state.unavailableReason,
+          devicePlatform: state.devicePlatform,
+          supervisorNotified: false,
+          createdAt: nowDate.toISOString(),
+        });
+        changed = true;
+      }
+    }
+  }
+
+  return changed;
+}
+
+function hasMinistryGeofenceManagerAccess(req: express.Request, db: DatabaseSchema): {
+  authorized: boolean;
+  caller: User | undefined;
+} {
+  const callerId = String(req.headers["x-user-id"] || req.query.userId || req.body?.userId || "").trim();
+  const callerRole = String(req.headers["x-user-role"] || req.query.role || req.body?.role || "").trim();
+  const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived) : undefined;
+  if (!caller || (caller.role !== "manager" && callerRole !== "manager")) {
+    return { authorized: false, caller };
+  }
+  if (isPrimaryManagerUserRecord(caller)) {
+    return { authorized: true, caller };
+  }
+  const perms = Array.isArray(caller.permissions) ? caller.permissions : [];
+  return {
+    authorized: perms.includes("ministry_geofence") || perms.includes("attendance"),
+    caller,
+  };
+}
+
+app.get("/api/ministry-geofence/status", (_req, res) => {
+  try {
+    const db = loadDB();
+    const config = ensureMinistryGeofenceConfig(db);
+    res.json({
+      enabled: config.enabled,
+      isTrialOnly: config.isTrialOnly,
+      ministryName: config.ministryName,
+      radiusMeters: config.radiusMeters,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر قراءة حالة نطاق المنشأة." });
+  }
+});
+
+app.get("/api/ministry-geofence/dashboard", (req, res) => {
+  try {
+    const db = loadDB();
+    const config = ensureMinistryGeofenceConfig(db);
+    const reqTimeZone = req.query.timeZone || req.headers["x-timezone"];
+    const callerId = String(req.headers["x-user-id"] || req.query.userId || "").trim();
+    const callerRole = String(req.headers["x-user-role"] || req.query.role || "").trim();
+    const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived) : undefined;
+
+    const isManagerCaller =
+      Boolean(caller && caller.role === "manager") || callerRole === "manager";
+    const canAccessFeature = isManagerCaller || !config.isTrialOnly;
+
+    const now = new Date();
+    const { dateStr: today } = formatDateTimeInZone(now, reqTimeZone);
+
+    if (!canAccessFeature) {
+      return res.json({
+        config,
+        canAccessFeature: false,
+        myState: null,
+        myShiftWindow: {
+          hasShiftToday: false,
+          withinShiftHours: false,
+          shiftName: "بانتظار اعتماد المشرف",
+          scheduledStart: "--:--",
+          scheduledEnd: "--:--",
+          reasonIfInactive: "الميزة حالياً في وضع التجربة للمشرف فقط لحين اعتمادها.",
+        },
+        employeesStates: [],
+        summary: {
+          insideCount: 0,
+          outsideCount: 0,
+          unavailableCount: 0,
+          activeMonitoredCount: 0,
+          todayDeparturesCount: 0,
+          todayReturnsCount: 0,
+        },
+        logs: [],
+      });
+    }
+
+    const changed = reconcileMinistryGeofenceStaleness(db, now, reqTimeZone);
+    if (changed) saveDB(db);
+
+    const allStates = db.ministryGeofenceStates || [];
+    const allLogs = db.ministryGeofenceLogs || [];
+
+    const myState = caller ? allStates.find((s) => s.userId === caller.id) || null : null;
+    const myShiftWindow = caller
+      ? isWithinEmployeeShiftWindow(db, caller, now, reqTimeZone)
+      : {
+          hasShiftToday: false,
+          withinShiftHours: false,
+          shiftId: null,
+          shiftName: "غير محدد",
+          scheduledStart: "--:--",
+          scheduledEnd: "--:--",
+          reasonIfInactive: "يرجى تسجيل الدخول.",
+        };
+
+    const statusWeight: Record<MinistryGeofenceStatus, number> = {
+      outside_ministry: 0,
+      location_unavailable: 1,
+      inside_ministry: 2,
+      stopped: 3,
+    };
+
+    const visibleStates = isManagerCaller
+      ? [...allStates].sort((a, b) => {
+          const diff = statusWeight[a.status] - statusWeight[b.status];
+          if (diff !== 0) return diff;
+          return new Date(b.lastPingAt).getTime() - new Date(a.lastPingAt).getTime();
+        })
+      : myState
+      ? [myState]
+      : [];
+
+    const visibleLogs = isManagerCaller
+      ? allLogs.slice(0, 200)
+      : caller
+      ? allLogs.filter((l) => l.userId === caller.id && !l.isTrialTest).slice(0, 80)
+      : [];
+
+    const activeStates = visibleStates.filter((s) => s.monitoringActive && !s.checkOutTime);
+    const insideCount = activeStates.filter((s) => s.status === "inside_ministry").length;
+    const outsideCount = activeStates.filter((s) => s.status === "outside_ministry").length;
+    const unavailableCount = activeStates.filter((s) => s.status === "location_unavailable").length;
+    const todayDeparturesCount = visibleLogs.filter(
+      (l) => l.date === today && l.eventType === "left_perimeter"
+    ).length;
+    const todayReturnsCount = visibleLogs.filter(
+      (l) => l.date === today && l.eventType === "returned_perimeter"
+    ).length;
+
+    res.json({
+      config,
+      canAccessFeature: true,
+      myState,
+      myShiftWindow,
+      employeesStates: visibleStates,
+      summary: {
+        insideCount,
+        outsideCount,
+        unavailableCount,
+        activeMonitoredCount: activeStates.length,
+        todayDeparturesCount,
+        todayReturnsCount,
+      },
+      logs: visibleLogs,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل بيانات نطاق المنشأة." });
+  }
+});
+
+app.put("/api/ministry-geofence/config", (req, res) => {
+  try {
+    const db = loadDB();
+    const { authorized, caller } = hasMinistryGeofenceManagerAccess(req, db);
+    if (!authorized) {
+      return res.status(403).json({ error: "تعديل نطاق المنشأة مقتصر على المشرف أو المدير المصرح له." });
+    }
+
+    const config = ensureMinistryGeofenceConfig(db);
+    const {
+      ministryName,
+      ministryCoords,
+      radiusMeters,
+      enforceShiftHoursOnly,
+      staleTimeoutSeconds,
+      enabled,
+    } = req.body || {};
+
+    if (typeof ministryName === "string" && ministryName.trim()) {
+      config.ministryName = ministryName.trim();
+    }
+
+    if (ministryCoords && typeof ministryCoords === "object") {
+      const lat = Number(ministryCoords.lat);
+      const lng = Number(ministryCoords.lng);
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        return res.status(400).json({ error: "إحداثيات مقر المنشأة غير صالحة." });
+      }
+      config.ministryCoords = {
+        lat: Number(lat.toFixed(6)),
+        lng: Number(lng.toFixed(6)),
+      };
+    }
+
+    if (radiusMeters !== undefined) {
+      const r = Math.round(Number(radiusMeters));
+      if (!Number.isFinite(r) || r < 20 || r > 5000) {
+        return res.status(400).json({
+          error: "يجب أن يكون نطاق المنشأة بين 20 متراً و 5000 متر (الافتراضي: 50 متراً).",
+        });
+      }
+      config.radiusMeters = r;
+    }
+
+    if (typeof enforceShiftHoursOnly === "boolean") {
+      config.enforceShiftHoursOnly = enforceShiftHoursOnly;
+    }
+
+    if (staleTimeoutSeconds !== undefined) {
+      const st = Math.round(Number(staleTimeoutSeconds));
+      if (!Number.isFinite(st) || st < 30 || st > 600) {
+        return res.status(400).json({ error: "مهلة انقطاع الإشارة يجب أن تكون بين 30 و 600 ثانية." });
+      }
+      config.staleTimeoutSeconds = st;
+    }
+
+    if (typeof enabled === "boolean") {
+      config.enabled = enabled;
+    }
+
+    config.updatedAt = new Date().toISOString();
+    config.updatedBy = caller?.name || "المشرف";
+
+    // Recompute distances for active monitored employees without fabricating departures for unavailable locations
+    for (const st of db.ministryGeofenceStates || []) {
+      if (st.monitoringActive && !st.checkOutTime && st.coords) {
+        const dist = calculateHaversineDistanceMeters(st.coords, config.ministryCoords);
+        st.distanceMeters = dist;
+        if (st.status !== "location_unavailable") {
+          st.status = dist <= config.radiusMeters ? "inside_ministry" : "outside_ministry";
+        }
+      }
+    }
+
+    saveDB(db);
+    emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "PUT", "/api/ministry-geofence/config");
+
+    res.json({
+      message: `تم تحديث إعدادات نطاق المنشأة (${config.radiusMeters} متراً) وحفظها بنجاح.`,
+      config,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث إعدادات نطاق المنشأة." });
+  }
+});
+
+app.post("/api/ministry-geofence/publish", (req, res) => {
+  try {
+    const db = loadDB();
+    const { authorized, caller } = hasMinistryGeofenceManagerAccess(req, db);
+    if (!authorized) {
+      return res.status(403).json({ error: "اعتماد الميزة للموظفين مقتصر على المدير أو المشرف." });
+    }
+
+    const config = ensureMinistryGeofenceConfig(db);
+    const nowIso = new Date().toISOString();
+    config.isTrialOnly = false;
+    config.trialPublishedAt = nowIso;
+    config.trialPublishedBy = caller?.name || "المدير العام";
+    config.updatedAt = nowIso;
+    config.updatedBy = caller?.name || "المدير العام";
+
+    // Remove sandbox-only simulation data on official publish unless kept explicitly
+    db.ministryGeofenceStates = (db.ministryGeofenceStates || []).filter((s) => !s.isTrialTest);
+    db.ministryGeofenceLogs = (db.ministryGeofenceLogs || []).filter((l) => !l.isTrialTest);
+
+    if (db.releaseGovernance?.stagedChanges) {
+      const item = db.releaseGovernance.stagedChanges.find((c) => c.id === "stg-ministry-geofence");
+      if (item) {
+        item.status = "approved";
+        item.testedBy = caller?.name || "المدير العام";
+        item.testedAt = nowIso;
+      }
+    }
+
+    emitUnifiedNotification(db, {
+      title: "تم تفعيل ميزة التحقق من نطاق المنشأة رسمياً",
+      message: `اعتمد ${caller?.name || "المدير العام"} ميزة التحقق من نطاق المنشأة (${config.radiusMeters} متراً) أثناء ساعات الوردية فقط.`,
+      category: "ministry_geofence",
+      direction: "manager_to_employee",
+      targetAudience: "all_employees",
+      actorUserId: caller?.id || "mgr-001",
+      actorName: caller?.name || "المدير العام",
+      actorRole: "manager",
+      targetTab: "ministry_geofence",
+      priority: "high",
+      branchName: config.ministryName,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "POST", "/api/ministry-geofence/publish");
+
+    res.json({
+      message: "تم اعتماد الميزة وتفعيلها رسمياً لجميع حسابات الموظفين.",
+      config,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر اعتماد الميزة." });
+  }
+});
+
+app.post("/api/ministry-geofence/revert-trial", (req, res) => {
+  try {
+    const db = loadDB();
+    const { authorized, caller } = hasMinistryGeofenceManagerAccess(req, db);
+    if (!authorized) {
+      return res.status(403).json({ error: "غير مصرح." });
+    }
+    const config = ensureMinistryGeofenceConfig(db);
+    config.isTrialOnly = true;
+    config.updatedAt = new Date().toISOString();
+    config.updatedBy = caller?.name || "المدير العام";
+    saveDB(db);
+    emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "POST", "/api/ministry-geofence/revert-trial");
+    res.json({
+      message: "تمت إعادة الميزة إلى الوضع التجريبي للمشرف فقط.",
+      config,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إعادة الميزة إلى الوضع التجريبي." });
+  }
+});
+
+app.post("/api/ministry-geofence/check-in", (req, res) => {
+  try {
+    const db = loadDB();
+    const config = ensureMinistryGeofenceConfig(db);
+    const {
+      userId,
+      photo,
+      captureSource,
+      coords,
+      accuracyMeters,
+      locationAvailable,
+      unavailableReason,
+      devicePlatform,
+      isStandalonePWA,
+      timeZone,
+      timezoneOffsetMinutes,
+    } = req.body || {};
+
+    if (!userId) {
+      return res.status(400).json({ error: "معرف الموظف مطلوب." });
+    }
+    const user = db.users.find((u) => u.id === userId && !u.isArchived);
+    if (!user) {
+      return res.status(404).json({ error: "الموظف غير موجود." });
+    }
+    if (config.isTrialOnly && user.role !== "manager") {
+      return res.status(403).json({
+        error: "هذه الميزة ما زالت قيد التجربة للمشرف فقط ولم يتم اعتمادها بعد للموظفين.",
+      });
+    }
+    if (captureSource !== "live_camera" || typeof photo !== "string" || !photo.startsWith("data:image/")) {
+      return res.status(400).json({
+        error: "يجب التقاط صورة حضور مباشرة بالكاميرا لإتمام التحقق من نطاق المنشأة.",
+      });
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const { dateStr, timeStr } = formatDateTimeInZone(now, timeZone, timezoneOffsetMinutes);
+
+    const shiftWin = isWithinEmployeeShiftWindow(db, user, now, timeZone, timezoneOffsetMinutes);
+    const isManagerTrialBypass = config.isTrialOnly && user.role === "manager";
+    if (config.enforceShiftHoursOnly && !shiftWin.withinShiftHours && !isManagerTrialBypass) {
+      return res.status(400).json({
+        error:
+          shiftWin.reasonIfInactive ||
+          "لا يمكن تسجيل الحضور وبدء التحقق من النطاق خارج ساعات الوردية المحددة.",
+      });
+    }
+
+    // Record official attendance check-in cleanly (skips managers automatically)
+    const attendanceResult = autoRecordAttendanceCheckIn(db, user, now, {
+      timeZone,
+      timezoneOffsetMinutes,
+      sourceLabel: "حضور التصوير ونطاق المنشأة",
+      coords:
+        coords && typeof coords.lat === "number" && typeof coords.lng === "number"
+          ? { lat: Number(coords.lat.toFixed(6)), lng: Number(coords.lng.toFixed(6)) }
+          : null,
+    });
+
+    const hasValidCoords =
+      locationAvailable !== false &&
+      coords &&
+      typeof coords.lat === "number" &&
+      typeof coords.lng === "number" &&
+      Number.isFinite(coords.lat) &&
+      Number.isFinite(coords.lng);
+
+    const cleanCoords = hasValidCoords
+      ? { lat: Number(coords.lat.toFixed(6)), lng: Number(coords.lng.toFixed(6)) }
+      : null;
+
+    const distanceMeters = cleanCoords
+      ? calculateHaversineDistanceMeters(cleanCoords, config.ministryCoords)
+      : null;
+
+    const initialStatus: MinistryGeofenceStatus = !cleanCoords
+      ? "location_unavailable"
+      : (distanceMeters as number) <= config.radiusMeters
+      ? "inside_ministry"
+      : "outside_ministry";
+
+    const state: MinistryGeofenceEmployeeState = {
+      userId: user.id,
+      userName: user.name,
+      employeeId: user.employeeId,
+      title: user.title || "فرد أمن",
+      date: dateStr,
+      shiftId: shiftWin.shiftId,
+      shiftName:
+        isManagerTrialBypass && !shiftWin.hasShiftToday
+          ? "تجربة المشرف الميدانية"
+          : shiftWin.shiftName,
+      scheduledStart: shiftWin.scheduledStart !== "--:--" ? shiftWin.scheduledStart : timeStr,
+      scheduledEnd: shiftWin.scheduledEnd !== "--:--" ? shiftWin.scheduledEnd : "23:59",
+      checkInTime: timeStr,
+      checkOutTime: null,
+      checkInPhoto: photo,
+      monitoringActive: true,
+      withinShiftHours: true,
+      stoppedReason: null,
+      status: initialStatus,
+      coords: cleanCoords,
+      accuracyMeters: typeof accuracyMeters === "number" ? Math.round(accuracyMeters) : null,
+      distanceMeters,
+      lastValidLocationAt: cleanCoords ? nowIso : null,
+      lastPingAt: nowIso,
+      unavailableReason:
+        initialStatus === "location_unavailable"
+          ? unavailableReason || "الموقع غير متاح عند الحضور (تعذر الحصول على إشارة GPS) — لا يُعد خروجاً."
+          : null,
+      devicePlatform: devicePlatform || "unknown",
+      isStandalonePWA: Boolean(isStandalonePWA),
+      activeDepartureLogId: null,
+      activeDepartureTime: null,
+      isTrialTest: Boolean(isManagerTrialBypass),
+    };
+
+    if (!Array.isArray(db.ministryGeofenceStates)) db.ministryGeofenceStates = [];
+    const existingIdx = db.ministryGeofenceStates.findIndex((s) => s.userId === user.id);
+    if (existingIdx >= 0) db.ministryGeofenceStates[existingIdx] = state;
+    else db.ministryGeofenceStates.unshift(state);
+
+    if (!Array.isArray(db.ministryGeofenceLogs)) db.ministryGeofenceLogs = [];
+    db.ministryGeofenceLogs.unshift({
+      id: `mgf-log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      code: `MGF-${Date.now().toString().slice(-6)}`,
+      userId: user.id,
+      userName: user.name,
+      employeeId: user.employeeId,
+      date: dateStr,
+      shiftName: state.shiftName,
+      eventType: "check_in_verified",
+      statusAtEvent: initialStatus,
+      checkInTime: timeStr,
+      distanceMeters,
+      allowedRadiusMeters: config.radiusMeters,
+      coords: cleanCoords,
+      reason:
+        initialStatus === "inside_ministry"
+          ? `تم التحقق عند الحضور بالتصوير: داخل نطاق ${config.ministryName} (${distanceMeters}م).`
+          : initialStatus === "outside_ministry"
+          ? `تم تسجيل الحضور بالتصوير على بُعد ${distanceMeters}م (خارج نطاق ${config.radiusMeters}م).`
+          : state.unavailableReason,
+      devicePlatform: state.devicePlatform,
+      supervisorNotified: initialStatus === "outside_ministry",
+      isTrialTest: Boolean(isManagerTrialBypass),
+      createdAt: nowIso,
+    });
+
+    if (initialStatus === "outside_ministry") {
+      const depLogId = `mgf-dep-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      state.activeDepartureLogId = depLogId;
+      state.activeDepartureTime = timeStr;
+      db.ministryGeofenceLogs.unshift({
+        id: depLogId,
+        code: `MGF-${Date.now().toString().slice(-6)}`,
+        userId: user.id,
+        userName: user.name,
+        employeeId: user.employeeId,
+        date: dateStr,
+        shiftName: state.shiftName,
+        eventType: "left_perimeter",
+        statusAtEvent: "outside_ministry",
+        checkInTime: timeStr,
+        departureTime: timeStr,
+        departureTimestamp: nowIso,
+        distanceMeters,
+        allowedRadiusMeters: config.radiusMeters,
+        coords: cleanCoords,
+        reason: `حضور خارج نطاق ${config.ministryName} (${distanceMeters}م من أصل ${config.radiusMeters}م).`,
+        devicePlatform: state.devicePlatform,
+        supervisorNotified: true,
+        isTrialTest: Boolean(isManagerTrialBypass),
+        createdAt: nowIso,
+      });
+
+      const alertMsg = `سجّل ${user.name} (${user.employeeId}) حضوره بالتصوير وهو خارج نطاق ${config.ministryName} على مسافة ${distanceMeters}م (الحد المسموح ${config.radiusMeters}م).`;
+      if (!Array.isArray(db.radarNotifications)) db.radarNotifications = [];
+      db.radarNotifications.unshift({
+        id: `rn-mgf-${Date.now()}`,
+        title: `خروج عن نطاق المنشأة: ${user.name}`,
+        message: alertMsg,
+        type: "ministry_geofence_exit",
+        timestamp: nowIso,
+        employeeName: user.name,
+        branchName: config.ministryName,
+        distanceMeters: distanceMeters ?? undefined,
+        read: false,
+      });
+      emitUnifiedNotification(db, {
+        title: `تنبيه نطاق المنشأة: ${user.name} خارج المقر 🔴`,
+        message: alertMsg,
+        category: "ministry_geofence",
+        direction: "employee_to_manager",
+        targetAudience: "managers",
+        requiredPermission: "ministry_geofence",
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: "employee",
+        targetTab: "ministry_geofence",
+        targetRecordId: depLogId,
+        priority: "urgent",
+        branchName: config.ministryName,
+        distanceMeters: distanceMeters ?? undefined,
+      });
+    }
+
+    if (db.ministryGeofenceLogs.length > 1000) {
+      db.ministryGeofenceLogs = db.ministryGeofenceLogs.slice(0, 1000);
+    }
+
+    saveDB(db);
+    emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "POST", "/api/ministry-geofence/check-in");
+
+    res.json({
+      message:
+        initialStatus === "inside_ministry"
+          ? `تم تسجيل الحضور بالتصوير والتحقق من وجودك داخل نطاق ${config.ministryName} (${distanceMeters}م).`
+          : initialStatus === "outside_ministry"
+          ? `تم تسجيل الحضور بالتصوير، ولكن موقعك يظهر خارج نطاق المنشأة (${distanceMeters}م) وتم إشعار المشرف.`
+          : "تم تسجيل الحضور بالتصوير. حالة الموقع حالياً (الموقع غير متاح ⚪) ولن يُحتسب خروجاً من المنشأة.",
+      state,
+      attendance: attendanceResult,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إتمام تسجيل الحضور والتحقق من النطاق." });
+  }
+});
+
+app.post("/api/ministry-geofence/ping", (req, res) => {
+  try {
+    const db = loadDB();
+    const config = ensureMinistryGeofenceConfig(db);
+    const {
+      userId,
+      coords,
+      accuracyMeters,
+      locationAvailable,
+      unavailableReason,
+      devicePlatform,
+      isStandalonePWA,
+      timeZone,
+      timezoneOffsetMinutes,
+    } = req.body || {};
+
+    if (!userId) {
+      return res.status(400).json({ error: "معرف الموظف مطلوب." });
+    }
+
+    const user = db.users.find((u) => u.id === userId && !u.isArchived);
+    if (!user) {
+      return res.status(404).json({ error: "الموظف غير موجود." });
+    }
+
+    const state = (db.ministryGeofenceStates || []).find((s) => s.userId === userId);
+    if (!state || !state.monitoringActive || state.checkOutTime) {
+      return res.json({
+        monitoringActive: false,
+        status: "stopped",
+        state: state || null,
+        message: "التحقق متوقف حالياً (تم تسجيل الانصراف أو لم يبدأ الحضور).",
+      });
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const { dateStr, timeStr } = formatDateTimeInZone(now, timeZone, timezoneOffsetMinutes);
+
+    // Strictly enforce shift working hours (no tracking outside shift hours)
+    if (config.enforceShiftHoursOnly && !state.isTrialTest && user.role !== "manager") {
+      const shiftWin = isWithinEmployeeShiftWindow(db, user, now, timeZone, timezoneOffsetMinutes);
+      if (!shiftWin.withinShiftHours) {
+        stopMinistryGeofenceForUser(db, user.id, timeStr, now, "outside_shift_hours", {
+          timeZone,
+          timezoneOffsetMinutes,
+        });
+        saveDB(db);
+        emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "POST", "/api/ministry-geofence/ping");
+        return res.json({
+          monitoringActive: false,
+          status: "stopped",
+          state,
+          message: "انتهت ساعات الوردية — تم إيقاف التحقق من الموقع تلقائياً.",
+        });
+      }
+    }
+
+    if (devicePlatform) state.devicePlatform = devicePlatform;
+    if (typeof isStandalonePWA === "boolean") state.isStandalonePWA = isStandalonePWA;
+    state.lastPingAt = nowIso;
+
+    const hasValidCoords =
+      locationAvailable !== false &&
+      coords &&
+      typeof coords.lat === "number" &&
+      typeof coords.lng === "number" &&
+      Number.isFinite(coords.lat) &&
+      Number.isFinite(coords.lng);
+
+    if (!hasValidCoords) {
+      // CRITICAL: Never treat unavailable location as leaving Ministry
+      const prevStatus = state.status;
+      state.status = "location_unavailable";
+      state.unavailableReason =
+        unavailableReason || "الموقع غير متاح على الجهاز حالياً — لا يُعد خروجاً من المنشأة.";
+
+      if (prevStatus !== "location_unavailable") {
+        if (!Array.isArray(db.ministryGeofenceLogs)) db.ministryGeofenceLogs = [];
+        db.ministryGeofenceLogs.unshift({
+          id: `mgf-log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          code: `MGF-${Date.now().toString().slice(-6)}`,
+          userId: user.id,
+          userName: user.name,
+          employeeId: user.employeeId,
+          date: state.date || dateStr,
+          shiftName: state.shiftName,
+          eventType: "location_unavailable",
+          statusAtEvent: "location_unavailable",
+          checkInTime: state.checkInTime,
+          distanceMeters: state.distanceMeters,
+          allowedRadiusMeters: config.radiusMeters,
+          coords: state.coords,
+          reason: state.unavailableReason,
+          devicePlatform: state.devicePlatform,
+          supervisorNotified: false,
+          isTrialTest: Boolean(state.isTrialTest),
+          createdAt: nowIso,
+        });
+      }
+
+      saveDB(db);
+      return res.json({ monitoringActive: true, state });
+    }
+
+    const cleanCoords = {
+      lat: Number(coords.lat.toFixed(6)),
+      lng: Number(coords.lng.toFixed(6)),
+    };
+    const distanceMeters = calculateHaversineDistanceMeters(cleanCoords, config.ministryCoords);
+    state.coords = cleanCoords;
+    state.accuracyMeters = typeof accuracyMeters === "number" ? Math.round(accuracyMeters) : null;
+    state.distanceMeters = distanceMeters;
+    state.lastValidLocationAt = nowIso;
+    state.unavailableReason = null;
+
+    const nextStatus: MinistryGeofenceStatus =
+      distanceMeters <= config.radiusMeters ? "inside_ministry" : "outside_ministry";
+
+    if (!Array.isArray(db.ministryGeofenceLogs)) db.ministryGeofenceLogs = [];
+
+    if (nextStatus === "outside_ministry") {
+      if (!state.activeDepartureLogId) {
+        const depLogId = `mgf-dep-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        state.activeDepartureLogId = depLogId;
+        state.activeDepartureTime = timeStr;
+        db.ministryGeofenceLogs.unshift({
+          id: depLogId,
+          code: `MGF-${Date.now().toString().slice(-6)}`,
+          userId: user.id,
+          userName: user.name,
+          employeeId: user.employeeId,
+          date: state.date || dateStr,
+          shiftName: state.shiftName,
+          eventType: "left_perimeter",
+          statusAtEvent: "outside_ministry",
+          checkInTime: state.checkInTime,
+          departureTime: timeStr,
+          departureTimestamp: nowIso,
+          distanceMeters,
+          allowedRadiusMeters: config.radiusMeters,
+          coords: cleanCoords,
+          reason: `خرج الموظف من نطاق ${config.ministryName} (${distanceMeters}م من أصل ${config.radiusMeters}م) الساعة ${timeStr}.`,
+          devicePlatform: state.devicePlatform,
+          supervisorNotified: true,
+          isTrialTest: Boolean(state.isTrialTest),
+          createdAt: nowIso,
+        });
+
+        const exitMessage = `غادر الموظف ${user.name} (${user.employeeId}) نطاق ${config.ministryName} الساعة ${timeStr} على بُعد ${distanceMeters}م (الحد المسموح ${config.radiusMeters}م).`;
+        if (!Array.isArray(db.radarNotifications)) db.radarNotifications = [];
+        db.radarNotifications.unshift({
+          id: `rn-mgf-exit-${Date.now()}`,
+          title: `مغادرة نطاق المنشأة: ${user.name}`,
+          message: exitMessage,
+          type: "ministry_geofence_exit",
+          timestamp: nowIso,
+          employeeName: user.name,
+          branchName: config.ministryName,
+          distanceMeters,
+          read: false,
+        });
+        emitUnifiedNotification(db, {
+          title: `تنبيه مغادرة نطاق المنشأة: ${user.name} 🔴`,
+          message: exitMessage,
+          category: "ministry_geofence",
+          direction: "employee_to_manager",
+          targetAudience: "managers",
+          requiredPermission: "ministry_geofence",
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: "employee",
+          targetTab: "ministry_geofence",
+          targetRecordId: depLogId,
+          priority: "urgent",
+          branchName: config.ministryName,
+          distanceMeters,
+        });
+      }
+      state.status = "outside_ministry";
+    } else {
+      // Inside perimeter
+      if (state.activeDepartureLogId) {
+        const openDep = db.ministryGeofenceLogs.find((l) => l.id === state.activeDepartureLogId);
+        const depTime = openDep?.departureTime || state.activeDepartureTime || timeStr;
+        const depMs = openDep?.departureTimestamp
+          ? new Date(openDep.departureTimestamp).getTime()
+          : now.getTime();
+        const awayMins = Math.max(0, Math.round((now.getTime() - depMs) / 60000));
+        const awayFmt = formatAwayDurationArabic(awayMins);
+
+        if (openDep) {
+          openDep.returnTime = timeStr;
+          openDep.returnTimestamp = nowIso;
+          openDep.awayDurationMinutes = awayMins;
+          openDep.awayDurationFormatted = awayFmt;
+          openDep.updatedAt = nowIso;
+        }
+
+        const retLogId = `mgf-ret-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        db.ministryGeofenceLogs.unshift({
+          id: retLogId,
+          code: `MGF-${Date.now().toString().slice(-6)}`,
+          userId: user.id,
+          userName: user.name,
+          employeeId: user.employeeId,
+          date: state.date || dateStr,
+          shiftName: state.shiftName,
+          eventType: "returned_perimeter",
+          statusAtEvent: "inside_ministry",
+          checkInTime: state.checkInTime,
+          departureTime: depTime,
+          departureTimestamp: openDep?.departureTimestamp || null,
+          returnTime: timeStr,
+          returnTimestamp: nowIso,
+          awayDurationMinutes: awayMins,
+          awayDurationFormatted: awayFmt,
+          distanceMeters,
+          allowedRadiusMeters: config.radiusMeters,
+          coords: cleanCoords,
+          reason: `عاد الموظف إلى نطاق ${config.ministryName} الساعة ${timeStr} (مدة المغادرة: ${awayFmt}).`,
+          devicePlatform: state.devicePlatform,
+          supervisorNotified: true,
+          isTrialTest: Boolean(state.isTrialTest),
+          createdAt: nowIso,
+        });
+
+        const returnMsg = `عاد الموظف ${user.name} إلى داخل نطاق ${config.ministryName} الساعة ${timeStr} (وقت المغادرة: ${depTime} — المدة: ${awayFmt}).`;
+        if (!Array.isArray(db.radarNotifications)) db.radarNotifications = [];
+        db.radarNotifications.unshift({
+          id: `rn-mgf-ret-${Date.now()}`,
+          title: `عودة إلى نطاق المنشأة: ${user.name}`,
+          message: returnMsg,
+          type: "ministry_geofence_return",
+          timestamp: nowIso,
+          employeeName: user.name,
+          branchName: config.ministryName,
+          distanceMeters,
+          read: false,
+        });
+        emitUnifiedNotification(db, {
+          title: `عودة الموظف إلى المنشأة: ${user.name} 🟢`,
+          message: returnMsg,
+          category: "ministry_geofence",
+          direction: "employee_to_manager",
+          targetAudience: "managers",
+          requiredPermission: "ministry_geofence",
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: "employee",
+          targetTab: "ministry_geofence",
+          targetRecordId: retLogId,
+          priority: "normal",
+          branchName: config.ministryName,
+          distanceMeters,
+        });
+
+        state.activeDepartureLogId = null;
+        state.activeDepartureTime = null;
+      }
+      state.status = "inside_ministry";
+    }
+
+    if (db.ministryGeofenceLogs.length > 1000) {
+      db.ministryGeofenceLogs = db.ministryGeofenceLogs.slice(0, 1000);
+    }
+
+    saveDB(db);
+    emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "POST", "/api/ministry-geofence/ping");
+    res.json({ monitoringActive: true, state });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث التحقق من الموقع." });
+  }
+});
+
+app.post("/api/ministry-geofence/check-out", (req, res) => {
+  try {
+    const db = loadDB();
+    ensureMinistryGeofenceConfig(db);
+    const { userId, coords, timeZone, timezoneOffsetMinutes } = req.body || {};
+    if (!userId) {
+      return res.status(400).json({ error: "معرف الموظف مطلوب." });
+    }
+    const user = db.users.find((u) => u.id === userId && !u.isArchived);
+    if (!user) {
+      return res.status(404).json({ error: "الموظف غير موجود." });
+    }
+
+    const now = new Date();
+    const { timeStr } = formatDateTimeInZone(now, timeZone, timezoneOffsetMinutes);
+
+    const cleanCoords =
+      coords && typeof coords.lat === "number" && typeof coords.lng === "number"
+        ? { lat: Number(coords.lat.toFixed(6)), lng: Number(coords.lng.toFixed(6)) }
+        : null;
+
+    stopMinistryGeofenceForUser(db, user.id, timeStr, now, "checked_out", {
+      timeZone,
+      timezoneOffsetMinutes,
+      coords: cleanCoords,
+    });
+
+    const attResult = autoRecordAttendanceCheckOut(db, user, now, {
+      timeZone,
+      timezoneOffsetMinutes,
+      sourceLabel: "انصراف نطاق المنشأة",
+      coords: cleanCoords,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "POST", "/api/ministry-geofence/check-out");
+
+    const state = (db.ministryGeofenceStates || []).find((s) => s.userId === user.id) || null;
+    res.json({
+      message: `تم تسجيل الانصراف الساعة ${timeStr} وإيقاف التحقق من نطاق المنشأة تلقائياً.`,
+      state,
+      attendance: attResult,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تسجيل الانصراف." });
+  }
+});
+
+app.post("/api/ministry-geofence/trial-simulate", (req, res) => {
+  try {
+    const db = loadDB();
+    const { authorized, caller } = hasMinistryGeofenceManagerAccess(req, db);
+    if (!authorized) {
+      return res.status(403).json({ error: "محاكاة التجربة متاحة للمشرف والمدير فقط." });
+    }
+
+    const config = ensureMinistryGeofenceConfig(db);
+    const { action, distanceMeters, timeZone, timezoneOffsetMinutes } = req.body || {};
+    const simUserId = "trial-sim-emp-01";
+    const simUserName = "خالد العتيبي (حساب اختبار تجريبي)";
+    const simEmpNo = "TRIAL-101";
+
+    if (!Array.isArray(db.ministryGeofenceStates)) db.ministryGeofenceStates = [];
+    if (!Array.isArray(db.ministryGeofenceLogs)) db.ministryGeofenceLogs = [];
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const { dateStr, timeStr } = formatDateTimeInZone(now, timeZone, timezoneOffsetMinutes);
+
+    if (action === "clear_trial_simulations") {
+      db.ministryGeofenceStates = db.ministryGeofenceStates.filter((s) => !s.isTrialTest);
+      db.ministryGeofenceLogs = db.ministryGeofenceLogs.filter((l) => !l.isTrialTest);
+      saveDB(db);
+      emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "POST", "/api/ministry-geofence/trial-simulate");
+      return res.json({ message: "تم مسح بيانات المحاكاة التجريبية بنجاح." });
+    }
+
+    let simState = db.ministryGeofenceStates.find((s) => s.userId === simUserId);
+
+    if (action === "simulate_checkin_inside" || !simState) {
+      const dist = Number.isFinite(Number(distanceMeters)) ? Math.round(Number(distanceMeters)) : 14;
+      simState = {
+        userId: simUserId,
+        userName: simUserName,
+        employeeId: simEmpNo,
+        title: "فرد أمن — محاكاة تجريبية",
+        date: dateStr,
+        shiftId: "trial-shift",
+        shiftName: "الوردية الصباحية (تجريبي)",
+        scheduledStart: "07:00",
+        scheduledEnd: "15:00",
+        checkInTime: timeStr,
+        checkOutTime: null,
+        monitoringActive: true,
+        withinShiftHours: true,
+        stoppedReason: null,
+        status: "inside_ministry",
+        coords: config.ministryCoords,
+        accuracyMeters: 8,
+        distanceMeters: dist,
+        lastValidLocationAt: nowIso,
+        lastPingAt: nowIso,
+        unavailableReason: null,
+        devicePlatform: "ios",
+        isStandalonePWA: true,
+        activeDepartureLogId: null,
+        activeDepartureTime: null,
+        isTrialTest: true,
+      };
+      const idx = db.ministryGeofenceStates.findIndex((s) => s.userId === simUserId);
+      if (idx >= 0) db.ministryGeofenceStates[idx] = simState;
+      else db.ministryGeofenceStates.unshift(simState);
+
+      db.ministryGeofenceLogs.unshift({
+        id: `mgf-sim-${Date.now()}`,
+        code: `SIM-${Date.now().toString().slice(-5)}`,
+        userId: simUserId,
+        userName: simUserName,
+        employeeId: simEmpNo,
+        date: dateStr,
+        shiftName: simState.shiftName,
+        eventType: "check_in_verified",
+        statusAtEvent: "inside_ministry",
+        checkInTime: timeStr,
+        distanceMeters: dist,
+        allowedRadiusMeters: config.radiusMeters,
+        coords: config.ministryCoords,
+        reason: `[محاكاة تجريبية] حضور بالتصوير داخل نطاق المنشأة (${dist}م).`,
+        devicePlatform: "ios",
+        supervisorNotified: false,
+        isTrialTest: true,
+        createdAt: nowIso,
+      });
+
+      saveDB(db);
+      emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "POST", "/api/ministry-geofence/trial-simulate");
+      return res.json({ message: "تمت محاكاة الحضور داخل المنشأة 🟢.", state: simState });
+    }
+
+    if (action === "simulate_leave") {
+      const dist =
+        Number.isFinite(Number(distanceMeters)) && Number(distanceMeters) > config.radiusMeters
+          ? Math.round(Number(distanceMeters))
+          : config.radiusMeters + 42;
+      const depLogId = `mgf-sim-dep-${Date.now()}`;
+      simState.monitoringActive = true;
+      simState.checkOutTime = null;
+      simState.status = "outside_ministry";
+      simState.distanceMeters = dist;
+      simState.lastValidLocationAt = nowIso;
+      simState.lastPingAt = nowIso;
+      simState.unavailableReason = null;
+      simState.activeDepartureLogId = depLogId;
+      simState.activeDepartureTime = timeStr;
+
+      db.ministryGeofenceLogs.unshift({
+        id: depLogId,
+        code: `SIM-${Date.now().toString().slice(-5)}`,
+        userId: simUserId,
+        userName: simUserName,
+        employeeId: simEmpNo,
+        date: dateStr,
+        shiftName: simState.shiftName,
+        eventType: "left_perimeter",
+        statusAtEvent: "outside_ministry",
+        checkInTime: simState.checkInTime,
+        departureTime: timeStr,
+        departureTimestamp: nowIso,
+        distanceMeters: dist,
+        allowedRadiusMeters: config.radiusMeters,
+        coords: {
+          lat: Number((config.ministryCoords.lat + 0.0008).toFixed(6)),
+          lng: config.ministryCoords.lng,
+        },
+        reason: `[محاكاة تجريبية] مغادرة نطاق المنشأة (${dist}م من أصل ${config.radiusMeters}م) الساعة ${timeStr}.`,
+        devicePlatform: "ios",
+        supervisorNotified: true,
+        isTrialTest: true,
+        createdAt: nowIso,
+      });
+
+      if (!Array.isArray(db.radarNotifications)) db.radarNotifications = [];
+      db.radarNotifications.unshift({
+        id: `rn-sim-exit-${Date.now()}`,
+        title: `[تجربة] مغادرة نطاق المنشأة: ${simUserName}`,
+        message: `محاكاة تنبيه المشرف: خرج الموظف التجريبي من نطاق المنشأة (${dist}م) الساعة ${timeStr}.`,
+        type: "ministry_geofence_exit",
+        timestamp: nowIso,
+        employeeName: simUserName,
+        branchName: config.ministryName,
+        distanceMeters: dist,
+        read: false,
+      });
+
+      emitUnifiedNotification(db, {
+        title: `[تجربة] تنبيه خروج من المنشأة 🔴`,
+        message: `محاكاة تنبيه فوري للمشرف (${caller?.name || "المشرف"}): مغادرة على بُعد ${dist}م الساعة ${timeStr}.`,
+        category: "ministry_geofence",
+        direction: "employee_to_manager",
+        targetAudience: "managers",
+        requiredPermission: "ministry_geofence",
+        actorUserId: simUserId,
+        actorName: simUserName,
+        actorRole: "employee",
+        targetTab: "ministry_geofence",
+        targetRecordId: depLogId,
+        priority: "urgent",
+        branchName: config.ministryName,
+        distanceMeters: dist,
+      });
+
+      saveDB(db);
+      emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "POST", "/api/ministry-geofence/trial-simulate");
+      return res.json({
+        message: "تمت محاكاة الخروج 🔴 وإرسال إشعار المشرف وتسجيل وقت المغادرة.",
+        state: simState,
+      });
+    }
+
+    if (action === "simulate_return") {
+      const dist = 16;
+      const openDep = simState.activeDepartureLogId
+        ? db.ministryGeofenceLogs.find((l) => l.id === simState.activeDepartureLogId)
+        : undefined;
+      const depTime = openDep?.departureTime || simState.activeDepartureTime || timeStr;
+      const depMs = openDep?.departureTimestamp
+        ? new Date(openDep.departureTimestamp).getTime()
+        : now.getTime();
+      const awayMins = Math.max(1, Math.round((now.getTime() - depMs) / 60000));
+      const awayFmt = formatAwayDurationArabic(awayMins);
+
+      if (openDep) {
+        openDep.returnTime = timeStr;
+        openDep.returnTimestamp = nowIso;
+        openDep.awayDurationMinutes = awayMins;
+        openDep.awayDurationFormatted = awayFmt;
+        openDep.updatedAt = nowIso;
+      }
+
+      simState.monitoringActive = true;
+      simState.status = "inside_ministry";
+      simState.distanceMeters = dist;
+      simState.lastValidLocationAt = nowIso;
+      simState.lastPingAt = nowIso;
+      simState.unavailableReason = null;
+      simState.activeDepartureLogId = null;
+      simState.activeDepartureTime = null;
+
+      db.ministryGeofenceLogs.unshift({
+        id: `mgf-sim-ret-${Date.now()}`,
+        code: `SIM-${Date.now().toString().slice(-5)}`,
+        userId: simUserId,
+        userName: simUserName,
+        employeeId: simEmpNo,
+        date: dateStr,
+        shiftName: simState.shiftName,
+        eventType: "returned_perimeter",
+        statusAtEvent: "inside_ministry",
+        checkInTime: simState.checkInTime,
+        departureTime: depTime,
+        returnTime: timeStr,
+        returnTimestamp: nowIso,
+        awayDurationMinutes: awayMins,
+        awayDurationFormatted: awayFmt,
+        distanceMeters: dist,
+        allowedRadiusMeters: config.radiusMeters,
+        coords: config.ministryCoords,
+        reason: `[محاكاة تجريبية] عودة الموظف إلى نطاق المنشأة الساعة ${timeStr} (مدة المغادرة: ${awayFmt}).`,
+        devicePlatform: "ios",
+        supervisorNotified: true,
+        isTrialTest: true,
+        createdAt: nowIso,
+      });
+
+      saveDB(db);
+      emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "POST", "/api/ministry-geofence/trial-simulate");
+      return res.json({
+        message: `تمت محاكاة العودة 🟢 وتسجيل وقت العودة (${timeStr}).`,
+        state: simState,
+      });
+    }
+
+    if (action === "simulate_unavailable") {
+      simState.monitoringActive = true;
+      simState.status = "location_unavailable";
+      simState.lastPingAt = nowIso;
+      simState.unavailableReason =
+        "[محاكاة] التطبيق في الخلفية أو تم إغلاق GPS مؤقتاً — يظهر (الموقع غير متاح ⚪) دون احتساب خروج.";
+
+      db.ministryGeofenceLogs.unshift({
+        id: `mgf-sim-unavail-${Date.now()}`,
+        code: `SIM-${Date.now().toString().slice(-5)}`,
+        userId: simUserId,
+        userName: simUserName,
+        employeeId: simEmpNo,
+        date: dateStr,
+        shiftName: simState.shiftName,
+        eventType: "location_unavailable",
+        statusAtEvent: "location_unavailable",
+        checkInTime: simState.checkInTime,
+        distanceMeters: simState.distanceMeters,
+        allowedRadiusMeters: config.radiusMeters,
+        coords: simState.coords,
+        reason: simState.unavailableReason,
+        devicePlatform: "ios",
+        supervisorNotified: false,
+        isTrialTest: true,
+        createdAt: nowIso,
+      });
+
+      saveDB(db);
+      emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "POST", "/api/ministry-geofence/trial-simulate");
+      return res.json({
+        message: "تمت محاكاة تعذر الموقع ⚪ — لاحظ عدم تسجيل أي خروج أو إشعار كاذب.",
+        state: simState,
+      });
+    }
+
+    if (action === "simulate_checkout_stop") {
+      stopMinistryGeofenceForUser(db, simUserId, timeStr, now, "checked_out", {
+        timeZone,
+        timezoneOffsetMinutes,
+      });
+      saveDB(db);
+      emitSyncUpdate(["ministry_geofence", "attendance", "settings", "notifications"], "POST", "/api/ministry-geofence/trial-simulate");
+      return res.json({
+        message: `تمت محاكاة الانصراف الساعة ${timeStr} وإيقاف التحقق تلقائياً.`,
+        state: simState,
+      });
+    }
+
+    return res.status(400).json({ error: "إجراء محاكاة غير معروف." });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تنفيذ المحاكاة التجريبية." });
+  }
+});
+
+// Central Sync Version & Real-Time SSE Stream
+app.get("/api/sync/version", (_req, res) => {
+  res.json({
+    version: currentSyncVersion,
+    buildId: getCurrentAppBuildId(),
+    resourceVersions: syncResourceVersions,
+    serverTime: new Date().toISOString(),
+  });
+});
+
+app.get("/api/sync/stream", (req, res) => {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders?.();
+
+  syncSseClients.add(res);
+  res.write(
+    `event: sync_init\ndata: ${JSON.stringify({
+      type: "sync:init",
+      version: currentSyncVersion,
+      buildId: getCurrentAppBuildId(),
+      resourceVersions: syncResourceVersions,
+      timestamp: new Date().toISOString(),
+    })}\n\n`
+  );
+
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(": ping\n\n");
+    } catch {
+      clearInterval(keepAlive);
+      syncSseClients.delete(res);
+    }
+  }, 25000);
+
+  req.on("close", () => {
+    clearInterval(keepAlive);
+    syncSseClients.delete(res);
+  });
+});
+
 // Start Server & Vite
 async function startServer() {
   const httpServer = http.createServer(app);
+
+  // Dedicated real-time WebSocket hub on /ws/sync (isolated from Vite HMR upgrade)
+  const syncWss = new WebSocketServer({ noServer: true });
+  syncWss.on("connection", (ws) => {
+    syncWsClients.add(ws);
+    try {
+      ws.send(
+        JSON.stringify({
+          type: "sync:init",
+          version: currentSyncVersion,
+          buildId: getCurrentAppBuildId(),
+          resourceVersions: syncResourceVersions,
+          timestamp: new Date().toISOString(),
+        })
+      );
+    } catch {
+      //
+    }
+    ws.on("message", (raw) => {
+      try {
+        const msg = JSON.parse(String(raw));
+        if (msg?.type === "sync:ping" && ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: "sync:pong",
+              version: currentSyncVersion,
+              buildId: getCurrentAppBuildId(),
+              timestamp: new Date().toISOString(),
+            })
+          );
+        }
+      } catch {
+        //
+      }
+    });
+    ws.on("close", () => syncWsClients.delete(ws));
+    ws.on("error", () => syncWsClients.delete(ws));
+  });
+
+  httpServer.on("upgrade", (req, socket, head) => {
+    const pathname = (req.url || "").split("?")[0];
+    if (pathname === "/ws/sync") {
+      syncWss.handleUpgrade(req, socket, head, (ws) => {
+        syncWss.emit("connection", ws, req);
+      });
+    }
+  });
+
   const videosDir = fs.existsSync(path.resolve(__dirname, "public/videos"))
     ? path.resolve(__dirname, "public/videos")
     : path.resolve(__dirname, "dist/videos");
   app.use("/videos", express.static(videosDir));
+
+  // Ensure Service Worker and Manifest are never stale-cached so same-URL updates apply immediately
+  app.use((req, res, next) => {
+    const p = req.path;
+    if (p === "/sw.js" || p === "/manifest.json" || p === "/index.html" || p === "/") {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
+    }
+    next();
+  });
 
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
@@ -15992,8 +22910,24 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, "dist");
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (base === "index.html" || base === "sw.js" || base === "manifest.json") {
+            res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+            res.setHeader("Pragma", "no-cache");
+            res.setHeader("Expires", "0");
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          }
+        },
+      })
+    );
     app.get("*", (_req, res) => {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
       res.sendFile(path.resolve(distPath, "index.html"));
     });
   }

@@ -16,11 +16,13 @@ import {
   RefreshCw,
   Printer,
   ChevronDown,
+  Pencil,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
 import { EmployeeWarning } from "../types";
 import { PrintBrandHeader } from "./PrintBrandHeader";
+import { useSyncRefresh } from "../utils/syncBus";
 
 export const WarningsView: React.FC = () => {
   const { user } = useAuth();
@@ -34,12 +36,15 @@ export const WarningsView: React.FC = () => {
   const [filterType, setFilterType] = useState<string>("all");
   const [filterStatus, setFilterStatus] = useState<string>("all");
 
-  // Add Warning Modal
+  // Add / Edit Warning Modal
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [editingWarning, setEditingWarning] = useState<EmployeeWarning | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
   const [warningType, setWarningType] = useState<
     "إنذار شفهي" | "إنذار كتابي أول" | "إنذار كتابي ثانٍ" | "إنذار نهائي ولفت نظر"
   >("إنذار شفهي");
+  const [warningStatus, setWarningStatus] = useState<"نشط" | "منتهي">("نشط");
   const [reason, setReason] = useState("");
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -55,12 +60,12 @@ export const WarningsView: React.FC = () => {
     setTimeout(() => setToast(null), 4000);
   };
 
-  const loadData = async () => {
+  const loadData = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const [wrnRes, empRes] = await Promise.all([
-        fetch("/api/warnings"),
-        fetch("/api/employees"),
+        fetch("/api/warnings", { cache: "no-store" }),
+        fetch("/api/employees", { cache: "no-store" }),
       ]);
       const wrnData = await wrnRes.json();
       const empData = await empRes.json();
@@ -69,59 +74,105 @@ export const WarningsView: React.FC = () => {
       if (empData.employees) setEmployees(empData.employees.filter((e: any) => e.status === "active"));
     } catch (e: any) {
       console.error(e);
-      showToast("error", "فشل جلب سجل الإنذارات.");
+      if (!silent) showToast("error", "فشل جلب سجل الإنذارات.");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, []);
 
-  const handleCreateWarning = async (e: React.FormEvent) => {
+  useSyncRefresh(
+    ["warnings", "employees"],
+    () => {
+      loadData(true);
+    },
+    true
+  );
+
+  const openCreateModal = () => {
+    setEditingWarning(null);
+    setSelectedEmployeeId("");
+    setWarningType("إنذار شفهي");
+    setWarningStatus("نشط");
+    setReason("");
+    setNotes("");
+    setIsAddModalOpen(true);
+  };
+
+  const openEditModal = (w: EmployeeWarning) => {
+    setEditingWarning(w);
+    setSelectedEmployeeId(w.employeeId);
+    setWarningType(w.type);
+    setWarningStatus((w.status as any) || "نشط");
+    setReason(w.reason);
+    setNotes(w.notes || "");
+    setIsAddModalOpen(true);
+  };
+
+  const handleCreateOrUpdateWarning = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedEmployeeId || !reason.trim()) {
+    if ((!editingWarning && !selectedEmployeeId) || !reason.trim()) {
       showToast("error", "يرجى اختيار الموظف وكتابة سبب الإنذار.");
       return;
     }
 
     setSubmitting(true);
     try {
-      const res = await fetch("/api/warnings", {
-        method: "POST",
+      const endpoint = editingWarning
+        ? `/api/warnings/${encodeURIComponent(editingWarning.id)}`
+        : "/api/warnings";
+      const method = editingWarning ? "PUT" : "POST";
+      const res = await fetch(endpoint, {
+        method,
         headers: {
           "Content-Type": "application/json",
           "x-user-role": user?.role || "employee",
           "x-user-id": user?.id || "",
         },
-        body: JSON.stringify({
-          employeeId: selectedEmployeeId,
-          type: warningType,
-          reason,
-          notes,
-        }),
+        body: JSON.stringify(
+          editingWarning
+            ? {
+                type: warningType,
+                reason: reason.trim(),
+                notes: notes.trim(),
+                status: warningStatus,
+              }
+            : {
+                employeeId: selectedEmployeeId,
+                type: warningType,
+                reason: reason.trim(),
+                notes: notes.trim(),
+              }
+        ),
       });
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
-      showToast("success", "تم إصدار الإنذار الرسمي وتوثيقه في ملف الموظف.");
+      showToast(
+        "success",
+        editingWarning
+          ? "تم تعديل الإنذار الرسمي ومزامنته مع جميع الأجهزة."
+          : "تم إصدار الإنذار الرسمي وتوثيقه في ملف الموظف."
+      );
       setIsAddModalOpen(false);
+      setEditingWarning(null);
       setReason("");
       setNotes("");
-      loadData();
+      loadData(true);
     } catch (err: any) {
-      showToast("error", err?.message || "فشل إصدار الإنذار.");
+      showToast("error", err?.message || "فشل حفظ الإنذار.");
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("هل أنت متأكد من حذف هذا الإنذار؟")) return;
     try {
-      const res = await fetch(`/api/warnings/${id}`, {
+      const res = await fetch(`/api/warnings/${encodeURIComponent(id)}`, {
         method: "DELETE",
         headers: {
           "x-user-role": user?.role || "employee",
@@ -130,8 +181,9 @@ export const WarningsView: React.FC = () => {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
+      setConfirmDeleteId(null);
       showToast("success", "تم حذف الإنذار بنجاح.");
-      loadData();
+      loadData(true);
     } catch (err: any) {
       showToast("error", err?.message || "فشل الحذف.");
     }
@@ -225,7 +277,7 @@ export const WarningsView: React.FC = () => {
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
           <button
-            onClick={loadData}
+            onClick={() => loadData(false)}
             disabled={loading}
             className="p-2.5 rounded-xl bg-white/10 border border-white/15 hover:bg-white/20 text-cyan-100 hover:text-white transition-colors cursor-pointer"
             title="تحديث البيانات"
@@ -235,7 +287,7 @@ export const WarningsView: React.FC = () => {
 
           {isManager && (
             <button
-              onClick={() => setIsAddModalOpen(true)}
+              onClick={openCreateModal}
               className="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl brand-primary-btn font-bold text-xs shadow-sm active:scale-95 transition-all cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -366,15 +418,39 @@ export const WarningsView: React.FC = () => {
                     <Printer className="w-3.5 h-3.5" />
                   </button>
 
-                  {isManager && (
-                    <button
-                      onClick={() => handleDelete(w.id)}
-                      className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-300 cursor-pointer"
-                      title="حذف الإنذار"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                  {isManager && confirmDeleteId === w.id ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => handleDelete(w.id)}
+                        className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        تأكيد الحذف
+                      </button>
+                      <button
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  ) : isManager ? (
+                    <>
+                      <button
+                        onClick={() => openEditModal(w)}
+                        className="p-1.5 rounded-lg bg-cyan-50 dark:bg-cyan-500/15 hover:bg-cyan-100 border border-cyan-200 dark:border-cyan-500/30 text-[#0891b2] dark:text-cyan-300 cursor-pointer"
+                        title="تعديل الإنذار"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => setConfirmDeleteId(w.id)}
+                        className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-300 cursor-pointer"
+                        title="حذف الإنذار"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -382,50 +458,73 @@ export const WarningsView: React.FC = () => {
         )}
       </div>
 
-      {/* Add Warning Modal */}
+      {/* Add / Edit Warning Modal */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in">
           <div className="bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-cyan-500/30 rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden">
             <div className="brand-header-bg px-6 py-4 flex items-center justify-between border-b border-cyan-400/35 text-white">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-5 h-5 text-cyan-300" />
-                <h3 className="text-base font-bold">إصدار إنذار رسمي لموظف</h3>
+                <h3 className="text-base font-bold">
+                  {editingWarning ? `تعديل الإنذار (${editingWarning.code})` : "إصدار إنذار رسمي لموظف"}
+                </h3>
               </div>
               <button onClick={() => setIsAddModalOpen(false)} className="text-cyan-200 hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateWarning} className="p-6 space-y-3.5 text-xs">
-              <div className="space-y-1">
-                <label className="font-semibold text-slate-700 dark:text-slate-300">الموظف المعني بالإنذار:</label>
-                <select
-                  required
-                  value={selectedEmployeeId}
-                  onChange={(e) => setSelectedEmployeeId(e.target.value)}
-                  className="w-full bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl p-2.5 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
-                >
-                  <option value="">-- اختر الموظف --</option>
-                  {employees.map((emp) => (
-                    <option key={emp.id} value={emp.id}>
-                      {emp.name} ({emp.employeeId})
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <form onSubmit={handleCreateOrUpdateWarning} className="p-6 space-y-3.5 text-xs">
+              {!editingWarning ? (
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700 dark:text-slate-300">الموظف المعني بالإنذار:</label>
+                  <select
+                    required
+                    value={selectedEmployeeId}
+                    onChange={(e) => setSelectedEmployeeId(e.target.value)}
+                    className="w-full bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl p-2.5 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
+                  >
+                    <option value="">-- اختر الموظف --</option>
+                    {employees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.name} ({emp.employeeId})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="p-2.5 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] font-bold text-slate-800 dark:text-slate-200">
+                  الموظف: {editingWarning.employeeName} ({editingWarning.employeeNumber})
+                </div>
+              )}
 
-              <div className="space-y-1">
-                <label className="font-semibold text-slate-700 dark:text-slate-300">نوع ودرجة الإنذار:</label>
-                <select
-                  value={warningType}
-                  onChange={(e) => setWarningType(e.target.value as any)}
-                  className="w-full bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl p-2.5 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
-                >
-                  <option value="إنذار شفهي">إنذار شفهي</option>
-                  <option value="إنذار كتابي أول">إنذار كتابي أول</option>
-                  <option value="إنذار كتابي ثانٍ">إنذار كتابي ثانٍ</option>
-                  <option value="إنذار نهائي ولفت نظر">إنذار نهائي ولفت نظر</option>
-                </select>
+              <div className={editingWarning ? "grid grid-cols-2 gap-3" : ""}>
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700 dark:text-slate-300">نوع ودرجة الإنذار:</label>
+                  <select
+                    value={warningType}
+                    onChange={(e) => setWarningType(e.target.value as any)}
+                    className="w-full bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl p-2.5 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
+                  >
+                    <option value="إنذار شفهي">إنذار شفهي</option>
+                    <option value="إنذار كتابي أول">إنذار كتابي أول</option>
+                    <option value="إنذار كتابي ثانٍ">إنذار كتابي ثانٍ</option>
+                    <option value="إنذار نهائي ولفت نظر">إنذار نهائي ولفت نظر</option>
+                  </select>
+                </div>
+                {editingWarning && (
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-700 dark:text-slate-300">حالة الإنذار:</label>
+                    <select
+                      value={warningStatus}
+                      onChange={(e) => setWarningStatus(e.target.value as any)}
+                      className="w-full bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl p-2.5 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
+                    >
+                      <option value="نشط">نشط</option>
+                      <option value="منتهي">منتهي</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1">
@@ -465,7 +564,13 @@ export const WarningsView: React.FC = () => {
                   className="px-6 py-2.5 rounded-xl brand-primary-btn font-bold flex items-center gap-2 shadow-sm cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
-                  <span>{submitting ? "جاري الإصدار..." : "اعتماد وإصدار الإنذار"}</span>
+                  <span>
+                    {submitting
+                      ? "جاري الحفظ..."
+                      : editingWarning
+                      ? "حفظ تعديلات الإنذار"
+                      : "اعتماد وإصدار الإنذار"}
+                  </span>
                 </button>
               </div>
             </form>

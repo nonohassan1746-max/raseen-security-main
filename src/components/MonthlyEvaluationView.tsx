@@ -23,6 +23,7 @@ import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
 import { MonthlyEvaluation } from "../types";
 import { PrintBrandHeader } from "./PrintBrandHeader";
+import { useSyncRefresh } from "../utils/syncBus";
 
 export const MonthlyEvaluationView: React.FC = () => {
   const { user } = useAuth();
@@ -43,23 +44,31 @@ export const MonthlyEvaluationView: React.FC = () => {
     setTimeout(() => setToast(null), 4000);
   };
 
-  const loadData = async () => {
+  const loadData = async (silent = false) => {
     try {
-      setLoading(true);
-      const res = await fetch("/api/evaluations");
+      if (!silent) setLoading(true);
+      const res = await fetch("/api/evaluations", { cache: "no-store" });
       const data = await res.json();
       if (data.evaluations) setEvaluations(data.evaluations);
     } catch (e: any) {
       console.error(e);
-      showToast("error", "فشل جلب بيانات التقييم الشهري.");
+      if (!silent) showToast("error", "فشل جلب بيانات التقييم الشهري.");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, []);
+
+  useSyncRefresh(
+    ["evaluations", "violations", "warnings", "achievements", "attendance", "employees"],
+    () => {
+      loadData(true);
+    },
+    true
+  );
 
   const handleRecalculate = async () => {
     setRecalculating(true);
@@ -412,7 +421,7 @@ export const MonthlyEvaluationView: React.FC = () => {
                 <span className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold block mb-0.5">ملاحظات الاعتماد:</span>
                 <p>{selectedEvaluation.notes}</p>
                 <div className="mt-2 text-[10px] text-slate-500 dark:text-slate-400 font-mono">
-                  مراجع التقييم: {selectedEvaluation.reviewedBy || "حسن داحش محرزي"}
+                  مراجع التقييم: {selectedEvaluation.reviewedBy || "إدارة الأمن والسلامة"}
                 </div>
               </div>
 

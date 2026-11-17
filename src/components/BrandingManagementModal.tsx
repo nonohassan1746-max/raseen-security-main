@@ -721,7 +721,7 @@ export const BrandingManagementModal: React.FC<BrandingManagementModalProps> = (
                               الموظفين
                             </div>
                             <div className="px-2 py-1 rounded-lg text-[10px] text-slate-600 dark:text-slate-300 truncate">
-                              رادار GPS
+                              استلام الموقع
                             </div>
                           </div>
                           <div className="col-span-2 space-y-2">

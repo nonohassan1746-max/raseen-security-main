@@ -52,6 +52,7 @@ import {
   FireTrainingEmployeeStatus,
   FireTrainingSummary,
 } from "../types";
+import { useSyncRefresh } from "../utils/syncBus";
 
 interface FireSafetyTrainingViewProps {
   onBack?: () => void;
@@ -185,15 +186,16 @@ export const FireSafetyTrainingView: React.FC<FireSafetyTrainingViewProps> = ({
     setTimeout(() => setToast(null), 4000);
   };
 
-  const fetchTrainingData = async () => {
+  const fetchTrainingData = async (silent = false) => {
     if (!user) return;
     try {
-      setLoadingResults(true);
+      if (!silent) setLoadingResults(true);
       const res = await fetch(
         `/api/fire-training/results?role=${encodeURIComponent(
           user.role
         )}&userId=${encodeURIComponent(user.id)}`,
         {
+          cache: "no-store",
           headers: {
             "x-user-role": user.role,
             "x-user-id": user.id,
@@ -212,13 +214,21 @@ export const FireSafetyTrainingView: React.FC<FireSafetyTrainingViewProps> = ({
     } catch {
       // silent fallback
     } finally {
-      setLoadingResults(false);
+      if (!silent) setLoadingResults(false);
     }
   };
 
   useEffect(() => {
-    fetchTrainingData();
+    fetchTrainingData(false);
   }, [user?.id, user?.role]);
+
+  useSyncRefresh(
+    ["fire_training", "employees"],
+    () => {
+      void fetchTrainingData(true);
+    },
+    Boolean(user?.id)
+  );
 
   useEffect(() => {
     if (activeTab !== "videos") {
@@ -2180,7 +2190,7 @@ export const FireSafetyTrainingView: React.FC<FireSafetyTrainingViewProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={fetchTrainingData}
+              onClick={() => fetchTrainingData(false)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2.5 min-h-[42px] rounded-xl bg-slate-100 dark:bg-[#0b2540] hover:bg-slate-200 dark:hover:bg-[#123960] border border-[#cadce9] dark:border-[#163d61] text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             >
               <RefreshCw

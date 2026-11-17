@@ -24,6 +24,7 @@ import {
   FingerprintPunchType,
   RequestAuditLog,
 } from "../types";
+import { useSyncRefresh } from "../utils/syncBus";
 
 interface FingerprintCorrectionsViewProps {
   onBack?: () => void;
@@ -82,15 +83,16 @@ export const FingerprintCorrectionsView: React.FC<
     setTimeout(() => setToast(null), 4500);
   };
 
-  const fetchCorrections = async () => {
+  const fetchCorrections = async (silent = false) => {
     if (!user) return;
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const res = await fetch(
         `/api/fingerprint-corrections?userId=${encodeURIComponent(
           user.id
         )}&role=${encodeURIComponent(user.role)}`,
         {
+          cache: "no-store",
           headers: {
             "x-user-id": user.id,
             "x-user-role": user.role,
@@ -99,23 +101,37 @@ export const FingerprintCorrectionsView: React.FC<
       );
       if (res.ok) {
         const data = await res.json();
-        setRequests(Array.isArray(data.requests) ? data.requests : []);
+        const list: FingerprintCorrectionRequest[] = Array.isArray(data.requests) ? data.requests : [];
+        setRequests(list);
         setAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
         setPersonalAttendance(
           Array.isArray(data.personalAttendance) ? data.personalAttendance : []
         );
         if (data.summary) setSummary(data.summary);
+        setDecisionModal((prev) => {
+          if (!prev) return null;
+          const updated = list.find((r) => r.id === prev.item.id);
+          return updated && updated.status === "pending" ? { ...prev, item: updated } : null;
+        });
       }
     } catch {
       // silent
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchCorrections();
+    fetchCorrections(false);
   }, [user?.id, user?.role]);
+
+  useSyncRefresh(
+    ["fingerprint_corrections", "attendance", "employees"],
+    () => {
+      void fetchCorrections(true);
+    },
+    Boolean(user?.id)
+  );
 
   // Auto-sync recordedTime from employee's official record whenever date or punchType changes
   useEffect(() => {
@@ -288,7 +304,7 @@ export const FingerprintCorrectionsView: React.FC<
 
         <button
           type="button"
-          onClick={fetchCorrections}
+          onClick={() => fetchCorrections(false)}
           className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-bold text-white cursor-pointer transition-colors"
         >
           <RefreshCw className={`w-3.5 h-3.5 text-cyan-300 ${loading ? "animate-spin" : ""}`} />

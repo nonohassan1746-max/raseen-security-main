@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
+import { useSyncRefresh } from "../utils/syncBus";
 
 export interface Incident {
   id: string;
@@ -64,7 +65,7 @@ export const IncidentsView: React.FC = () => {
     category: "مخالفة سلامة" as Incident["category"],
     severity: "متوسطة" as Incident["severity"],
     location: "",
-    reporter: "حسن داحش محرزي (المدير العام)",
+    reporter: "إدارة الأمن والسلامة",
     status: "مفتوح" as Incident["status"],
     actionTaken: "",
     notes: "",
@@ -81,24 +82,32 @@ export const IncidentsView: React.FC = () => {
   };
 
   // Fetch incidents list
-  const fetchIncidents = async () => {
-    setIsLoading(true);
+  const fetchIncidents = async (silent = false) => {
+    if (!silent) setIsLoading(true);
     try {
-      const res = await fetch("/api/incidents");
+      const res = await fetch("/api/incidents", { cache: "no-store" });
       const data = await res.json();
       if (data.incidents) {
         setIncidents(data.incidents);
       }
     } catch {
-      showToast("فشل جلب قائمة البلاغات والحوادث من الخادم.", "error");
+      if (!silent) showToast("فشل جلب قائمة البلاغات والحوادث من الخادم.", "error");
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchIncidents();
+    fetchIncidents(false);
   }, []);
+
+  useSyncRefresh(
+    ["incidents"],
+    () => {
+      fetchIncidents(true);
+    },
+    true
+  );
 
   // Open Add Modal
   const handleOpenAdd = () => {
@@ -319,7 +328,7 @@ export const IncidentsView: React.FC = () => {
 
         <div className="flex items-center gap-2 self-start md:self-auto">
           <button
-            onClick={fetchIncidents}
+            onClick={() => fetchIncidents(false)}
             disabled={isLoading}
             className="p-2.5 bg-white/10 hover:bg-white/20 text-white rounded-xl border border-white/15 text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
             title="تحديث القائمة"

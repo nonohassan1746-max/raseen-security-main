@@ -31,11 +31,16 @@ import {
   Sun,
   Moon,
   X,
+  Compass,
+  Lock,
+  UserPlus,
+  LogIn,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
 import { canAccessTab, isPrimaryManagerUser } from "../utils/permissions";
 import { BrandEmblem } from "./MinistryEmblem";
+import { useSyncRefresh } from "../utils/syncBus";
 
 export type ExecutiveTab =
   | "control_center"
@@ -48,6 +53,7 @@ export type ExecutiveTab =
   | "evaluations"
   | "achievements"
   | "attendance"
+  | "ministry_geofence"
   | "leave_permissions"
   | "fingerprint_corrections"
   | "completed_tours"
@@ -65,9 +71,11 @@ export type ExecutiveTab =
   | "ai_assistant"
   | "settings"
   | "managers_permissions"
+  | "manager_review"
+  | "owner_center"
   | "support";
 
-type SidebarGroupId = "leadership" | "operations" | "safety" | "intelligence";
+type SidebarGroupId = "owner" | "leadership" | "operations" | "safety" | "intelligence";
 
 interface SidebarNavItem {
   id: ExecutiveTab;
@@ -75,6 +83,7 @@ interface SidebarNavItem {
   icon: React.ElementType;
   managerOnly?: boolean;
   primaryManagerOnly?: boolean;
+  ownerOnly?: boolean;
 }
 
 interface SidebarGroupConfig {
@@ -92,12 +101,14 @@ interface ExecutiveSidebarProps {
   onTabChange: (tab: ExecutiveTab) => void;
   isMobileDrawer?: boolean;
   onCloseMobileDrawer?: () => void;
+  forceEmployeePreview?: boolean;
 }
 
 const COLLAPSED_STORAGE_KEY = "raseen_sidebar_collapsed_v1";
 const GROUPS_STORAGE_KEY = "raseen_sidebar_groups_v1";
 
 const DEFAULT_OPEN_GROUPS: Record<SidebarGroupId, boolean> = {
+  owner: true,
   leadership: true,
   operations: true,
   safety: true,
@@ -145,12 +156,41 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
   onTabChange,
   isMobileDrawer = false,
   onCloseMobileDrawer,
+  forceEmployeePreview = false,
 }) => {
-  const { logout, user } = useAuth();
+  const { logout, user, openAuthModal } = useAuth();
   const { settings, updateSettings, branding } = useSettings();
   const isDark = settings.theme === "dark";
-  const isManager = user?.role === "manager";
-  const isPrimaryManager = isPrimaryManagerUser(user);
+  const isApprovedActiveUser = Boolean(user && user.status === "active" && !user.isArchived);
+  const isManager = isApprovedActiveUser && !forceEmployeePreview && user?.role === "manager";
+  const isPrimaryManager = isApprovedActiveUser && !forceEmployeePreview && isPrimaryManagerUser(user);
+  const isOwner = isApprovedActiveUser && user?.role === "owner";
+
+  const [isMinistryTrialOnly, setIsMinistryTrialOnly] = useState<boolean>(true);
+
+  const fetchMinistryTrialStatus = React.useCallback(async () => {
+    try {
+      const res = await fetch("/api/ministry-geofence/status", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        setIsMinistryTrialOnly(Boolean(data?.isTrialOnly));
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchMinistryTrialStatus();
+  }, [fetchMinistryTrialStatus]);
+
+  useSyncRefresh(
+    ["ministry_geofence", "settings"],
+    () => {
+      void fetchMinistryTrialStatus();
+    },
+    isApprovedActiveUser
+  );
 
   const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
     if (isMobileDrawer) return false;
@@ -193,6 +233,23 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
   const groups: SidebarGroupConfig[] = useMemo(
     () => [
       {
+        id: "owner",
+        title: "إدارة المالك",
+        icon: ShieldCheck,
+        headerClasses:
+          "bg-[#0a2540] text-white border-b border-cyan-500/35 dark:bg-[#041426] dark:text-cyan-100 dark:border-cyan-400/25",
+        iconClasses: "text-cyan-300",
+        borderClasses: "border-cyan-300/80 dark:border-cyan-500/40",
+        items: [
+          {
+            id: "owner_center",
+            label: "مركز المالك",
+            icon: ShieldCheck,
+            ownerOnly: true,
+          },
+        ],
+      },
+      {
         id: "leadership",
         title: "القيادة والإدارة",
         icon: ShieldCheck,
@@ -215,6 +272,12 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
             id: "managers_permissions",
             label: "إدارة المدراء والصلاحيات",
             icon: ShieldCheck,
+            primaryManagerOnly: true,
+          },
+          {
+            id: "manager_review",
+            label: "وضع المراجعة والاعتماد",
+            icon: ClipboardCheck,
             primaryManagerOnly: true,
           },
           {
@@ -258,6 +321,13 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
             id: "site_handover",
             label: "استلام وتسليم الموقع",
             icon: ArrowRightLeft,
+          },
+          {
+            id: "ministry_geofence",
+            label: isMinistryTrialOnly
+              ? "نطاق المنشأة التجريبي"
+              : "التحقق من نطاق المنشأة",
+            icon: Compass,
           },
           {
             id: "fire_extinguishers",
@@ -338,7 +408,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
           },
           {
             id: "radar",
-            label: "رادار الحضور GPS",
+            label: "استلام الورديات بالكاميرا",
             icon: Radar,
           },
           {
@@ -350,7 +420,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
         ],
       },
     ],
-    [isManager]
+    [isManager, isMinistryTrialOnly]
   );
 
   const systemItems: SidebarNavItem[] = useMemo(
@@ -371,8 +441,19 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
   );
 
   const isItemVisible = (item: SidebarNavItem): boolean => {
+    if (item.ownerOnly) return isOwner;
+    if (isOwner) return item.id === "support";
     if (item.primaryManagerOnly && !isPrimaryManager) return false;
     if (item.managerOnly && !isManager) return false;
+    if (item.id === "ministry_geofence" && !isManager && isMinistryTrialOnly) {
+      return false;
+    }
+    if (!isApprovedActiveUser) {
+      return true;
+    }
+    if (forceEmployeePreview) {
+      return item.id !== "employees" && item.id !== "reports" && item.id !== "settings";
+    }
     return canAccessTab(user, item.id);
   };
 
@@ -553,6 +634,9 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
                         {!compactMode && (
                           <span className="text-right leading-snug flex-1">{item.label}</span>
                         )}
+                        {!compactMode && !isApprovedActiveUser && item.id !== "dashboard" && (
+                          <Lock className="w-3.5 h-3.5 opacity-55 shrink-0" />
+                        )}
                       </button>
                     );
                   })}
@@ -597,24 +681,61 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
         )}
       </nav>
 
-      {/* Bottom Sticky Logout Card */}
-      <div className="shrink-0 p-2.5 border-t border-[#cadce9] dark:border-[#143554] bg-[#e5f0f7] dark:bg-[#051526]">
-        <button
-          type="button"
-          onClick={() => {
-            if (isMobileDrawer && onCloseMobileDrawer) {
-              onCloseMobileDrawer();
-            }
-            logout();
-          }}
-          title="تسجيل الخروج"
-          className={`w-full flex items-center ${
-            compactMode ? "justify-center px-2 py-2.5" : "justify-start gap-2.5 px-3 py-2"
-          } min-h-[40px] rounded-xl border border-rose-200 dark:border-rose-500/25 bg-white dark:bg-[#09213a] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-[12.5px] font-bold transition-colors cursor-pointer`}
-        >
-          <LogOut className="w-4 h-4 shrink-0" />
-          {!compactMode && <span>تسجيل الخروج</span>}
-        </button>
+      {/* Bottom Sticky Auth / Logout Card */}
+      <div className="shrink-0 p-2.5 border-t border-[#cadce9] dark:border-[#143554] bg-[#e5f0f7] dark:bg-[#051526] space-y-1.5">
+        {!isApprovedActiveUser ? (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                if (isMobileDrawer && onCloseMobileDrawer) {
+                  onCloseMobileDrawer();
+                }
+                openAuthModal("register");
+              }}
+              title="إنشاء حساب جديد"
+              className={`w-full flex items-center ${
+                compactMode ? "justify-center px-2 py-2.5" : "justify-start gap-2.5 px-3 py-2"
+              } min-h-[40px] rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white text-[12.5px] font-bold transition-colors cursor-pointer`}
+            >
+              <UserPlus className="w-4 h-4 shrink-0" />
+              {!compactMode && <span>إنشاء حساب جديد</span>}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (isMobileDrawer && onCloseMobileDrawer) {
+                  onCloseMobileDrawer();
+                }
+                openAuthModal("login");
+              }}
+              title="تسجيل الدخول"
+              className={`w-full flex items-center ${
+                compactMode ? "justify-center px-2 py-2.5" : "justify-start gap-2.5 px-3 py-2"
+              } min-h-[40px] rounded-xl border border-[#cadce9] dark:border-[#184468] bg-white dark:bg-[#09213a] text-[#0a2540] dark:text-cyan-200 hover:bg-cyan-50 dark:hover:bg-[#0e3254] text-[12.5px] font-bold transition-colors cursor-pointer`}
+            >
+              <LogIn className="w-4 h-4 shrink-0" />
+              {!compactMode && <span>تسجيل الدخول</span>}
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              if (isMobileDrawer && onCloseMobileDrawer) {
+                onCloseMobileDrawer();
+              }
+              logout();
+            }}
+            title="تسجيل الخروج"
+            className={`w-full flex items-center ${
+              compactMode ? "justify-center px-2 py-2.5" : "justify-start gap-2.5 px-3 py-2"
+            } min-h-[40px] rounded-xl border border-rose-200 dark:border-rose-500/25 bg-white dark:bg-[#09213a] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-[12.5px] font-bold transition-colors cursor-pointer`}
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            {!compactMode && <span>تسجيل الخروج</span>}
+          </button>
+        )}
       </div>
     </aside>
   );

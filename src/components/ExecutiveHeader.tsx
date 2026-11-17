@@ -16,6 +16,8 @@ import {
   Menu,
   Palette,
   User as UserIcon,
+  UserPlus,
+  LogIn,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
@@ -23,6 +25,8 @@ import { BrandEmblem } from "./MinistryEmblem";
 import { UserProfileModal } from "./UserProfileModal";
 import { RadarNotification } from "../types";
 import { canAccessTab, canManageBranding, isPrimaryManagerUser } from "../utils/permissions";
+import { useSyncRefresh } from "../utils/syncBus";
+import { isApiRateLimited } from "../utils/fetchSessionInterceptor";
 import managerAvatarImg from "../assets/images/manager_avatar_1794293188149.jpg";
 
 interface ExecutiveHeaderProps {
@@ -32,6 +36,7 @@ interface ExecutiveHeaderProps {
   onOpenFingerprintCorrections?: () => void;
   onOpenRadar?: () => void;
   onOpenAttendance?: () => void;
+  onOpenMinistryGeofence?: () => void;
   onOpenControlCenter?: () => void;
   onNavigateToAi?: () => void;
   onOpenBrandingSettings?: () => void;
@@ -39,6 +44,7 @@ interface ExecutiveHeaderProps {
   onToggleMobilePreview?: () => void;
   isMobilePreview?: boolean;
   onOpenMobileMenu?: () => void;
+  onOpenEmployees?: () => void;
 }
 
 export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
@@ -48,6 +54,7 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
   onOpenFingerprintCorrections,
   onOpenRadar,
   onOpenAttendance,
+  onOpenMinistryGeofence,
   onOpenControlCenter,
   onNavigateToAi,
   onOpenBrandingSettings,
@@ -55,12 +62,14 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
   onToggleMobilePreview,
   isMobilePreview,
   onOpenMobileMenu,
+  onOpenEmployees,
 }) => {
-  const { user, logout } = useAuth();
+  const { user, logout, openAuthModal, pendingRegistration } = useAuth();
   const { settings, updateSettings, branding } = useSettings();
   const isDark = settings.theme === "dark";
-  const isPrimaryManager = isPrimaryManagerUser(user);
-  const canEditBranding = canManageBranding(user);
+  const isApprovedActiveUser = Boolean(user && user.status === "active" && !user.isArchived);
+  const isPrimaryManager = isApprovedActiveUser && isPrimaryManagerUser(user);
+  const canEditBranding = isApprovedActiveUser && canManageBranding(user);
   const [currentTime, setCurrentTime] = useState<string>("16:45");
   const [currentDate, setCurrentDate] = useState<string>("السبت 16 نوفمبر 2025");
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
@@ -71,8 +80,21 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
   const notifRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const fetchNotifications = () => {
-    if (!user) return;
+  const notifInFlightRef = useRef<boolean>(false);
+  const lastNotifFetchAtRef = useRef<number>(0);
+
+  const fetchNotifications = (force = false) => {
+    if (!user || user.status !== "active" || user.isArchived) {
+      setUnreadCount(0);
+      setNotifications([]);
+      return;
+    }
+    if (notifInFlightRef.current) return;
+    if (!force && (isApiRateLimited() || Date.now() - lastNotifFetchAtRef.current < 2500)) {
+      return;
+    }
+    notifInFlightRef.current = true;
+    lastNotifFetchAtRef.current = Date.now();
     fetch(`/api/radar/notifications?role=${encodeURIComponent(user.role)}&userId=${encodeURIComponent(user.id)}`, {
       headers: {
         "x-user-role": user.role,
@@ -86,14 +108,47 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
           if (Array.isArray(d.notifications)) setNotifications(d.notifications);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        notifInFlightRef.current = false;
+      });
   };
 
+  useSyncRefresh(
+    [
+      "notifications",
+      "radar",
+      "circulars",
+      "violations",
+      "permissions",
+      "fingerprint_corrections",
+      "control_center",
+      "site_handovers",
+      "ministry_geofence",
+      "equipment",
+      "warnings",
+      "achievements",
+    ],
+    () => {
+      fetchNotifications(true);
+    },
+    isApprovedActiveUser
+  );
+
   useEffect(() => {
-    fetchNotifications();
-    const timer = setInterval(fetchNotifications, 12000);
+    if (!isApprovedActiveUser) {
+      setUnreadCount(0);
+      setNotifications([]);
+      return;
+    }
+    fetchNotifications(true);
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        fetchNotifications(false);
+      }
+    }, 30000);
     return () => clearInterval(timer);
-  }, [user?.id, user?.role]);
+  }, [isApprovedActiveUser, user?.id, user?.role]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -166,6 +221,13 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
       onOpenControlCenter
     ) {
       onOpenControlCenter();
+    } else if (
+      (n.type === "ministry_geofence_exit" || n.type === "ministry_geofence_return") &&
+      onOpenMinistryGeofence
+    ) {
+      onOpenMinistryGeofence();
+    } else if (n.type === "account_activation_request" && onOpenEmployees) {
+      onOpenEmployees();
     } else if (n.type === "radar_exit_alert" && onOpenRadar) {
       onOpenRadar();
     } else if (onOpenRadar) {
@@ -327,8 +389,39 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
             </span>
           </div>
 
-          {/* Notification Bell + Targeted Popover */}
-          <div className="relative" ref={notifRef}>
+          {/* Guest / Unapproved Action Buttons OR Authenticated Bell & Profile */}
+          {!isApprovedActiveUser ? (
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              {pendingRegistration && pendingRegistration.status === "pending_activation" && (
+                <button
+                  type="button"
+                  onClick={() => openAuthModal("login")}
+                  className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[11px] font-bold cursor-pointer"
+                >
+                  <span>طلبك بانتظار الاعتماد</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openAuthModal("register")}
+                className="px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] border border-cyan-300/50 text-white text-[11px] sm:text-xs font-black flex items-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>إنشاء حساب جديد</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openAuthModal("login")}
+                className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-cyan-300/35 text-white text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
+              >
+                <LogIn className="w-3.5 h-3.5 text-cyan-300" />
+                <span>تسجيل الدخول</span>
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Notification Bell + Targeted Popover */}
+              <div className="relative" ref={notifRef}>
             <button
               onClick={() => {
                 setIsNotifOpen((prev) => !prev);
@@ -456,14 +549,33 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
               className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/10 hover:bg-cyan-500/20 border border-cyan-400/25 transition-all text-right group cursor-pointer"
             >
               <div className="relative shrink-0">
-                <img
-                  src={user?.avatarUrl || "/assets/manager_original_avatar.png"}
-                  onError={(e) => {
-                    e.currentTarget.src = managerAvatarImg;
-                  }}
-                  alt={user?.name || "المستخدم"}
-                  className="w-9 h-9 rounded-full object-cover border-2 border-cyan-400 shadow-sm"
-                />
+                {user?.avatarUrl ? (
+                  <img
+                    src={user.avatarUrl}
+                    onError={(e) => {
+                      if (user.role === "manager") {
+                        e.currentTarget.src = managerAvatarImg;
+                      } else {
+                        e.currentTarget.style.display = "none";
+                      }
+                    }}
+                    alt={user.name || "المستخدم"}
+                    className="w-9 h-9 rounded-full object-cover border-2 border-cyan-400 shadow-sm"
+                  />
+                ) : user?.role === "manager" ? (
+                  <img
+                    src="/assets/manager_original_avatar.png"
+                    onError={(e) => {
+                      e.currentTarget.src = managerAvatarImg;
+                    }}
+                    alt={user?.name || "المستخدم"}
+                    className="w-9 h-9 rounded-full object-cover border-2 border-cyan-400 shadow-sm"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-full bg-[#0891b2] border-2 border-cyan-400 flex items-center justify-center text-white shadow-sm">
+                    <UserIcon className="w-4 h-4" />
+                  </div>
+                )}
                 <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 bg-emerald-500 border-2 border-[#0a2540] rounded-full flex items-center justify-center text-[8px] text-white font-bold">
                   ✓
                 </span>
@@ -475,7 +587,9 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
                 </span>
                 <div className="flex items-center gap-1 text-[10px] text-cyan-100">
                   <span className="max-w-[150px] truncate">
-                    {user?.role === "manager"
+                    {user?.role === "owner"
+                      ? "مالك المنظومة"
+                      : user?.role === "manager"
                       ? user?.title || (isPrimaryManager ? "المدير الأساسي" : "مدير مساعد")
                       : user?.title || "موظف أمن وسلامة"}
                   </span>
@@ -490,10 +604,12 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
                 <div className="p-2 border-b border-[#cadce9] dark:border-[#163d61]">
                   <p className="text-xs font-bold text-slate-900 dark:text-white">{user?.name}</p>
                   <p className="text-[11px] text-[#0891b2] dark:text-cyan-300 font-mono tabular-nums" dir="ltr">
-                    {user?.phone}
+                    {user?.phone || (user?.username ? `@${user.username}` : user?.employeeId)}
                   </p>
                   <span className="inline-block mt-1 px-2 py-0.5 text-[9px] bg-cyan-50 dark:bg-cyan-950/60 text-[#0891b2] dark:text-cyan-200 border border-cyan-200 dark:border-cyan-500/30 rounded-md font-semibold">
-                    {user?.role === "manager"
+                    {user?.role === "owner"
+                      ? "الصلاحية: مالك المنظومة (حساب مستقل)"
+                      : user?.role === "manager"
                       ? isPrimaryManager
                         ? "الصلاحية: المدير الأساسي (كامل الصلاحيات)"
                         : `مدير مساعد (${user?.permissions?.length || 0} صلاحية)`
@@ -551,13 +667,17 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
               </div>
             )}
           </div>
+          </>
+          )}
         </div>
       </div>
 
-      <UserProfileModal
-        isOpen={isProfileModalOpen}
-        onClose={() => setIsProfileModalOpen(false)}
-      />
+      {isApprovedActiveUser && (
+        <UserProfileModal
+          isOpen={isProfileModalOpen}
+          onClose={() => setIsProfileModalOpen(false)}
+        />
+      )}
     </header>
   );
 };

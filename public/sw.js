@@ -1,15 +1,16 @@
-// Service Worker for Push Notifications, Background Sync, and PWA Offline Support — رَصِين الأمنية
-const CACHE_NAME = 'raseen-command-center-v3';
+// Service Worker for Push Notifications, Live Network-First PWA Sync, and Offline Fallback — رَصِين الأمنية
+const CACHE_NAME = 'raseen-command-center-v6';
 const STATIC_ASSETS = [
-  '/',
-  '/index.html',
-  '/manifest.json',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
-  '/apple-touch-icon.png',
+  '/manifest.json?v=2',
+  '/pwa-192x192.png?v=2',
+  '/pwa-512x512.png?v=2',
+  '/pwa-maskable-192x192.png?v=2',
+  '/pwa-maskable-512x512.png?v=2',
+  '/apple-touch-icon.png?v=2',
+  '/favicon.ico?v=2',
 ];
 
-// Install Event: Cache essential assets and activate immediately
+// Install Event: Precache icons/manifest and activate immediately
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
@@ -20,7 +21,7 @@ self.addEventListener('install', (event) => {
   );
 });
 
-// Activate Event: Claim all clients immediately and remove old caches
+// Activate Event: Claim all clients immediately and delete stale caches
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((cacheNames) => {
@@ -33,6 +34,17 @@ self.addEventListener('activate', (event) => {
       );
     }).then(() => self.clients.claim())
   );
+});
+
+self.addEventListener('message', (event) => {
+  const data = event.data || {};
+  if (data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  } else if (data.type === 'PURGE_RUNTIME_CACHE') {
+    event.waitUntil(
+      caches.keys().then((names) => Promise.all(names.map((n) => caches.delete(n))))
+    );
+  }
 });
 
 // Push Event: Triggers when server sends a Push Notification (Even when app is closed / screen locked)
@@ -134,27 +146,68 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// Fetch Event: Cache-first for offline PWA static assets, always network for API
+// Fetch Event: NEVER cache API/WebSocket routes; Network-First for all HTML/JS/CSS so mobile PWA always stays fresh
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET' || event.request.url.includes('/api/')) {
+  const url = event.request.url;
+  if (
+    event.request.method !== 'GET' ||
+    url.includes('/api/') ||
+    url.includes('/ws/') ||
+    !url.startsWith('http')
+  ) {
     return;
   }
 
-  event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
-          }
-        }).catch(() => {});
-        return cachedResponse;
-      }
-      return fetch(event.request).catch(() => {
-        if (event.request.headers.get('accept')?.includes('text/html')) {
-          return caches.match('/index.html');
+  // Icons / manifest can safely use cache-first with background refresh
+  const isStaticMedia =
+    url.endsWith('.png') ||
+    url.endsWith('.jpg') ||
+    url.endsWith('.ico') ||
+    url.endsWith('/manifest.json');
+
+  if (isStaticMedia) {
+    event.respondWith(
+      caches.match(event.request).then((cachedResponse) => {
+        if (cachedResponse) {
+          fetch(event.request)
+            .then((networkResponse) => {
+              if (networkResponse && networkResponse.status === 200) {
+                caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
+              }
+            })
+            .catch(() => {});
+          return cachedResponse;
         }
-      });
-    })
+        return fetch(event.request).then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const cloned = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, cloned));
+          }
+          return networkResponse;
+        });
+      })
+    );
+    return;
+  }
+
+  // Network-First for index.html, navigations, and app JS/CSS bundles
+  event.respondWith(
+    fetch(event.request, { cache: 'no-store' })
+      .then((networkResponse) => {
+        if (networkResponse && networkResponse.status === 200) {
+          const cloned = networkResponse.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, cloned));
+        }
+        return networkResponse;
+      })
+      .catch(() => {
+        return caches.match(event.request).then((cached) => {
+          if (cached) return cached;
+          if (event.request.mode === 'navigate' || event.request.headers.get('accept')?.includes('text/html')) {
+            return caches.match('/index.html');
+          }
+          return new Response('', { status: 504 });
+        });
+      })
   );
 });

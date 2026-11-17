@@ -19,6 +19,7 @@
         "dashboard",
         "employees",
         "attendance",
+        "ministry_geofence",
         "leave_permissions",
         "fingerprint_corrections",
         "shifts",
@@ -35,6 +36,168 @@
         "settings",
         "branding"
       ]
+    },
+    {
+      "id": "emp-core-001",
+      "name": "مروان حنكيش",
+      "employeeId": "SEC-101",
+      "phone": "0501010101",
+      "role": "employee",
+      "title": "فرد أمن",
+      "shiftId": "shift-morning",
+      "passwordHash": "$2b$10$9DGORv.yW26Wj92QtfVgvO.YCYM/j86/m5pt15Ul.zemsL6N4D4bW",
+      "activationCode": null,
+      "status": "active",
+      "addedByUserId": "mgr-001",
+      "addedByName": "حسن داحش محرزي",
+      "createdAt": "2026-11-17T08:55:15.931Z",
+      "activatedAt": "2026-11-17T08:55:15.931Z",
+      "isArchived": false,
+      "archivedAt": null
+    },
+    {
+      "id": "emp-core-002",
+      "name": "عبدالله الزهراني",
+      "employeeId": "SEC-102",
+      "phone": "0501010102",
+      "role": "employee",
+      "title": "فرد أمن",
+      "shiftId": "shift-morning",
+      "passwordHash": "$2b$10$9DGORv.yW26Wj92QtfVgvO.YCYM/j86/m5pt15Ul.zemsL6N4D4bW",
+      "activationCode": null,
+      "status": "active",
+      "addedByUserId": "mgr-001",
+      "addedByName": "حسن داحش محرزي",
+      "createdAt": "2026-11-17T08:55:15.931Z",
+      "activatedAt": "2026-11-17T08:55:15.931Z",
+      "isArchived": false,
+      "archivedAt": null
+    },
+    {
+      "id": "emp-core-003",
+      "name": "محمد الشمراني",
+      "employeeId": "SEC-103",
+      "phone": "0501010103",
+      "role": "employee",
+      "title": "فرد أمن",
+      "shiftId": "shift-morning",
+      "passwordHash": "$2b$10$9DGORv.yW26Wj92QtfVgvO.YCYM/j86/m5pt15Ul.zemsL6N4D4bW",
+      "activationCode": null,
+      "status": "active",
+      "addedByUserId": "mgr-001",
+      "addedByName": "حسن داحش محرزي",
+      "createdAt": "2026-11-17T08:55:15.931Z",
+      "activatedAt": "2026-11-17T08:55:15.931Z",
+      "isArchived": false,
+      "archivedAt": null
+    },
+    {
+      "id": "emp-core-004",
+      "name": "يوسف العيسى",
+      "employeeId": "SEC-104",
+      "phone": "0501010104",
+      "role": "employee",
+      "title": "فرد أمن",
+      "shiftId": "shift-evening",
+      "passwordHash": "$2b$10$9DGORv.yW26Wj92QtfVgvO.YCYM/j86/m5pt15Ul.zemsL6N4D4bW",
+      "activationCode": null,
+      "status": "active",
+      "addedByUserId": "mgr-001",
+      "addedByName": "حسن داحش محرزي",
+      "createdAt": "2026-11-17T08:55:15.931Z",
+      "activatedAt": "2026-11-17T08:55:15.931Z",
+      "isArchived": false,
+      "archivedAt": null
+    },
+    {
+      "id": "emp-core-005",
+      "name": "مسفر الشمراني",
+      "employeeId": "SEC-105",
+      "phone": "0501010105",
+      "role": "employee",
+      "title": "فرد أمن",
+      "shiftId": "shift-evening",
+      "passwordHash": "$2b$10$9DGORv.yW26Wj92QtfVgvO.YCYM/j86/m5pt15Ul.zemsL6N4D4bW",
+      "activationCode": null,
+      "status": "active",
+      "addedByUserId": "mgr-001",
+      "addedByName": "حسن داحش محرزي",
+      "createdAt": "2026-11-17T08:55:15.931Z",
+      "activatedAt": "2026-11-17T08:55:15.931Z",
+      "isArchived": false,
+      "archivedAt": null
+    },
+    {
+      "id": "emp-core-006",
+      "name": "بشير الشمراني",
+      "employeeId": "SEC-106",
+      "phone": "0501010106",
+      "role": "employee",
+      "title": "فرد أمن",
+      "shiftId": "shift-evening",
+      "passwordHash": "$2b$10$9DGORv.yW26Wj92QtfVgvO.YCYM/j86/m5pt15Ul.zemsL6N4D4bW",
+      "activationCode": null,
+      "status": "active",
+      "addedByUserId": "mgr-001",
+      "addedByName": "حسن داحش محرزي",
+      "createdAt": "2026-11-17T08:55:15.931Z",
+      "activatedAt": "2026-11-17T08:55:15.931Z",
+      "isArchived": false,
+      "archivedAt": null
+    },
+    {
+      "id": "emp-core-007",
+      "name": "مروان كوكري",
+      "employeeId": "SEC-107",
+      "phone": "0501010107",
+      "role": "employee",
+      "title": "فرد أمن",
+      "shiftId": "shift-night",
+      "passwordHash": "$2b$10$9DGORv.yW26Wj92QtfVgvO.YCYM/j86/m5pt15Ul.zemsL6N4D4bW",
+      "activationCode": null,
+      "status": "active",
+      "addedByUserId": "mgr-001",
+      "addedByName": "حسن داحش محرزي",
+      "createdAt": "2026-11-17T08:55:15.931Z",
+      "activatedAt": "2026-11-17T08:55:15.931Z",
+      "isArchived": false,
+      "archivedAt": null
+    },
+    {
+      "id": "emp-core-008",
+      "name": "شلبي حمدان",
+      "employeeId": "SEC-108",
+      "phone": "0501010108",
+      "role": "employee",
+      "title": "فرد أمن",
+      "shiftId": "shift-night",
+      "passwordHash": "$2b$10$9DGORv.yW26Wj92QtfVgvO.YCYM/j86/m5pt15Ul.zemsL6N4D4bW",
+      "activationCode": null,
+      "status": "active",
+      "addedByUserId": "mgr-001",
+      "addedByName": "حسن داحش محرزي",
+      "createdAt": "2026-11-17T08:55:15.931Z",
+      "activatedAt": "2026-11-17T08:55:15.931Z",
+      "isArchived": false,
+      "archivedAt": null
+    },
+    {
+      "id": "emp-core-009",
+      "name": "خاتم الزهراني",
+      "employeeId": "SEC-109",
+      "phone": "0501010109",
+      "role": "employee",
+      "title": "فرد أمن",
+      "shiftId": "shift-night",
+      "passwordHash": "$2b$10$9DGORv.yW26Wj92QtfVgvO.YCYM/j86/m5pt15Ul.zemsL6N4D4bW",
+      "activationCode": null,
+      "status": "active",
+      "addedByUserId": "mgr-001",
+      "addedByName": "حسن داحش محرزي",
+      "createdAt": "2026-11-17T08:55:15.931Z",
+      "activatedAt": "2026-11-17T08:55:15.931Z",
+      "isArchived": false,
+      "archivedAt": null
     }
   ],
   "shifts": [
@@ -48,7 +211,11 @@
         "lat": 24.7136,
         "lng": 46.6753
       },
-      "assignedEmployees": [],
+      "assignedEmployees": [
+        "emp-core-001",
+        "emp-core-002",
+        "emp-core-003"
+      ],
       "notes": "التفتيش الصباحي ومراقبة دخول الموظفين والزوار"
     },
     {
@@ -61,7 +228,11 @@
         "lat": 24.7136,
         "lng": 46.6753
       },
-      "assignedEmployees": [],
+      "assignedEmployees": [
+        "emp-core-004",
+        "emp-core-005",
+        "emp-core-006"
+      ],
       "notes": "تأمين المخارج وجولات السلامة الدورية"
     },
     {
@@ -74,7 +245,11 @@
         "lat": 24.7136,
         "lng": 46.6753
       },
-      "assignedEmployees": [],
+      "assignedEmployees": [
+        "emp-core-007",
+        "emp-core-008",
+        "emp-core-009"
+      ],
       "notes": "مراقبة الكاميرات وفحص أجهزة الإنذار ومخارج الطوارئ"
     }
   ],
@@ -90,13 +265,901 @@
     "hqCoords": {
       "lat": 21.5433,
       "lng": 39.1728
-    }
+    },
+    "systemInstruction": "أنت المساعد الذكي الخاص بمنظومة رَصِين للأمن والسلامة، تحت إدارة وإشراف مدير المنظومة.",
+    "operationalInstructions": "الالتزام التام بالتواجد داخل نطاق الموقع الرسمي، وتسجيل بصمة الحضور والانصراف في الوقت المحدد، ومتابعة التعاميم والمهام اليومية.",
+    "notificationsEnabled": true
   },
-  "equipment": [],
+  "equipment": [
+    {
+      "id": "eq-default-helmets",
+      "code": "EQ-101",
+      "name": "خوذات السلامة",
+      "type": "معدات حماية الرأس",
+      "location": "مستودع السلامة الرئيسي",
+      "floor": "الدور الأرضي",
+      "quantity": 24,
+      "description": "خوذات حماية للرأس مطابقة للمواصفات السعودية SASO",
+      "lastInspection": "2026-11-16",
+      "expiryDate": "2027-11-16",
+      "status": "صالح",
+      "pressureLevel": "طبيعي",
+      "notes": "ساري ومطابق لكود البناء السعودي",
+      "updatedAt": "2026-11-16T14:38:20.310Z"
+    },
+    {
+      "id": "eq-default-vests",
+      "code": "EQ-102",
+      "name": "سترات السلامة",
+      "type": "معدات الحماية الشخصية",
+      "location": "مستودع السلامة الرئيسي",
+      "floor": "الدور الأرضي",
+      "quantity": 36,
+      "description": "سترات فسفورية عالية الوضوح مع عواكس ليلية معتمدة",
+      "lastInspection": "2026-11-16",
+      "expiryDate": "2027-11-16",
+      "status": "صالح",
+      "pressureLevel": "طبيعي",
+      "notes": "ساري ومطابق",
+      "updatedAt": "2026-11-16T14:38:20.310Z"
+    },
+    {
+      "id": "eq-default-gloves",
+      "code": "EQ-103",
+      "name": "قفازات السلامة",
+      "type": "معدات حماية اليدين",
+      "location": "مستودع السلامة الرئيسي",
+      "floor": "الدور الأرضي",
+      "quantity": 50,
+      "description": "قفازات واقية عازلة للحرارة والمواد الكيميائية",
+      "lastInspection": "2026-11-16",
+      "expiryDate": "2027-11-16",
+      "status": "صالح",
+      "pressureLevel": "طبيعي",
+      "notes": "ساري ومطابق",
+      "updatedAt": "2026-11-16T14:38:20.310Z"
+    },
+    {
+      "id": "eq-default-boots",
+      "code": "EQ-104",
+      "name": "أحذية السلامة",
+      "type": "معدات حماية القدمين",
+      "location": "مستودع السلامة الرئيسي",
+      "floor": "الدور الأرضي",
+      "quantity": 18,
+      "description": "أحذية أمان صناعية ضد الانزلاق والصدمات",
+      "lastInspection": "2026-11-16",
+      "expiryDate": "2027-11-16",
+      "status": "صالح",
+      "pressureLevel": "طبيعي",
+      "notes": "ساري ومطابق",
+      "updatedAt": "2026-11-16T14:38:20.310Z"
+    }
+  ],
   "risks": [],
   "incidents": [],
   "inspections": [],
-  "employeeSchedules": [],
+  "employeeSchedules": [
+    {
+      "id": "sched-emp-core-001",
+      "userId": "emp-core-001",
+      "userName": "مروان حنكيش",
+      "employeeId": "SEC-101",
+      "title": "فرد أمن",
+      "phone": "0501010101",
+      "isAutoRenew": true,
+      "days": [
+        {
+          "dayIndex": 0,
+          "dayName": "السبت",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 1,
+          "dayName": "الأحد",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 2,
+          "dayName": "الاثنين",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 3,
+          "dayName": "الثلاثاء",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 4,
+          "dayName": "الأربعاء",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 5,
+          "dayName": "الخميس",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        },
+        {
+          "dayIndex": 6,
+          "dayName": "الجمعة",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        }
+      ],
+      "totalWeeklyHours": 40,
+      "updatedAt": "2026-11-17T08:55:16.036Z",
+      "updatedBy": "حسن داحش محرزي (مدير المنظومة)"
+    },
+    {
+      "id": "sched-emp-core-002",
+      "userId": "emp-core-002",
+      "userName": "عبدالله الزهراني",
+      "employeeId": "SEC-102",
+      "title": "فرد أمن",
+      "phone": "0501010102",
+      "isAutoRenew": true,
+      "days": [
+        {
+          "dayIndex": 0,
+          "dayName": "السبت",
+          "isWorkDay": true,
+          "shiftType": "evening",
+          "shiftName": "وردية المساء (ب)",
+          "startTime": "15:00",
+          "endTime": "23:00",
+          "locationName": "المبنى الإداري ومحيط المنشأة",
+          "notes": "تأمين المخارج وجولات السلامة المسائية"
+        },
+        {
+          "dayIndex": 1,
+          "dayName": "الأحد",
+          "isWorkDay": true,
+          "shiftType": "evening",
+          "shiftName": "وردية المساء (ب)",
+          "startTime": "15:00",
+          "endTime": "23:00",
+          "locationName": "المبنى الإداري ومحيط المنشأة",
+          "notes": "تأمين المخارج وجولات السلامة المسائية"
+        },
+        {
+          "dayIndex": 2,
+          "dayName": "الاثنين",
+          "isWorkDay": true,
+          "shiftType": "evening",
+          "shiftName": "وردية المساء (ب)",
+          "startTime": "15:00",
+          "endTime": "23:00",
+          "locationName": "المبنى الإداري ومحيط المنشأة",
+          "notes": "تأمين المخارج وجولات السلامة المسائية"
+        },
+        {
+          "dayIndex": 3,
+          "dayName": "الثلاثاء",
+          "isWorkDay": true,
+          "shiftType": "evening",
+          "shiftName": "وردية المساء (ب)",
+          "startTime": "15:00",
+          "endTime": "23:00",
+          "locationName": "المبنى الإداري ومحيط المنشأة",
+          "notes": "تأمين المخارج وجولات السلامة المسائية"
+        },
+        {
+          "dayIndex": 4,
+          "dayName": "الأربعاء",
+          "isWorkDay": true,
+          "shiftType": "evening",
+          "shiftName": "وردية المساء (ب)",
+          "startTime": "15:00",
+          "endTime": "23:00",
+          "locationName": "المبنى الإداري ومحيط المنشأة",
+          "notes": "تأمين المخارج وجولات السلامة المسائية"
+        },
+        {
+          "dayIndex": 5,
+          "dayName": "الخميس",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        },
+        {
+          "dayIndex": 6,
+          "dayName": "الجمعة",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        }
+      ],
+      "totalWeeklyHours": 40,
+      "updatedAt": "2026-11-17T08:55:16.036Z",
+      "updatedBy": "حسن داحش محرزي (مدير المنظومة)"
+    },
+    {
+      "id": "sched-emp-core-003",
+      "userId": "emp-core-003",
+      "userName": "محمد الشمراني",
+      "employeeId": "SEC-103",
+      "title": "فرد أمن",
+      "phone": "0501010103",
+      "isAutoRenew": true,
+      "days": [
+        {
+          "dayIndex": 0,
+          "dayName": "السبت",
+          "isWorkDay": true,
+          "shiftType": "night",
+          "shiftName": "وردية الليل (ج)",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "locationName": "غرفة التحكم المركزية ومخارج الطوارئ",
+          "notes": "مراقبة الكاميرات والإنذار المبكر"
+        },
+        {
+          "dayIndex": 1,
+          "dayName": "الأحد",
+          "isWorkDay": true,
+          "shiftType": "night",
+          "shiftName": "وردية الليل (ج)",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "locationName": "غرفة التحكم المركزية ومخارج الطوارئ",
+          "notes": "مراقبة الكاميرات والإنذار المبكر"
+        },
+        {
+          "dayIndex": 2,
+          "dayName": "الاثنين",
+          "isWorkDay": true,
+          "shiftType": "night",
+          "shiftName": "وردية الليل (ج)",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "locationName": "غرفة التحكم المركزية ومخارج الطوارئ",
+          "notes": "مراقبة الكاميرات والإنذار المبكر"
+        },
+        {
+          "dayIndex": 3,
+          "dayName": "الثلاثاء",
+          "isWorkDay": true,
+          "shiftType": "night",
+          "shiftName": "وردية الليل (ج)",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "locationName": "غرفة التحكم المركزية ومخارج الطوارئ",
+          "notes": "مراقبة الكاميرات والإنذار المبكر"
+        },
+        {
+          "dayIndex": 4,
+          "dayName": "الأربعاء",
+          "isWorkDay": true,
+          "shiftType": "night",
+          "shiftName": "وردية الليل (ج)",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "locationName": "غرفة التحكم المركزية ومخارج الطوارئ",
+          "notes": "مراقبة الكاميرات والإنذار المبكر"
+        },
+        {
+          "dayIndex": 5,
+          "dayName": "الخميس",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        },
+        {
+          "dayIndex": 6,
+          "dayName": "الجمعة",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        }
+      ],
+      "totalWeeklyHours": 40,
+      "updatedAt": "2026-11-17T08:55:16.036Z",
+      "updatedBy": "حسن داحش محرزي (مدير المنظومة)"
+    },
+    {
+      "id": "sched-emp-core-004",
+      "userId": "emp-core-004",
+      "userName": "يوسف العيسى",
+      "employeeId": "SEC-104",
+      "title": "فرد أمن",
+      "phone": "0501010104",
+      "isAutoRenew": true,
+      "days": [
+        {
+          "dayIndex": 0,
+          "dayName": "السبت",
+          "isWorkDay": true,
+          "shiftType": "custom",
+          "shiftName": "وردية خاصة (د)",
+          "startTime": "08:00",
+          "endTime": "16:00",
+          "locationName": "صالة المراجعين والخدمات",
+          "notes": "تنظيم وتفتيش صالة خدمات المراجعين"
+        },
+        {
+          "dayIndex": 1,
+          "dayName": "الأحد",
+          "isWorkDay": true,
+          "shiftType": "custom",
+          "shiftName": "وردية خاصة (د)",
+          "startTime": "08:00",
+          "endTime": "16:00",
+          "locationName": "صالة المراجعين والخدمات",
+          "notes": "تنظيم وتفتيش صالة خدمات المراجعين"
+        },
+        {
+          "dayIndex": 2,
+          "dayName": "الاثنين",
+          "isWorkDay": true,
+          "shiftType": "custom",
+          "shiftName": "وردية خاصة (د)",
+          "startTime": "08:00",
+          "endTime": "16:00",
+          "locationName": "صالة المراجعين والخدمات",
+          "notes": "تنظيم وتفتيش صالة خدمات المراجعين"
+        },
+        {
+          "dayIndex": 3,
+          "dayName": "الثلاثاء",
+          "isWorkDay": true,
+          "shiftType": "custom",
+          "shiftName": "وردية مرنة صباحية",
+          "startTime": "07:30",
+          "endTime": "14:30",
+          "locationName": "صالة المراجعين والخدمات",
+          "notes": "تنظيم وتفتيش صالة خدمات المراجعين"
+        },
+        {
+          "dayIndex": 4,
+          "dayName": "الأربعاء",
+          "isWorkDay": true,
+          "shiftType": "custom",
+          "shiftName": "وردية مرنة صباحية",
+          "startTime": "07:30",
+          "endTime": "14:30",
+          "locationName": "صالة المراجعين والخدمات",
+          "notes": "تنظيم وتفتيش صالة خدمات المراجعين"
+        },
+        {
+          "dayIndex": 5,
+          "dayName": "الخميس",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        },
+        {
+          "dayIndex": 6,
+          "dayName": "الجمعة",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        }
+      ],
+      "totalWeeklyHours": 38,
+      "updatedAt": "2026-11-17T08:55:16.036Z",
+      "updatedBy": "حسن داحش محرزي (مدير المنظومة)"
+    },
+    {
+      "id": "sched-emp-core-005",
+      "userId": "emp-core-005",
+      "userName": "مسفر الشمراني",
+      "employeeId": "SEC-105",
+      "title": "فرد أمن",
+      "phone": "0501010105",
+      "isAutoRenew": true,
+      "days": [
+        {
+          "dayIndex": 0,
+          "dayName": "السبت",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 1,
+          "dayName": "الأحد",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 2,
+          "dayName": "الاثنين",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 3,
+          "dayName": "الثلاثاء",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 4,
+          "dayName": "الأربعاء",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 5,
+          "dayName": "الخميس",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        },
+        {
+          "dayIndex": 6,
+          "dayName": "الجمعة",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        }
+      ],
+      "totalWeeklyHours": 40,
+      "updatedAt": "2026-11-17T08:55:16.036Z",
+      "updatedBy": "حسن داحش محرزي (مدير المنظومة)"
+    },
+    {
+      "id": "sched-emp-core-006",
+      "userId": "emp-core-006",
+      "userName": "بشير الشمراني",
+      "employeeId": "SEC-106",
+      "title": "فرد أمن",
+      "phone": "0501010106",
+      "isAutoRenew": true,
+      "days": [
+        {
+          "dayIndex": 0,
+          "dayName": "السبت",
+          "isWorkDay": true,
+          "shiftType": "evening",
+          "shiftName": "وردية المساء (ب)",
+          "startTime": "15:00",
+          "endTime": "23:00",
+          "locationName": "المبنى الإداري ومحيط المنشأة",
+          "notes": "تأمين المخارج وجولات السلامة المسائية"
+        },
+        {
+          "dayIndex": 1,
+          "dayName": "الأحد",
+          "isWorkDay": true,
+          "shiftType": "evening",
+          "shiftName": "وردية المساء (ب)",
+          "startTime": "15:00",
+          "endTime": "23:00",
+          "locationName": "المبنى الإداري ومحيط المنشأة",
+          "notes": "تأمين المخارج وجولات السلامة المسائية"
+        },
+        {
+          "dayIndex": 2,
+          "dayName": "الاثنين",
+          "isWorkDay": true,
+          "shiftType": "evening",
+          "shiftName": "وردية المساء (ب)",
+          "startTime": "15:00",
+          "endTime": "23:00",
+          "locationName": "المبنى الإداري ومحيط المنشأة",
+          "notes": "تأمين المخارج وجولات السلامة المسائية"
+        },
+        {
+          "dayIndex": 3,
+          "dayName": "الثلاثاء",
+          "isWorkDay": true,
+          "shiftType": "evening",
+          "shiftName": "وردية المساء (ب)",
+          "startTime": "15:00",
+          "endTime": "23:00",
+          "locationName": "المبنى الإداري ومحيط المنشأة",
+          "notes": "تأمين المخارج وجولات السلامة المسائية"
+        },
+        {
+          "dayIndex": 4,
+          "dayName": "الأربعاء",
+          "isWorkDay": true,
+          "shiftType": "evening",
+          "shiftName": "وردية المساء (ب)",
+          "startTime": "15:00",
+          "endTime": "23:00",
+          "locationName": "المبنى الإداري ومحيط المنشأة",
+          "notes": "تأمين المخارج وجولات السلامة المسائية"
+        },
+        {
+          "dayIndex": 5,
+          "dayName": "الخميس",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        },
+        {
+          "dayIndex": 6,
+          "dayName": "الجمعة",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        }
+      ],
+      "totalWeeklyHours": 40,
+      "updatedAt": "2026-11-17T08:55:16.036Z",
+      "updatedBy": "حسن داحش محرزي (مدير المنظومة)"
+    },
+    {
+      "id": "sched-emp-core-007",
+      "userId": "emp-core-007",
+      "userName": "مروان كوكري",
+      "employeeId": "SEC-107",
+      "title": "فرد أمن",
+      "phone": "0501010107",
+      "isAutoRenew": true,
+      "days": [
+        {
+          "dayIndex": 0,
+          "dayName": "السبت",
+          "isWorkDay": true,
+          "shiftType": "night",
+          "shiftName": "وردية الليل (ج)",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "locationName": "غرفة التحكم المركزية ومخارج الطوارئ",
+          "notes": "مراقبة الكاميرات والإنذار المبكر"
+        },
+        {
+          "dayIndex": 1,
+          "dayName": "الأحد",
+          "isWorkDay": true,
+          "shiftType": "night",
+          "shiftName": "وردية الليل (ج)",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "locationName": "غرفة التحكم المركزية ومخارج الطوارئ",
+          "notes": "مراقبة الكاميرات والإنذار المبكر"
+        },
+        {
+          "dayIndex": 2,
+          "dayName": "الاثنين",
+          "isWorkDay": true,
+          "shiftType": "night",
+          "shiftName": "وردية الليل (ج)",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "locationName": "غرفة التحكم المركزية ومخارج الطوارئ",
+          "notes": "مراقبة الكاميرات والإنذار المبكر"
+        },
+        {
+          "dayIndex": 3,
+          "dayName": "الثلاثاء",
+          "isWorkDay": true,
+          "shiftType": "night",
+          "shiftName": "وردية الليل (ج)",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "locationName": "غرفة التحكم المركزية ومخارج الطوارئ",
+          "notes": "مراقبة الكاميرات والإنذار المبكر"
+        },
+        {
+          "dayIndex": 4,
+          "dayName": "الأربعاء",
+          "isWorkDay": true,
+          "shiftType": "night",
+          "shiftName": "وردية الليل (ج)",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "locationName": "غرفة التحكم المركزية ومخارج الطوارئ",
+          "notes": "مراقبة الكاميرات والإنذار المبكر"
+        },
+        {
+          "dayIndex": 5,
+          "dayName": "الخميس",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        },
+        {
+          "dayIndex": 6,
+          "dayName": "الجمعة",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        }
+      ],
+      "totalWeeklyHours": 40,
+      "updatedAt": "2026-11-17T08:55:16.036Z",
+      "updatedBy": "حسن داحش محرزي (مدير المنظومة)"
+    },
+    {
+      "id": "sched-emp-core-008",
+      "userId": "emp-core-008",
+      "userName": "شلبي حمدان",
+      "employeeId": "SEC-108",
+      "title": "فرد أمن",
+      "phone": "0501010108",
+      "isAutoRenew": true,
+      "days": [
+        {
+          "dayIndex": 0,
+          "dayName": "السبت",
+          "isWorkDay": true,
+          "shiftType": "custom",
+          "shiftName": "وردية خاصة (د)",
+          "startTime": "08:00",
+          "endTime": "16:00",
+          "locationName": "صالة المراجعين والخدمات",
+          "notes": "تنظيم وتفتيش صالة خدمات المراجعين"
+        },
+        {
+          "dayIndex": 1,
+          "dayName": "الأحد",
+          "isWorkDay": true,
+          "shiftType": "custom",
+          "shiftName": "وردية خاصة (د)",
+          "startTime": "08:00",
+          "endTime": "16:00",
+          "locationName": "صالة المراجعين والخدمات",
+          "notes": "تنظيم وتفتيش صالة خدمات المراجعين"
+        },
+        {
+          "dayIndex": 2,
+          "dayName": "الاثنين",
+          "isWorkDay": true,
+          "shiftType": "custom",
+          "shiftName": "وردية خاصة (د)",
+          "startTime": "08:00",
+          "endTime": "16:00",
+          "locationName": "صالة المراجعين والخدمات",
+          "notes": "تنظيم وتفتيش صالة خدمات المراجعين"
+        },
+        {
+          "dayIndex": 3,
+          "dayName": "الثلاثاء",
+          "isWorkDay": true,
+          "shiftType": "custom",
+          "shiftName": "وردية مرنة صباحية",
+          "startTime": "07:30",
+          "endTime": "14:30",
+          "locationName": "صالة المراجعين والخدمات",
+          "notes": "تنظيم وتفتيش صالة خدمات المراجعين"
+        },
+        {
+          "dayIndex": 4,
+          "dayName": "الأربعاء",
+          "isWorkDay": true,
+          "shiftType": "custom",
+          "shiftName": "وردية مرنة صباحية",
+          "startTime": "07:30",
+          "endTime": "14:30",
+          "locationName": "صالة المراجعين والخدمات",
+          "notes": "تنظيم وتفتيش صالة خدمات المراجعين"
+        },
+        {
+          "dayIndex": 5,
+          "dayName": "الخميس",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        },
+        {
+          "dayIndex": 6,
+          "dayName": "الجمعة",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        }
+      ],
+      "totalWeeklyHours": 38,
+      "updatedAt": "2026-11-17T08:55:16.036Z",
+      "updatedBy": "حسن داحش محرزي (مدير المنظومة)"
+    },
+    {
+      "id": "sched-emp-core-009",
+      "userId": "emp-core-009",
+      "userName": "خاتم الزهراني",
+      "employeeId": "SEC-109",
+      "title": "فرد أمن",
+      "phone": "0501010109",
+      "isAutoRenew": true,
+      "days": [
+        {
+          "dayIndex": 0,
+          "dayName": "السبت",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 1,
+          "dayName": "الأحد",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 2,
+          "dayName": "الاثنين",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 3,
+          "dayName": "الثلاثاء",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 4,
+          "dayName": "الأربعاء",
+          "isWorkDay": true,
+          "shiftType": "morning",
+          "shiftName": "وردية الصباح (أ)",
+          "startTime": "07:00",
+          "endTime": "15:00",
+          "locationName": "البوابة والمقر الرئيسي",
+          "notes": "مراقبة الصالة والبوابة الرئيسية"
+        },
+        {
+          "dayIndex": 5,
+          "dayName": "الخميس",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        },
+        {
+          "dayIndex": 6,
+          "dayName": "الجمعة",
+          "isWorkDay": false,
+          "shiftType": "off",
+          "shiftName": "راحة أسبوعية",
+          "startTime": "",
+          "endTime": "",
+          "locationName": "راحة",
+          "notes": "إجازة أسبوعية"
+        }
+      ],
+      "totalWeeklyHours": 40,
+      "updatedAt": "2026-11-17T08:55:16.036Z",
+      "updatedBy": "حسن داحش محرزي (مدير المنظومة)"
+    }
+  ],
   "branches": [
     {
       "id": "branch-jeddah-hq",
@@ -446,5 +1509,219 @@
   "profileAuditLogs": [],
   "locationAuditLogs": [],
   "liveTracking": [],
-  "locationBreadcrumbs": []
+  "locationBreadcrumbs": [],
+  "unifiedNotifications": [
+    {
+      "id": "unif-1794910792583-57hc",
+      "timestamp": "2026-11-17T10:19:52.583Z",
+      "readBy": [],
+      "title": "طلب تفعيل حساب جديد",
+      "message": "المستخدم \"guard_rej_1794910790906\" (اسم المستخدم: guard_rej_1794910790906) أنشأ حساباً جديداً وينتظر موافقتك لتفعيل دخوله.",
+      "category": "system",
+      "direction": "employee_to_manager",
+      "targetAudience": "managers",
+      "requiredPermission": "employees",
+      "actorUserId": "emp-1794910792582-4bbd",
+      "actorName": "guard_rej_1794910790906",
+      "actorRole": "employee",
+      "targetTab": "employees",
+      "targetRecordId": "emp-1794910792582-4bbd",
+      "priority": "high"
+    },
+    {
+      "id": "unif-1794910783118-2bfh",
+      "timestamp": "2026-11-17T10:19:43.118Z",
+      "readBy": [],
+      "title": "تمت الموافقة وتفعيل حسابك",
+      "message": "وافق المدير على طلب تفعيل حسابك. يمكنك الآن استخدام جميع خدمات التطبيق المصرح بها.",
+      "category": "system",
+      "direction": "manager_to_employee",
+      "targetAudience": "specific_user",
+      "recipientUserId": "emp-1794910774203-cdb3",
+      "actorUserId": "system",
+      "actorName": "الإدارة",
+      "actorRole": "manager",
+      "targetTab": "dashboard",
+      "targetRecordId": "emp-1794910774203-cdb3",
+      "priority": "high"
+    },
+    {
+      "id": "unif-1794910774203-27wc",
+      "timestamp": "2026-11-17T10:19:34.203Z",
+      "readBy": [],
+      "title": "طلب تفعيل حساب جديد",
+      "message": "المستخدم \"مختبر الجهاز الثاني\" (اسم المستخدم: guard_dev2_1794910773819) أنشأ حساباً جديداً وينتظر موافقتك لتفعيل دخوله.",
+      "category": "system",
+      "direction": "employee_to_manager",
+      "targetAudience": "managers",
+      "requiredPermission": "employees",
+      "actorUserId": "emp-1794910774203-cdb3",
+      "actorName": "مختبر الجهاز الثاني",
+      "actorRole": "employee",
+      "targetTab": "employees",
+      "targetRecordId": "emp-1794910774203-cdb3",
+      "priority": "high"
+    }
+  ],
+  "ownerChangeLogs": [
+    {
+      "id": "chg-init-owner-center",
+      "code": "CHG-2026-002",
+      "title": "إضافة قسم «مركز المالك» المعزول بالكامل",
+      "category": "feature",
+      "description": "تطوير حساب مالك مستقل، لوحة مراقبة شاملة، سجل التعديلات البرمجية، إدارة الإصدارات، نظام النسخ الاحتياطي والاستعادة مع حماية الخادم وقاعدة البيانات.",
+      "affectedModules": [
+        "server.ts",
+        "OwnerCenterView.tsx",
+        "AuthScreen.tsx",
+        "ExecutiveSidebar.tsx",
+        "permissions.ts"
+      ],
+      "versionTag": "v1.0.0",
+      "executedByUserId": "system",
+      "executedByName": "مالك المنظومة",
+      "date": "2026-11-16",
+      "time": "08:40:12",
+      "timestamp": "2026-11-16T08:40:12.307Z",
+      "source": "auto_system"
+    },
+    {
+      "id": "chg-init-core",
+      "code": "CHG-2026-001",
+      "title": "النظام الأساسي لمنظومة رَصِين للأمن والسلامة",
+      "category": "feature",
+      "description": "تشغيل قاعدة البيانات المركزية، رادار الحضور GPS، تثبيت الموقع الرسمي، نظام الإشعارات ثنائي الاتجاه، وصلاحيات المدراء المتعددين.",
+      "affectedModules": [
+        "server.ts",
+        "database.json",
+        "App.tsx"
+      ],
+      "versionTag": "v1.0.0",
+      "executedByUserId": "system",
+      "executedByName": "إدارة التطوير",
+      "date": "2026-11-16",
+      "time": "08:40:12",
+      "timestamp": "2026-11-16T08:40:11.307Z",
+      "source": "auto_system"
+    }
+  ],
+  "appVersions": [
+    {
+      "id": "ver-initial-100",
+      "version": "v1.0.0",
+      "title": "الإصدار التشغيلي المعتمد — منظومة رَصِين ومركز المالك",
+      "channel": "production",
+      "status": "active",
+      "releaseNotes": "يشمل نواة منظومة رَصِين التشغيلية، إدارة الملف الشخصي للمدير الأساسي، تثبيت الموقع الجغرافي GPS، نظام الإشعارات الشامل ثنائي الاتجاه، صلاحيات المدراء المتعددين، ومركز المالك المستقل.",
+      "releasedByUserId": "system",
+      "releasedByName": "مالك المنظومة",
+      "releaseDate": "2026-11-16",
+      "releaseTime": "08:40",
+      "createdAt": "2026-11-16T08:40:12.307Z"
+    }
+  ],
+  "databaseBackups": [],
+  "ownerSecurityLogs": [],
+  "equipmentOrders": [],
+  "releaseGovernance": {
+    "status": "staging_pending",
+    "publishedVersion": "v1.0.0",
+    "stagingVersion": "v2.0.0-rc1",
+    "stagingTitle": "التحديث التشغيلي الشامل — التصوير المباشر وإلغاء GPS ومؤشرات الورديات",
+    "stagingSummary": "نسخة تجريبية جاهزة للمراجعة والاختبار من حساب المدير قبل النشر النهائي لجميع الموظفين.",
+    "holdUpdatesFromEmployees": true,
+    "stagedSettings": null,
+    "stagedChanges": [
+      {
+        "id": "stg-gps-removal",
+        "title": "إلغاء نظام GPS وتحديد النطاق الجغرافي بالكامل",
+        "category": "gps_removal",
+        "description": "تم حذف جميع وظائف تحديد الموقع الجغرافي وخرائط التتبع وطلبات إذن الموقع من جميع حسابات الموظفين والمدير والخادم.",
+        "affectedModules": [
+          "SiteHandoverView.tsx",
+          "LocationRadarView.tsx",
+          "CommandCenterDashboard.tsx",
+          "ControlCenterView.tsx",
+          "server.ts"
+        ],
+        "targetTab": "radar",
+        "status": "pending_review",
+        "testedBy": null,
+        "testedAt": null,
+        "notes": null
+      },
+      {
+        "id": "stg-live-camera-only",
+        "title": "التصوير المباشر بالكاميرا فقط ومنع صور المعرض",
+        "category": "camera_handover",
+        "description": "إلزام فتح الكاميرا المباشرة عند الاستلام والتسليم ومنع إرفاق أي صور مخزنة من الجهاز أو المعرض، مع رفض أي محاولة غير مباشرة من الخادم.",
+        "affectedModules": [
+          "LiveCameraCaptureModal.tsx",
+          "SiteHandoverView.tsx",
+          "server.ts"
+        ],
+        "targetTab": "site_handover",
+        "status": "pending_review",
+        "testedBy": null,
+        "testedAt": null,
+        "notes": null
+      },
+      {
+        "id": "stg-handover-enhancements",
+        "title": "التحسينات الـ 10 لاستلام وتسليم المواقع والتقرير اليومي",
+        "category": "camera_handover",
+        "description": "حالة العملية، الملاحظات، تسجيل الاسم والوقت تلقائياً، سجل كل موظف، منع تكرار الاستلام، إشعار المدير الفوري، حساب مدة البقاء وإجمالي ساعات اليوم، وتنبيهات التأخير.",
+        "affectedModules": [
+          "SiteHandoverView.tsx",
+          "server.ts",
+          "types.ts"
+        ],
+        "targetTab": "site_handover",
+        "status": "pending_review",
+        "testedBy": null,
+        "testedAt": null,
+        "notes": null
+      },
+      {
+        "id": "stg-sync-rbac-audit",
+        "title": "المزامنة المركزية وصلاحيات الحسابات والأمان",
+        "category": "permissions",
+        "description": "التحقق من مزامنة جميع التعديلات عبر WebSockets والـ Polling وصلاحيات المدراء والموظفين وعزل مركز المالك ووضع المراجعة.",
+        "affectedModules": [
+          "ManagersPermissionsView.tsx",
+          "EmployeesView.tsx",
+          "syncBus.ts",
+          "server.ts"
+        ],
+        "targetTab": "managers_permissions",
+        "status": "pending_review",
+        "testedBy": null,
+        "testedAt": null,
+        "notes": null
+      }
+    ],
+    "stagingCreatedAt": "2026-11-16T14:38:20.546Z",
+    "lastDiagnosticsAt": null,
+    "lastApprovedAt": null,
+    "lastApprovedBy": null,
+    "lastRejectedAt": null,
+    "lastRejectedBy": null,
+    "lastRejectedReason": null,
+    "history": [
+      {
+        "id": "rel-init-1794839900546",
+        "action": "staging_initialized",
+        "actorUserId": "system",
+        "actorName": "النظام الأساسي",
+        "summary": "تم تجهيز النسخة التجريبية (v2.0.0-rc1) وحجز النشر لحين مراجعة واعتماد المدير العام.",
+        "version": "v2.0.0-rc1",
+        "timestamp": "2026-11-16T14:38:20.546Z",
+        "date": "2026-11-16",
+        "time": "14:38:20"
+      }
+    ]
+  },
+  "coreEmployeesSeededV1": true,
+  "notifications": [],
+  "weeklySchedules": []
 }

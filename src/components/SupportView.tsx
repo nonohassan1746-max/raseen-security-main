@@ -106,9 +106,9 @@ export const SupportView: React.FC<SupportViewProps> = ({ onBack }) => {
                     <div className="font-bold text-[#0a2540] dark:text-white">غرفة عمليات {branding.organizationName}</div>
                     <div className="text-[11px] brand-accent-text">إدارة الأمن والسلامة</div>
                   </div>
-                  <a href="tel:0550799230" className="px-3 py-1 brand-primary-btn rounded-lg text-xs font-mono font-bold">
-                    0550799230
-                  </a>
+                  <span className="px-3 py-1 brand-primary-btn rounded-lg text-xs font-bold">
+                    بلاغ داخلي فوري
+                  </span>
                 </div>
                 <div className="p-2.5 bg-[#f7fbfe] dark:bg-[#0b2540] rounded-xl border border-[#cadce9] dark:border-[#163d61] flex items-center justify-between">
                   <div>
@@ -197,9 +197,9 @@ export const SupportView: React.FC<SupportViewProps> = ({ onBack }) => {
             <div className="p-5 space-y-3 overflow-y-auto">
               <div className="space-y-2 text-xs text-slate-700 dark:text-slate-300">
                 <div className="p-3 bg-[#f7fbfe] dark:bg-[#0b2540] rounded-xl border border-[#cadce9] dark:border-[#163d61]">
-                  <div className="font-bold text-slate-900 dark:text-white mb-1">كيف يعمل رادار الموقع الجغرافي؟</div>
+                  <div className="font-bold text-slate-900 dark:text-white mb-1">كيف يعمل نظام استلام وتسليم المواقع بالتصوير المباشر؟</div>
                   <p className="text-slate-600 dark:text-slate-300 leading-relaxed text-[11px]">
-                    يقوم الرادار بفحص إحداثيات GPS لجهازك لحظة تسجيل الحضور أو استلام الوردية؛ إذا كنت داخل النطاق الجغرافي المعتمد لمقر {branding.organizationName} يتم قبول العملية وتوثيقها فورياً.
+                    عند استلام أو تسليم الموقع في {branding.organizationName}، تُفتح كاميرا الجوال مباشرة لالتقاط صورة فورية موثّقة تلقائياً باسم الموظف والتاريخ والوقت، وتُرسل للمدير فوراً دون الحاجة لتحديد الموقع الجغرافي.
                   </p>
                 </div>
                 <div className="p-3 bg-[#f7fbfe] dark:bg-[#0b2540] rounded-xl border border-[#cadce9] dark:border-[#163d61]">

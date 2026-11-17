@@ -1,5 +1,13 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AppSettings, BrandingAuditLogRecord, OrganizationBranding, AuthUser as User } from "../types";
+import {
+  syncBus,
+  SyncBusStatus,
+  SyncEventPayload,
+  SyncResource,
+  SyncTransportMode,
+} from "../utils/syncBus";
+import { isApiRateLimited } from "../utils/fetchSessionInterceptor";
 
 export const DEFAULT_RASEEN_BRANDING: OrganizationBranding = {
   tenantId: "raseen-default",
@@ -20,7 +28,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: "dark",
   selectedModel: "gemini-3.8-flash",
   responseTone: "balanced",
-  systemInstruction: "أنت المساعد الذكي الخاص بمنظومة رَصِين للأمن والسلامة، تحت إدارة وإشراف مدير المنظومة.",
+  systemInstruction: "تطبيق معايير السلامة والأمن المهني المعتمدة في منظومة رَصِين والالتزام بنطاق التغطية الجغرافي والورديات.",
+  operationalInstructions: "الالتزام الكامل بالزي الرسمي، تفقد نقاط التفتيش في موعدها، ورفع البلاغات والمخالفات فور رصدها.",
+  notificationsEnabled: true,
   geofenceRadiusMeters: 50,
 };
 
@@ -60,18 +70,183 @@ function getScopedTenantParam(): string {
     const params = new URLSearchParams(window.location.search);
     const fromUrl = params.get("tenant");
     if (fromUrl && fromUrl.trim()) {
-      sessionStorage.setItem("raseen_scoped_tenant", fromUrl.trim());
       return fromUrl.trim();
     }
-    return sessionStorage.getItem("raseen_scoped_tenant") || "";
+    return "";
   } catch {
     return "";
   }
 }
 
+export interface UnifiedRealtimeSyncResult {
+  ok: boolean;
+  version: number;
+  transport: SyncTransportMode;
+  syncedAt: string;
+}
+
+export interface UnifiedRealtimeSyncStatus {
+  transport: SyncTransportMode;
+  wsConnected: boolean;
+  version: number;
+  isSyncing: boolean;
+  lastSyncedAt: string | null;
+}
+
+export interface UnifiedRealtimeSyncOptions {
+  resources?: SyncResource[];
+  fallbackPollIntervalMs?: number;
+  heartbeatPollIntervalMs?: number;
+  onSync: (event: SyncEventPayload) => void | Promise<void>;
+  onStatusChange?: (status: SyncBusStatus) => void;
+}
+
+export interface UnifiedRealtimeSyncController {
+  syncNow: (overrideResources?: SyncResource[]) => Promise<UnifiedRealtimeSyncResult>;
+  stop: () => void;
+}
+
+/**
+ * دالة موحدة لإدارة المزامنة الفورية (WebSockets كقناة أساسية + Polling تكيفي كبديل تلقائي)
+ * لضمان انعكاس تعديلات لوحة تحكم المدير فوراً في واجهات الموظفين دون إعادة تحميل التطبيق.
+ */
+export function createUnifiedRealtimeSync(
+  options: UnifiedRealtimeSyncOptions
+): UnifiedRealtimeSyncController {
+  const watchedList: SyncResource[] =
+    options.resources && options.resources.length > 0 ? options.resources : ["*"];
+  const watchedSet = new Set<SyncResource>(watchedList);
+  const fallbackPollMs = Math.max(2500, options.fallbackPollIntervalMs ?? 5000);
+  const heartbeatPollMs = Math.max(10000, options.heartbeatPollIntervalMs ?? 30000);
+
+  let stopped = false;
+  let debounceTimer: number | null = null;
+  let pollTimer: number | null = null;
+  let currentStatus: SyncBusStatus = syncBus.getStatus();
+
+  const clearPollTimer = () => {
+    if (pollTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  const runOnSync = async (event: SyncEventPayload) => {
+    if (stopped) return;
+    try {
+      await options.onSync(event);
+    } catch {
+      // isolate callback error
+    }
+  };
+
+  const scheduleNextPoll = () => {
+    clearPollTimer();
+    if (stopped || typeof window === "undefined") return;
+    const delay =
+      currentStatus.wsConnected || currentStatus.sseConnected
+        ? heartbeatPollMs
+        : fallbackPollMs;
+    pollTimer = window.setTimeout(async () => {
+      if (stopped) return;
+      if (
+        !isApiRateLimited() &&
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible" &&
+        (typeof navigator === "undefined" || navigator.onLine !== false)
+      ) {
+        await syncBus.reconcileWithServer(false, watchedList);
+      }
+      scheduleNextPoll();
+    }, delay);
+  };
+
+  syncBus.start();
+
+  const unsubscribeEvents = syncBus.subscribe((event) => {
+    if (stopped) return;
+    const incoming = event.resources || [];
+    const matches =
+      watchedSet.has("*") ||
+      incoming.includes("*") ||
+      incoming.some((resource) => watchedSet.has(resource));
+    if (!matches) return;
+
+    if (debounceTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(debounceTimer);
+    }
+    if (typeof window !== "undefined") {
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void runOnSync(event);
+      }, 120);
+    } else {
+      void runOnSync(event);
+    }
+  });
+
+  const unsubscribeStatus = syncBus.subscribeStatus((status) => {
+    if (stopped) return;
+    const wasWsConnected = currentStatus.wsConnected;
+    currentStatus = status;
+    try {
+      options.onStatusChange?.(status);
+    } catch {
+      // isolate listener error
+    }
+    if (wasWsConnected !== status.wsConnected) {
+      if (!status.wsConnected) {
+        void syncBus.reconcileWithServer(false, watchedList);
+      }
+      scheduleNextPoll();
+    }
+  });
+
+  scheduleNextPoll();
+
+  const syncNow = async (
+    overrideResources?: SyncResource[]
+  ): Promise<UnifiedRealtimeSyncResult> => {
+    const targetResources =
+      overrideResources && overrideResources.length > 0 ? overrideResources : watchedList;
+    const version = await syncBus.reconcileWithServer(true, targetResources);
+    await runOnSync({
+      type: "sync:manual",
+      version,
+      resources: targetResources,
+      timestamp: new Date().toISOString(),
+    });
+    const latestStatus = syncBus.getStatus();
+    return {
+      ok: true,
+      version: Math.max(version, latestStatus.lastKnownVersion),
+      transport: latestStatus.transport,
+      syncedAt: new Date().toISOString(),
+    };
+  };
+
+  const stop = () => {
+    stopped = true;
+    unsubscribeEvents();
+    unsubscribeStatus();
+    clearPollTimer();
+    if (debounceTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+  };
+
+  return { syncNow, stop };
+}
+
 interface SettingsContextType {
   settings: AppSettings;
   updateSettings: (updates: Partial<AppSettings>) => void;
+  saveSystemSettings: (
+    updates: Partial<AppSettings>,
+    actor?: Partial<User> | null
+  ) => Promise<{ ok: boolean; message?: string; error?: string; settings?: AppSettings }>;
+  refreshSettings: () => Promise<void>;
   resetSettings: () => void;
   branding: OrganizationBranding;
   tenants: OrganizationBranding[];
@@ -99,6 +274,12 @@ interface SettingsContextType {
     actor: Partial<User> | null
   ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   fetchBrandingAuditLogs: (actor: Partial<User> | null) => Promise<BrandingAuditLogRecord[]>;
+  unifiedRealtimeSync: (options?: {
+    resources?: SyncResource[];
+    actor?: Partial<User> | null;
+    forceBroadcast?: boolean;
+  }) => Promise<UnifiedRealtimeSyncResult>;
+  realtimeSyncStatus: UnifiedRealtimeSyncStatus;
 }
 
 const SettingsContext = createContext<SettingsContextType | null>(null);
@@ -131,6 +312,17 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [tenants, setTenants] = useState<OrganizationBranding[]>([DEFAULT_RASEEN_BRANDING]);
   const [activeTenantId, setActiveTenantId] = useState<string>("raseen-default");
   const [brandingLoading, setBrandingLoading] = useState<boolean>(true);
+  const unifiedSyncRef = useRef<UnifiedRealtimeSyncController | null>(null);
+  const [realtimeSyncStatus, setRealtimeSyncStatus] = useState<UnifiedRealtimeSyncStatus>(() => {
+    const initial = syncBus.getStatus();
+    return {
+      transport: initial.transport,
+      wsConnected: initial.wsConnected,
+      version: initial.lastKnownVersion,
+      isSyncing: false,
+      lastSyncedAt: null,
+    };
+  });
 
   const commitBrandingState = useCallback(
     (nextBranding: OrganizationBranding, nextTenants?: OrganizationBranding[], nextActiveId?: string) => {
@@ -153,6 +345,25 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     },
     []
   );
+
+  const refreshSettings = useCallback(async () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    try {
+      const res = await fetch("/api/system-settings", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.settings && typeof data.settings === "object") {
+        setSettings((prev) => ({
+          ...prev,
+          ...data.settings,
+          // Keep user's local UI theme preference while syncing all central operational settings
+          theme: prev.theme || data.settings.theme || "dark",
+        }));
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
 
   const refreshBranding = useCallback(
     async (actor?: Partial<User> | null) => {
@@ -198,7 +409,102 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   useEffect(() => {
     refreshBranding();
-  }, [refreshBranding]);
+    refreshSettings();
+  }, [refreshBranding, refreshSettings]);
+
+  // الدالة الموحدة للمزامنة الفورية (WebSockets + Polling التكيفي)
+  useEffect(() => {
+    const controller = createUnifiedRealtimeSync({
+      resources: ["settings", "branding"],
+      fallbackPollIntervalMs: 15000,
+      heartbeatPollIntervalMs: 60000,
+      onSync: async () => {
+        await Promise.all([refreshSettings(), refreshBranding()]);
+        const current = syncBus.getStatus();
+        setRealtimeSyncStatus((prev) => ({
+          ...prev,
+          transport: current.transport,
+          wsConnected: current.wsConnected,
+          version: current.lastKnownVersion,
+          lastSyncedAt: new Date().toISOString(),
+        }));
+      },
+      onStatusChange: (status) => {
+        setRealtimeSyncStatus((prev) => ({
+          ...prev,
+          transport: status.transport,
+          wsConnected: status.wsConnected,
+          version: status.lastKnownVersion,
+        }));
+      },
+    });
+    unifiedSyncRef.current = controller;
+    return () => {
+      controller.stop();
+      if (unifiedSyncRef.current === controller) {
+        unifiedSyncRef.current = null;
+      }
+    };
+  }, [refreshBranding, refreshSettings]);
+
+  const unifiedRealtimeSync = useCallback(
+    async (options?: {
+      resources?: SyncResource[];
+      actor?: Partial<User> | null;
+      forceBroadcast?: boolean;
+    }): Promise<UnifiedRealtimeSyncResult> => {
+      const targetResources: SyncResource[] =
+        options?.resources && options.resources.length > 0 ? options.resources : ["*"];
+      const forceBroadcast = options?.forceBroadcast !== false;
+      setRealtimeSyncStatus((prev) => ({ ...prev, isSyncing: true }));
+      try {
+        let version = syncBus.getStatus().lastKnownVersion;
+        if (unifiedSyncRef.current && forceBroadcast) {
+          const result = await unifiedSyncRef.current.syncNow(targetResources);
+          version = result.version;
+          if (options?.actor) {
+            await refreshBranding(options.actor);
+          }
+        } else {
+          version = await syncBus.reconcileWithServer(forceBroadcast, targetResources);
+          await Promise.all([refreshSettings(), refreshBranding(options?.actor)]);
+        }
+        const status = syncBus.getStatus();
+        const syncedAt = new Date().toISOString();
+        const resolvedVersion = Math.max(version, status.lastKnownVersion);
+        setRealtimeSyncStatus({
+          transport: status.transport,
+          wsConnected: status.wsConnected,
+          version: resolvedVersion,
+          isSyncing: false,
+          lastSyncedAt: syncedAt,
+        });
+        return {
+          ok: true,
+          version: resolvedVersion,
+          transport: status.transport,
+          syncedAt,
+        };
+      } catch {
+        const status = syncBus.getStatus();
+        const syncedAt = new Date().toISOString();
+        setRealtimeSyncStatus((prev) => ({
+          ...prev,
+          transport: status.transport,
+          wsConnected: status.wsConnected,
+          version: status.lastKnownVersion,
+          isSyncing: false,
+        }));
+        return {
+          ok: false,
+          version: status.lastKnownVersion,
+          transport: status.transport,
+          syncedAt,
+        };
+      }
+    },
+    [refreshBranding, refreshSettings]
+  );
 
   useEffect(() => {
     try {
@@ -231,6 +537,40 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     root.setAttribute("dir", "rtl");
   }, []);
 
+  const saveSystemSettings = async (
+    updates: Partial<AppSettings>,
+    actor?: Partial<User> | null
+  ) => {
+    setSettings((prev) => ({ ...prev, ...updates }));
+    try {
+      const res = await fetch("/api/system-settings", {
+        method: "PUT",
+        headers: buildAuthHeaders(actor),
+        body: JSON.stringify({
+          ...updates,
+          userId: actor?.id,
+          userRole: actor?.role,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        await refreshSettings();
+        return { ok: false, error: data.error || "تعذر حفظ إعدادات المنظومة في الخادم." };
+      }
+      if (data.settings) {
+        setSettings((prev) => ({
+          ...prev,
+          ...data.settings,
+          theme: prev.theme || data.settings.theme || "dark",
+        }));
+      }
+      void syncBus.reconcileWithServer(false, ["settings"]);
+      return { ok: true, message: data.message, settings: data.settings };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || "خطأ في الاتصال بالخادم." };
+    }
+  };
+
   const saveBranding = async (
     updates: Partial<OrganizationBranding>,
     actor: Partial<User> | null
@@ -253,6 +593,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (data.branding) {
         commitBrandingState(data.branding, data.tenants, data.activeTenantId);
       }
+      void syncBus.reconcileWithServer(false, ["branding"]);
       return { ok: true, message: data.message, branding: data.branding };
     } catch (err: any) {
       return { ok: false, error: err?.message || "خطأ في الاتصال بالخادم." };
@@ -277,6 +618,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (data.branding) {
         commitBrandingState(data.branding, data.tenants, data.activeTenantId);
       }
+      void syncBus.reconcileWithServer(false, ["branding"]);
       return { ok: true, message: data.message, branding: data.branding };
     } catch (err: any) {
       return { ok: false, error: err?.message || "خطأ في الاتصال بالخادم." };
@@ -304,6 +646,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (data.branding) {
         commitBrandingState(data.branding, data.tenants, data.activeTenantId);
       }
+      void syncBus.reconcileWithServer(false, ["branding"]);
       return { ok: true, message: data.message };
     } catch (err: any) {
       return { ok: false, error: err?.message || "خطأ في الاتصال بالخادم." };
@@ -325,9 +668,13 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!res.ok) {
         return { ok: false, error: data.error || "تعذر تبديل الجهة." };
       }
+      try {
+        sessionStorage.removeItem("raseen_scoped_tenant");
+      } catch {}
       if (data.branding) {
         commitBrandingState(data.branding, data.tenants, data.activeTenantId);
       }
+      void syncBus.reconcileWithServer(false, ["branding"]);
       return { ok: true, message: data.message };
     } catch (err: any) {
       return { ok: false, error: err?.message || "خطأ في الاتصال بالخادم." };
@@ -347,6 +694,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (data.branding) {
         commitBrandingState(data.branding, data.tenants, data.activeTenantId);
       }
+      void syncBus.reconcileWithServer(false, ["branding"]);
       return { ok: true, message: data.message };
     } catch (err: any) {
       return { ok: false, error: err?.message || "خطأ في الاتصال بالخادم." };
@@ -381,6 +729,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       value={{
         settings,
         updateSettings,
+        saveSystemSettings,
+        refreshSettings,
         resetSettings,
         branding,
         tenants,
@@ -393,6 +743,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         switchTenantBranding,
         deleteTenantBranding,
         fetchBrandingAuditLogs,
+        unifiedRealtimeSync,
+        realtimeSyncStatus,
       }}
     >
       {children}

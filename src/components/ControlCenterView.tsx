@@ -37,8 +37,8 @@ import {
   ControlTask,
 } from "../types";
 import { ExecutiveTab } from "./ExecutiveSidebar";
-import { SatelliteTrackingMap } from "./SatelliteTrackingMap";
 import { PrintBrandHeader } from "./PrintBrandHeader";
+import { useSyncRefresh } from "../utils/syncBus";
 
 interface ControlCenterViewProps {
   onNavigate: (tab: ExecutiveTab) => void;
@@ -54,7 +54,7 @@ type ControlSubTab =
 
 const ADVISOR_QUICK_QUESTIONS = [
   "ما حالة الأمن والسلامة اليوم؟",
-  "من الموظفون الموجودون داخل النطاق؟",
+  "من الموظفون المتواجدون على رأس العمل؟",
   "ما المهام التي لم تنفذ؟",
   "ما البلاغات التي تحتاج إلى متابعة؟",
   "ما أبرز المشكلات خلال هذا الأسبوع؟",
@@ -124,6 +124,14 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({ onNavigate
   useEffect(() => {
     setActiveSubTab(isManager ? "live_board" : "tasks_tracker");
   }, [isManager]);
+
+  useSyncRefresh(
+    ["control_center", "incidents", "risks", "employees", "attendance", "radar", "shifts", "permissions", "fingerprint_corrections"],
+    () => {
+      fetchDashboard();
+    },
+    Boolean(user?.id)
+  );
 
   useEffect(() => {
     setLoading(true);
@@ -570,38 +578,34 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({ onNavigate
         <div className="space-y-5">
           {/* 4-Column Live KPI Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            {/* KPI 1: Radar Geofence Presence */}
+            {/* KPI 1: Site Handover & Presence */}
             <div className="bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-cyan-500/25 rounded-2xl p-4 space-y-2.5 shadow-xs">
               <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-bold text-slate-700 dark:text-slate-200">الموقع الجغرافي ونطاق العمل</span>
+                <span className="font-bold text-slate-700 dark:text-slate-200">استلام المواقع والحضور</span>
                 <Radar className="w-4 h-4 text-[#0891b2] dark:text-cyan-400" />
               </div>
               <div className="flex items-baseline justify-between gap-2">
                 <div>
                   <span className="text-2xl font-black font-mono tabular-nums text-[#0891b2] dark:text-cyan-300">
-                    {data.liveBoard.insideZoneCount}
+                    {data.liveBoard.attendance.presentCount}
                   </span>
-                  <span className="text-xs text-slate-600 dark:text-slate-300 mr-1.5 font-semibold">داخل النطاق</span>
+                  <span className="text-xs text-slate-600 dark:text-slate-300 mr-1.5 font-semibold">مسجل اليوم</span>
                 </div>
                 <div>
-                  <span
-                    className={`text-xl font-black font-mono tabular-nums ${
-                      data.liveBoard.outsideZoneCount > 0 ? "text-rose-600 dark:text-rose-400" : "text-slate-400"
-                    }`}
-                  >
-                    {data.liveBoard.outsideZoneCount}
+                  <span className="text-xl font-black font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {data.liveBoard.attendance.checkedOutCount}
                   </span>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 mr-1 font-semibold">خارج النطاق</span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 mr-1 font-semibold">انصراف</span>
                 </div>
               </div>
               <div className="pt-2 border-t border-slate-100 dark:border-[#163d61] text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between tabular-nums">
-                <span>غير مرصود GPS اليوم: {data.liveBoard.untrackedZoneCount}</span>
+                <span>غير مسجل دخول: {data.liveBoard.attendance.notCheckedInCount}</span>
                 <button
                   type="button"
-                  onClick={() => onNavigate("radar")}
+                  onClick={() => onNavigate("site_handover")}
                   className="text-[#0891b2] dark:text-cyan-300 font-bold hover:underline cursor-pointer"
                 >
-                  فتح الرادار
+                  سجل التصوير المباشر
                 </button>
               </div>
             </div>
@@ -712,23 +716,46 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({ onNavigate
             </div>
           </div>
 
-          {/* Real-Time Satellite Tracking & 5 Security Posts Map */}
-          <SatelliteTrackingMap
-            isManager={true}
-            title="خريطة الأقمار الصناعية والتتبع المباشر للميدان والمواقع الأمنية الخمسة"
-          />
+          {/* Direct Camera Site & Shift Handover Quick Center (Replaces Satellite Map) */}
+          <div className="bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-cyan-500/25 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-sm sm:text-base font-black text-[#0a2540] dark:text-white flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-[#0891b2] dark:text-cyan-300" />
+                <span>توثيق المواقع والورديات بالتصوير المباشر</span>
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                يعتمد استلام وتسليم المواقع والورديات بالكامل على التصوير المباشر بكاميرا الجوال مع تسجيل الاسم والوقت وحساب ساعات العمل تلقائياً دون تتبع جغرافي.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onNavigate("site_handover")}
+                className="px-4 py-2 rounded-xl bg-[#0a2540] hover:bg-[#0e3257] dark:bg-[#0891b2] dark:hover:bg-[#0284c7] text-white text-xs font-bold cursor-pointer"
+              >
+                استلام وتسليم الموقع والتقرير اليومي
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate("radar")}
+                className="px-4 py-2 rounded-xl bg-[#f7fbfe] dark:bg-[#0b2540] border border-[#cadce9] dark:border-[#184468] text-[#0891b2] dark:text-cyan-300 text-xs font-bold cursor-pointer"
+              >
+                تسليم الورديات بالكاميرا
+              </button>
+            </div>
+          </div>
 
-          {/* Live Roster & Radar Map Summary + Active Shifts / Incidents */}
+          {/* Live Roster + Active Shifts / Incidents */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* Live Roster Table (Inside/Outside Zone + Attendance) */}
+            {/* Live Roster Table */}
             <div className="lg:col-span-7 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-cyan-500/25 rounded-2xl overflow-hidden shadow-xs">
               <div className="px-5 py-4 border-b border-slate-100 dark:border-[#163d61] flex items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm md:text-base font-black text-slate-900 dark:text-white">
-                    الموقف الميداني المباشر للموظفين (الحضور والرادار)
+                    الموقف الميداني المباشر للموظفين (الحضور والانصراف)
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    يُعرض هنا فقط الموظفون المسجلون فعلياً في المنظومة وحالتهم اللحظية لليوم ({data.todayDate})
+                    يُعرض هنا فقط الموظفون المسجلون فعلياً في المنظومة وحالتهم لليوم ({data.todayDate})
                   </p>
                 </div>
                 <span className="text-xs font-mono tabular-nums font-bold text-[#0891b2] dark:text-cyan-300">
@@ -741,7 +768,7 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({ onNavigate
                   <Users className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
                   <p className="text-sm font-bold text-slate-700 dark:text-slate-200">لا يوجد موظفون مسجلون حالياً</p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    عند إضافة الموظفين من قسم «إدارة الموظفين»، ستظهر حالات حضورهم ونطاق الرادار هنا مباشرة.
+                    عند إضافة الموظفين من قسم «إدارة الموظفين»، ستظهر حالات حضورهم هنا مباشرة.
                   </p>
                   <button
                     type="button"
@@ -757,7 +784,7 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({ onNavigate
                     <thead className="bg-[#0a2540] dark:bg-[#06182c] text-white font-bold">
                       <tr>
                         <th className="py-2.5 px-4">الموظف</th>
-                        <th className="py-2.5 px-3">حالة النطاق GPS</th>
+                        <th className="py-2.5 px-3">حالة الوردية</th>
                         <th className="py-2.5 px-3">حالة البصمة اليوم</th>
                         <th className="py-2.5 px-3">دخول / خروج</th>
                       </tr>
@@ -772,23 +799,9 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({ onNavigate
                             </div>
                           </td>
                           <td className="py-2.5 px-3">
-                            {emp.zoneStatus === "inside" ? (
-                              <span className="font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
-                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                <span className="tabular-nums">
-                                  داخل النطاق ({emp.distanceMeters ?? 0}م)
-                                </span>
-                              </span>
-                            ) : emp.zoneStatus === "outside" ? (
-                              <span className="font-bold text-rose-700 dark:text-rose-400 flex items-center gap-1">
-                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                                <span className="tabular-nums">
-                                  خارج النطاق ({emp.distanceMeters ?? "--"}م)
-                                </span>
-                              </span>
-                            ) : (
-                              <span className="text-slate-400 block">لم يُرصد موقع اليوم</span>
-                            )}
+                            <span className="font-semibold text-[#0891b2] dark:text-cyan-300">
+                              {emp.shiftName || "الوردية المعتمدة"}
+                            </span>
                           </td>
                           <td className="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-200">
                             {emp.attendanceStatus === "present"

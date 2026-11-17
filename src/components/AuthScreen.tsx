@@ -3,31 +3,105 @@ import {
   Lock,
   User,
   Fingerprint,
+  ScanFace,
   LogIn,
   AlertCircle,
   CheckCircle2,
-  Phone,
-  KeyRound,
-  ArrowRight,
+  ShieldCheck,
+  Smartphone,
+  UserPlus,
+  Clock,
+  RefreshCw,
+  X,
 } from "lucide-react";
-import { useAuth } from "../context/AuthContext";
+import { AuthModalMode, useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
 import { BrandEmblem } from "./MinistryEmblem";
+import { BiometricModality } from "../types";
+import {
+  BiometricDeviceCapabilities,
+  getLocalBiometricBinding,
+  inspectBiometricDeviceSupport,
+} from "../utils/webauthnBiometrics";
 
-type AuthMode = "login" | "activate" | "request_reset" | "confirm_reset";
+interface AuthScreenProps {
+  isModal?: boolean;
+  initialMode?: AuthModalMode;
+  onClose?: () => void;
+  bannerNotice?: string | null;
+}
 
-export const AuthScreen: React.FC = () => {
-  const { login, activate, requestPasswordReset, resetPassword, isLoading } = useAuth();
+interface ServerBiometricAvailability {
+  accountFound: boolean;
+  userName?: string;
+  supervisorApproved: boolean;
+  status?: string;
+  hasPasswordLoginCompleted: boolean;
+  biometricEnabled: boolean;
+  hasCredentials: boolean;
+  modalities: BiometricModality[];
+  reason?: string | null;
+}
+
+export const AuthScreen: React.FC<AuthScreenProps> = ({
+  isModal = false,
+  initialMode = "login",
+  onClose,
+  bannerNotice = null,
+}) => {
+  const {
+    login,
+    register,
+    pendingRegistration,
+    checkPendingRegistrationStatus,
+    clearPendingRegistration,
+    loginWithBiometric,
+    initializeOwner,
+    activate,
+    requestPasswordReset,
+    resetPassword,
+    isLoading,
+  } = useAuth();
   const { branding } = useSettings();
 
-  const [mode, setMode] = useState<AuthMode>("login");
-  const [phoneOrUsername, setPhoneOrUsername] = useState(() => localStorage.getItem("saved_phone") || "0550799230");
+  const localBinding = getLocalBiometricBinding();
+
+  const [mode, setMode] = useState<AuthModalMode>(initialMode);
+  const [phoneOrUsername, setPhoneOrUsername] = useState(
+    () => localStorage.getItem("saved_phone") || localBinding?.identity || ""
+  );
   const [password, setPassword] = useState("");
-  const [rememberMe, setRememberMe] = useState(() => localStorage.getItem("remember_me") === "true");
-  const [biometricScanning, setBiometricScanning] = useState(false);
+  const [rememberMe] = useState(() => localStorage.getItem("remember_me") === "true");
+  const [biometricScanningModality, setBiometricScanningModality] =
+    useState<BiometricModality | null>(null);
+  const [deviceCapabilities, setDeviceCapabilities] =
+    useState<BiometricDeviceCapabilities | null>(null);
+  const [biometricAvailability, setBiometricAvailability] =
+    useState<ServerBiometricAvailability | null>(null);
+
+  // Self-registration inputs
+  const [regUsername, setRegUsername] = useState("");
+  const [regFullName, setRegFullName] = useState("");
+  const [regPassword, setRegPassword] = useState("");
+  const [regConfirmPassword, setRegConfirmPassword] = useState("");
+  const [regCompletedInfo, setRegCompletedInfo] = useState<{
+    username: string;
+    name: string;
+    message: string;
+  } | null>(null);
+  const [checkingRegStatus, setCheckingRegStatus] = useState(false);
+
+  // One-time Owner Bootstrap Status (hidden forever once an owner exists on server)
+  const [ownerSetupAvailable, setOwnerSetupAvailable] = useState(false);
+  const [ownerRequiresSetupKey, setOwnerRequiresSetupKey] = useState(false);
+  const [ownerNameInput, setOwnerNameInput] = useState("مالك المنظومة");
+  const [ownerPhoneInput, setOwnerPhoneInput] = useState("");
+  const [ownerEmailInput, setOwnerEmailInput] = useState("");
+  const [ownerEmpIdInput, setOwnerEmpIdInput] = useState("OWN-001");
+  const [ownerSetupKeyInput, setOwnerSetupKeyInput] = useState("");
 
   // Reset & Activation state
-  const [activationCode, setActivationCode] = useState("");
+  const [activationCode] = useState("");
   const [employeeId, setEmployeeId] = useState("");
   const [resetCode, setResetCode] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -36,6 +110,61 @@ export const AuthScreen: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    setMode(initialMode);
+    setError(null);
+    setSuccessMessage(null);
+    setRegCompletedInfo(null);
+  }, [initialMode]);
+
+  useEffect(() => {
+    fetch("/api/auth/owner-setup-status")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && d.hasOwner === false) {
+          setOwnerSetupAvailable(true);
+          setOwnerRequiresSetupKey(Boolean(d.requiresSetupKey));
+        } else {
+          setOwnerSetupAvailable(false);
+        }
+      })
+      .catch(() => {});
+
+    inspectBiometricDeviceSupport()
+      .then((caps) => setDeviceCapabilities(caps))
+      .catch(() => {});
+  }, []);
+
+  // Live check of server biometric eligibility for current identity input
+  useEffect(() => {
+    const clean = phoneOrUsername.trim();
+    if (!clean || mode !== "login") {
+      setBiometricAvailability(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      fetch("/api/auth/biometric/availability", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identity: clean }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!cancelled && data) {
+            setBiometricAvailability(data);
+          }
+        })
+        .catch(() => {});
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [phoneOrUsername, mode]);
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -43,11 +172,19 @@ export const AuthScreen: React.FC = () => {
 
     const result = await login(phoneOrUsername, password);
     if (!result.success) {
-      if (result.needsActivation) {
+      if (result.pendingSupervisorApproval) {
+        setError(
+          result.error ||
+            "حسابك بانتظار موافقة وتفعيل المدير. لا يمكنك استخدام أي خدمات داخل التطبيق قبل اعتماد حسابك."
+        );
+      } else if (result.needsActivation) {
         setError(result.error || "الحساب يحتاج إلى تفعيل.");
         setMode("activate");
       } else {
-        setError(result.error || "فشل تسجيل الدخول. يرجى التحقق من اسم المستخدم/الجوال وكلمة المرور.");
+        setError(
+          result.error ||
+            "فشل تسجيل الدخول. يرجى التحقق من اسم المستخدم أو الجوال وكلمة المرور."
+        );
       }
     } else {
       if (rememberMe) {
@@ -57,26 +194,102 @@ export const AuthScreen: React.FC = () => {
         localStorage.removeItem("remember_me");
         localStorage.removeItem("saved_phone");
       }
+      onClose?.();
     }
   };
 
-  const handleBiometricLogin = async () => {
-    setBiometricScanning(true);
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError(null);
-    setSuccessMessage("جاري المسح البيومتري المعتمد (FaceID / البصمة)...");
+    setSuccessMessage(null);
 
-    setTimeout(async () => {
-      const loginIdentity = phoneOrUsername || localStorage.getItem("saved_phone") || "0550799230";
-      const result = await login(loginIdentity, "mci@2000");
-      setBiometricScanning(false);
-      if (!result.success) {
-        const empResult = await login(loginIdentity, "emp123");
-        if (!empResult.success) {
-          setError("لم يتم التعرف على البصمة الحالية، يرجى كتابة كلمة المرور.");
-          setSuccessMessage(null);
-        }
+    const cleanUsername = regUsername.trim().toLowerCase();
+    if (cleanUsername.length < 3 || cleanUsername.length > 32) {
+      return setError("يجب أن يتراوح اسم المستخدم بين 3 و 32 حرفاً.");
+    }
+    if (!/^[\u0600-\u06FFa-z0-9._-]+$/.test(cleanUsername)) {
+      return setError(
+        "اسم المستخدم يقبل الحروف العربية أو الإنجليزية والأرقام والرموز (. _ -) فقط دون مسافات."
+      );
+    }
+    if (regPassword.length < 6) {
+      return setError("يجب ألا تقل كلمة المرور عن 6 خانات.");
+    }
+    if (regPassword !== regConfirmPassword) {
+      return setError("كلمتا المرور غير متطابقتين.");
+    }
+
+    const result = await register({
+      username: cleanUsername,
+      password: regPassword,
+      name: regFullName.trim() || undefined,
+    });
+
+    if (!result.success) {
+      setError(result.error || "تعذر إنشاء الحساب الجديد.");
+      return;
+    }
+
+    setRegCompletedInfo({
+      username: cleanUsername,
+      name: result.user?.name || regFullName.trim() || cleanUsername,
+      message:
+        result.message ||
+        "تم إنشاء الحساب بنجاح وإرسال طلب التفعيل إلى المدير. لا يُسمح باستخدام أي خدمات حتى تتم الموافقة على حسابك.",
+    });
+    setPhoneOrUsername(cleanUsername);
+    setRegPassword("");
+    setRegConfirmPassword("");
+  };
+
+  const handleCheckRegStatus = async () => {
+    setError(null);
+    setCheckingRegStatus(true);
+    const res = await checkPendingRegistrationStatus();
+    setCheckingRegStatus(false);
+    if (!res.found) {
+      setError("لم يتم العثور على طلب تفعيل قائم.");
+      return;
+    }
+    if (res.status === "active") {
+      setSuccessMessage("تمت الموافقة على حسابك وتفعيله! يمكنك الآن تسجيل الدخول باسم المستخدم وكلمة المرور.");
+      setRegCompletedInfo(null);
+      if (pendingRegistration?.username) {
+        setPhoneOrUsername(pendingRegistration.username);
       }
-    }, 900);
+      setMode("login");
+    } else if (res.status === "rejected") {
+      setError("لم يتم اعتماد طلب الحساب من الإدارة.");
+    } else {
+      setSuccessMessage("لا يزال طلب تفعيل حسابك بانتظار موافقة المدير.");
+    }
+  };
+
+  const handleBiometricLogin = async (modality: BiometricModality) => {
+    setError(null);
+    setSuccessMessage(
+      modality === "face_id"
+        ? "يرجى إتمام التحقق عبر بصمة الوجه (Face ID) على جهازك..."
+        : "يرجى وضع إصبعك على مستشعر البصمة للتحقق الآمن..."
+    );
+    setBiometricScanningModality(modality);
+
+    const effectiveIdentity =
+      phoneOrUsername.trim() ||
+      localStorage.getItem("saved_phone") ||
+      localBinding?.identity ||
+      "";
+
+    const result = await loginWithBiometric(effectiveIdentity, modality);
+    setBiometricScanningModality(null);
+
+    if (!result.success) {
+      setSuccessMessage(null);
+      setError(result.error || "تعذر إتمام الدخول بالبصمة.");
+    } else {
+      setSuccessMessage(result.message || "تم تسجيل الدخول بالبصمة بنجاح.");
+      onClose?.();
+    }
   };
 
   const handleActivateSubmit = async (e: React.FormEvent) => {
@@ -87,6 +300,7 @@ export const AuthScreen: React.FC = () => {
 
     const result = await activate(phoneOrUsername, activationCode, newPassword);
     if (!result.success) setError(result.error || "فشل تفعيل الحساب.");
+    else onClose?.();
   };
 
   const handleRequestResetSubmit = async (e: React.FormEvent) => {
@@ -96,7 +310,7 @@ export const AuthScreen: React.FC = () => {
     if (!result.success) {
       setError(result.error || "فشل إرسال الطلب.");
     } else {
-      setSuccessMessage(result.message || "تم إرسال الطلب إلى المدير بنجاح.");
+      setSuccessMessage(result.message || "تم إرسال الطلب إلى الإدارة بنجاح.");
     }
   };
 
@@ -114,246 +328,719 @@ export const AuthScreen: React.FC = () => {
     }
   };
 
-  return (
-    <div className="relative w-full h-full min-h-screen bg-gradient-to-b from-[#d8edf8] via-[#eef5fa] to-[#ffffff] dark:from-[#04101f] dark:via-[#061a30] dark:to-[#0a2540] text-slate-900 dark:text-slate-100 flex flex-col justify-between items-center overflow-y-auto font-sans select-none px-4 py-6 transition-colors">
-      {/* 1. TOP BRAND SECTION */}
-      <div className="w-full pt-4 sm:pt-6 flex flex-col items-center text-center z-10 animate-in fade-in duration-500">
-        <div className="w-16 h-16 mb-1 flex items-center justify-center">
-          <BrandEmblem className="w-full h-full" sizeClass="w-16 h-16" />
+  const handleInitializeOwnerSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccessMessage(null);
+    if (newPassword.length < 8) {
+      return setError("يجب ألا تقل كلمة مرور المالك عن 8 خانات.");
+    }
+    if (newPassword !== confirmPassword) {
+      return setError("كلمتا المرور غير متطابقتين.");
+    }
+    const result = await initializeOwner({
+      name: ownerNameInput,
+      phone: ownerPhoneInput,
+      email: ownerEmailInput || undefined,
+      employeeId: ownerEmpIdInput || "OWN-001",
+      password: newPassword,
+      setupKey: ownerSetupKeyInput || undefined,
+    });
+    if (!result.success) {
+      setError(result.error || "تعذر إنشاء حساب المالك.");
+    } else {
+      onClose?.();
+    }
+  };
+
+  const isBiometricReadyOnServer = Boolean(
+    biometricAvailability?.accountFound &&
+      biometricAvailability?.supervisorApproved &&
+      biometricAvailability?.hasPasswordLoginCompleted &&
+      biometricAvailability?.biometricEnabled &&
+      biometricAvailability?.hasCredentials
+  );
+
+  const registeredModalities = biometricAvailability?.modalities || [];
+  const showFaceIdOption =
+    isBiometricReadyOnServer &&
+    (registeredModalities.length === 0 ||
+      registeredModalities.includes("face_id") ||
+      registeredModalities.includes("platform_biometric") ||
+      Boolean(deviceCapabilities?.supportsFaceIdOption));
+  const showFingerprintOption =
+    isBiometricReadyOnServer &&
+    (registeredModalities.length === 0 ||
+      registeredModalities.includes("fingerprint") ||
+      registeredModalities.includes("platform_biometric") ||
+      Boolean(deviceCapabilities?.supportsFingerprintOption));
+
+  const authCardContent = (
+    <div dir="rtl" className="w-full max-w-md mx-auto">
+      {/* Header Brand Banner inside Modal / Page */}
+      <div className="flex flex-col items-center text-center mb-4">
+        <div className="w-14 h-14 mb-1.5 flex items-center justify-center">
+          <BrandEmblem className="w-full h-full" sizeClass="w-14 h-14" />
         </div>
-        <h2 className="text-xl sm:text-2xl font-black text-[#0a2540] dark:text-white tracking-tight">
-          {branding.organizationName || "منظومة رَصِين"}
+        <h2 className="text-lg sm:text-xl font-black text-[#0a2540] dark:text-white tracking-tight">
+          {branding.systemName || "منظومة رَصِين للأمن والسلامة"}
         </h2>
-        {branding.organizationSubtitle && (
-          <span
-            className="text-[11px] sm:text-xs font-sans tracking-wide uppercase font-semibold brand-accent-text"
-            dir="ltr"
-          >
-            {branding.organizationSubtitle}
+        {branding.organizationName && (
+          <span className="text-xs font-bold text-[#0891b2] dark:text-cyan-300 mt-0.5">
+            {branding.organizationName}
           </span>
         )}
-
-        <h3 className="text-sm sm:text-base font-bold text-[#0a2540] dark:text-cyan-200 mt-4">
-          تسجيل الدخول إلى {branding.systemName || "منظومة رَصِين للأمن والسلامة"}
-        </h3>
       </div>
 
-      {/* 2. CENTER CARD WITH BUILDING BACKDROP */}
-      <div className="relative w-full max-w-sm my-auto z-10 py-4">
-        {/* Facility Visual Header */}
-        <div className="w-full h-36 rounded-2xl overflow-hidden mb-4 border border-[#cadce9] dark:border-cyan-400/30 shadow-md relative bg-[#061a30]">
-          <img
-            src="/assets/building_banner_pure.png"
-            alt={branding.organizationName || "مقر المنشأة"}
-            className="w-full h-full object-cover object-center"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#061a30]/90 via-[#061a30]/35 to-transparent flex flex-col justify-end p-3 text-right">
-            <span className="text-xs font-black text-white">
-              {branding.departmentName || "إدارة الأمن والسلامة"}
-            </span>
-            <span className="text-[10.5px] font-semibold text-cyan-200">
-              {branding.slogan || "معاً .. لبيئة عمل آمنة ومستدامة"}
-            </span>
-          </div>
+      {/* Mode Switch Tabs for Login vs Register */}
+      {(mode === "login" || mode === "register") && (
+        <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#e4f3fa] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-2xl mb-4">
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              setSuccessMessage(null);
+              setMode("login");
+            }}
+            className={`py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              mode === "login"
+                ? "bg-[#0a2540] text-white shadow-sm"
+                : "text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-[#0b2540]"
+            }`}
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span>تسجيل الدخول</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              setSuccessMessage(null);
+              setRegCompletedInfo(null);
+              setMode("register");
+            }}
+            className={`py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              mode === "register"
+                ? "bg-[#0891b2] text-white shadow-sm"
+                : "text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-[#0b2540]"
+            }`}
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>إنشاء حساب جديد</span>
+          </button>
         </div>
+      )}
 
-        {/* Feedback Alerts */}
-        {error && (
-          <div className="mb-3 p-3 bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2 shadow-sm">
-            <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-        )}
+      {/* Contextual Notice (e.g. when clicking locked feature) */}
+      {bannerNotice && !error && !successMessage && (
+        <div className="mb-3 p-3 bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-200 dark:border-cyan-500/35 rounded-xl text-xs text-[#0a2540] dark:text-cyan-100 flex items-start gap-2">
+          <Lock className="w-4 h-4 text-[#0891b2] dark:text-cyan-300 shrink-0 mt-0.5" />
+          <span className="leading-relaxed font-medium">{bannerNotice}</span>
+        </div>
+      )}
 
-        {successMessage && (
-          <div className="mb-3 p-3 bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 rounded-xl text-xs text-emerald-800 dark:text-emerald-300 flex items-start gap-2 shadow-sm">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-            <span>{successMessage}</span>
-          </div>
-        )}
+      {/* Feedback Alerts */}
+      {error && (
+        <div className="mb-3 p-3 bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2 shadow-sm">
+          <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+          <span className="leading-relaxed">{error}</span>
+        </div>
+      )}
 
-        {/* MODE: REGULAR LOGIN */}
-        {mode === "login" && (
-          <form onSubmit={handleLoginSubmit} className="space-y-3.5">
-            {/* Input 1: Username / Phone / Employee ID */}
-            <div className="relative">
-              <input
-                type="text"
-                required
-                value={phoneOrUsername}
-                onChange={(e) => setPhoneOrUsername(e.target.value)}
-                placeholder="رقم الجوال أو الرقم الوظيفي"
-                className="w-full h-12 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-xl px-4 pl-11 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400 shadow-xs text-right font-medium"
-              />
-              <div className="absolute left-3.5 top-3.5 text-slate-400">
-                <User className="w-4 h-4" />
+      {successMessage && (
+        <div className="mb-3 p-3 bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 rounded-xl text-xs text-emerald-800 dark:text-emerald-300 flex items-start gap-2 shadow-sm">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+          <span className="leading-relaxed">{successMessage}</span>
+        </div>
+      )}
+
+      {/* MODE: SELF-REGISTRATION */}
+      {mode === "register" && (
+        <div>
+          {regCompletedInfo ? (
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-500/40 space-y-3 text-right">
+              <div className="flex items-start gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <Clock className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="text-sm font-black text-amber-950 dark:text-amber-100">
+                    تم إرسال طلب تفعيل الحساب إلى المدير
+                  </h4>
+                  <p className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                    {regCompletedInfo.message}
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-white dark:bg-[#081d33] border border-amber-200 dark:border-amber-500/30 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">اسم المستخدم:</span>
+                  <span className="font-mono font-bold text-[#0891b2] dark:text-cyan-300" dir="ltr">
+                    @{regCompletedInfo.username}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">حالة الحساب:</span>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 font-bold text-[11px]">
+                    بانتظار موافقة المدير
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">صلاحية الخدمات:</span>
+                  <span className="text-rose-600 dark:text-rose-400 font-bold text-[11px]">
+                    مقفلة حتى الاعتماد
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleCheckRegStatus}
+                  disabled={checkingRegStatus}
+                  className="flex-1 h-10 bg-[#0891b2] hover:bg-[#0284c7] text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingRegStatus ? "animate-spin" : ""}`} />
+                  <span>{checkingRegStatus ? "جارٍ التحقق..." : "تحديث حالة الموافقة"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRegCompletedInfo(null);
+                    setMode("login");
+                  }}
+                  className="h-10 px-4 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-slate-800 dark:text-slate-100 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  صفحة الدخول
+                </button>
               </div>
             </div>
+          ) : (
+            <form onSubmit={handleRegisterSubmit} className="space-y-3">
+              {/* Optional Display Name */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
+                  الاسم الكامل <span className="text-slate-400 font-normal">(اختياري)</span>
+                </label>
+                <input
+                  type="text"
+                  value={regFullName}
+                  onChange={(e) => setRegFullName(e.target.value)}
+                  placeholder="مثال: أحمد محمد السالم"
+                  className="w-full h-11 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-xl px-4 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400 text-right font-medium"
+                />
+              </div>
 
-            {/* Input 2: Password */}
-            <div className="relative">
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="كلمة المرور"
-                className="w-full h-12 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-xl px-4 pl-11 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400 shadow-xs text-right font-medium"
-              />
-              <div className="absolute left-3.5 top-3.5 text-slate-400">
-                <Lock className="w-4 h-4" />
+              {/* Username */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
+                  اسم المستخدم <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    required
+                    value={regUsername}
+                    onChange={(e) => setRegUsername(e.target.value)}
+                    placeholder="أدخل اسم المستخدم (حروف وأرقام دون مسافات)"
+                    className="w-full h-11 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-xl px-4 pl-10 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400 text-right font-medium"
+                  />
+                  <div className="absolute left-3.5 top-3 text-slate-400">
+                    <User className="w-4 h-4" />
+                  </div>
+                </div>
+              </div>
+
+              {/* Password */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
+                  كلمة المرور <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={regPassword}
+                    onChange={(e) => setRegPassword(e.target.value)}
+                    placeholder="6 خانات فأكثر"
+                    className="w-full h-11 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-xl px-4 pl-10 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400 text-right font-medium"
+                  />
+                  <div className="absolute left-3.5 top-3 text-slate-400">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                </div>
+              </div>
+
+              {/* Confirm Password */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
+                  تأكيد كلمة المرور <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={regConfirmPassword}
+                    onChange={(e) => setRegConfirmPassword(e.target.value)}
+                    placeholder="أعد كتابة كلمة المرور"
+                    className="w-full h-11 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-xl px-4 pl-10 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400 text-right font-medium"
+                  />
+                  <div className="absolute left-3.5 top-3 text-slate-400">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-2.5 bg-cyan-50/90 dark:bg-cyan-500/15 border border-cyan-200 dark:border-cyan-500/30 rounded-xl text-right">
+                <p className="text-[11px] text-[#0a2540] dark:text-cyan-100 font-medium leading-relaxed">
+                  بعد التسجيل يُرسل طلب تفعيل تلقائياً إلى حساب المدير، وتبقى كافة خدمات التطبيق مقفلة حتى تتم الموافقة على حسابك.
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full h-12 brand-primary-btn hover:opacity-95 active:scale-[0.99] text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-md border border-cyan-400/30 transition-all cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{isLoading ? "جارٍ إرسال الطلب..." : "إنشاء الحساب وإرسال طلب التفعيل"}</span>
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+
+      {/* MODE: REGULAR LOGIN */}
+      {mode === "login" && (
+        <form onSubmit={handleLoginSubmit} className="space-y-3.5">
+          {pendingRegistration && pendingRegistration.status === "pending_activation" && (
+            <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-500/35 rounded-xl flex items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <div className="font-bold text-amber-900 dark:text-amber-100 truncate">
+                  طلب التفعيل معلق (@{pendingRegistration.username})
+                </div>
+                <div className="text-[11px] text-amber-800 dark:text-amber-300">
+                  بانتظار موافقة المدير قبل السماح بالدخول
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCheckRegStatus}
+                  disabled={checkingRegStatus}
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {checkingRegStatus ? "..." : "تحديث"}
+                </button>
+                <button
+                  type="button"
+                  onClick={clearPendingRegistration}
+                  title="إخفاء التنبيه"
+                  className="p-1 text-amber-700 dark:text-amber-300 hover:text-amber-900 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
+          )}
 
-            {/* Helper hint for employees */}
-            <div className="p-2.5 bg-cyan-50/90 dark:bg-cyan-500/15 border border-cyan-200 dark:border-cyan-500/30 rounded-xl text-right">
-              <p className="text-[11px] text-[#0a2540] dark:text-cyan-100 font-medium leading-relaxed">
-                💡 <span className="font-bold">للموظفين:</span> يمكنك الدخول برقم الجوال أو رقمك الوظيفي، وكلمة المرور المحددة لك أو الافتراضية (<span className="font-mono font-bold text-[#0891b2] dark:text-cyan-300">123456</span>).
-              </p>
+          {/* Input 1: Username / Phone / Employee ID */}
+          <div className="relative">
+            <input
+              type="text"
+              required
+              value={phoneOrUsername}
+              onChange={(e) => setPhoneOrUsername(e.target.value)}
+              placeholder="اسم المستخدم أو رقم الجوال أو الرقم الوظيفي"
+              className="w-full h-12 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-xl px-4 pl-11 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400 shadow-xs text-right font-medium"
+            />
+            <div className="absolute left-3.5 top-3.5 text-slate-400">
+              <User className="w-4 h-4" />
             </div>
+          </div>
 
-            {/* Primary Button: تسجيل الدخول */}
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="w-full h-12 brand-primary-btn hover:opacity-95 active:scale-[0.99] text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-md border border-cyan-400/30 transition-all cursor-pointer mt-2"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>{isLoading ? "جارٍ الدخول..." : "تسجيل الدخول"}</span>
-            </button>
-
-            {/* "أو" Divider */}
-            <div className="relative flex py-1 items-center justify-center">
-              <div className="grow border-t border-[#cadce9] dark:border-[#184468]"></div>
-              <span className="shrink mx-3 text-xs text-slate-500 dark:text-slate-400 font-bold">أو</span>
-              <div className="grow border-t border-[#cadce9] dark:border-[#184468]"></div>
+          {/* Input 2: Password */}
+          <div className="relative">
+            <input
+              type="password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="كلمة المرور"
+              className="w-full h-12 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-xl px-4 pl-11 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400 shadow-xs text-right font-medium"
+            />
+            <div className="absolute left-3.5 top-3.5 text-slate-400">
+              <Lock className="w-4 h-4" />
             </div>
+          </div>
 
-            {/* Secondary Button: دخول بالبصمة */}
+          {/* Helper hint */}
+          <div className="p-2.5 bg-cyan-50/90 dark:bg-cyan-500/15 border border-cyan-200 dark:border-cyan-500/30 rounded-xl text-right">
+            <p className="text-[11px] text-[#0a2540] dark:text-cyan-100 font-medium leading-relaxed">
+              أدخل <span className="font-bold">اسم المستخدم</span> أو <span className="font-bold">رقم الجوال</span> وكلمة المرور.
+              {" "}للحسابات المعتمدة يمكن تفعيل الدخول ببصمة الوجه والإصبع من <span className="font-bold text-[#0891b2] dark:text-cyan-300">إعدادات الحساب</span> بعد أول دخول.
+            </p>
+          </div>
+
+          {/* Primary Button: تسجيل الدخول */}
+          <button
+            type="submit"
+            disabled={isLoading}
+            className="w-full h-12 brand-primary-btn hover:opacity-95 active:scale-[0.99] text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-md border border-cyan-400/30 transition-all cursor-pointer mt-2"
+          >
+            <LogIn className="w-4 h-4" />
+            <span>{isLoading ? "جارٍ الدخول..." : "تسجيل الدخول"}</span>
+          </button>
+
+          {/* Biometric Options */}
+          {isBiometricReadyOnServer ? (
+            <div className="space-y-2.5 pt-1">
+              <div className="relative flex py-0.5 items-center justify-center">
+                <div className="grow border-t border-[#cadce9] dark:border-[#184468]"></div>
+                <span className="shrink mx-3 text-[11px] text-slate-500 dark:text-slate-400 font-bold">
+                  أو الدخول الآمن بالجهاز
+                </span>
+                <div className="grow border-t border-[#cadce9] dark:border-[#184468]"></div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {showFaceIdOption && (
+                  <button
+                    type="button"
+                    onClick={() => handleBiometricLogin("face_id")}
+                    disabled={biometricScanningModality !== null || isLoading}
+                    className="h-11 bg-white dark:bg-[#081d33] hover:bg-cyan-50 dark:hover:bg-[#0b2540] border border-[#0891b2] dark:border-cyan-500/50 text-[#0a2540] dark:text-cyan-200 active:scale-[0.99] rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
+                  >
+                    <ScanFace
+                      className={`w-4 h-4 text-[#0891b2] dark:text-cyan-400 ${
+                        biometricScanningModality === "face_id" ? "animate-pulse" : ""
+                      }`}
+                    />
+                    <span>
+                      {biometricScanningModality === "face_id"
+                        ? "جاري التحقق..."
+                        : "بصمة الوجه (Face ID)"}
+                    </span>
+                  </button>
+                )}
+
+                {showFingerprintOption && (
+                  <button
+                    type="button"
+                    onClick={() => handleBiometricLogin("fingerprint")}
+                    disabled={biometricScanningModality !== null || isLoading}
+                    className="h-11 bg-white dark:bg-[#081d33] hover:bg-cyan-50 dark:hover:bg-[#0b2540] border border-[#0891b2] dark:border-cyan-500/50 text-[#0a2540] dark:text-cyan-200 active:scale-[0.99] rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
+                  >
+                    <Fingerprint
+                      className={`w-4 h-4 text-[#0891b2] dark:text-cyan-400 ${
+                        biometricScanningModality === "fingerprint" ? "animate-pulse" : ""
+                      }`}
+                    />
+                    <span>
+                      {biometricScanningModality === "fingerprint"
+                        ? "جاري التحقق..."
+                        : "بصمة الإصبع"}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center justify-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#0891b2] dark:text-cyan-400" />
+                <span>
+                  تتم المصادقة عبر شريحة الأمان في جهازك ({deviceCapabilities?.platformLabelAr || "iPhone / Android"}) فقط
+                </span>
+              </div>
+            </div>
+          ) : (
+            biometricAvailability?.accountFound &&
+            biometricAvailability.reason && (
+              <div className="p-2.5 rounded-xl bg-slate-100/90 dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-[10.5px] text-slate-600 dark:text-slate-300 flex items-start gap-2 text-right">
+                <Smartphone className="w-4 h-4 text-[#0891b2] dark:text-cyan-400 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{biometricAvailability.reason}</span>
+              </div>
+            )
+          )}
+
+          {/* Forgot Password & Owner Setup link */}
+          <div className="flex items-center justify-center gap-4 pt-2">
             <button
               type="button"
-              onClick={handleBiometricLogin}
-              disabled={biometricScanning || isLoading}
-              className="w-full h-12 bg-white dark:bg-[#081d33] hover:bg-cyan-50 dark:hover:bg-[#0b2540] border border-[#0891b2] dark:border-cyan-500/50 text-[#0a2540] dark:text-cyan-300 active:scale-[0.99] rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
+              onClick={() => setMode("request_reset")}
+              className="text-xs text-[#0891b2] dark:text-cyan-300 hover:underline font-semibold cursor-pointer"
             >
-              <Fingerprint className={`w-4 h-4 text-[#0891b2] dark:text-cyan-400 ${biometricScanning ? "animate-pulse" : ""}`} />
-              <span>{biometricScanning ? "جاري المسح..." : "دخول بالبصمة"}</span>
+              نسيت كلمة المرور؟
             </button>
+            {ownerSetupAvailable && (
+              <>
+                <span className="text-slate-300 dark:text-slate-600">•</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setSuccessMessage(null);
+                    setNewPassword("");
+                    setConfirmPassword("");
+                    setMode("owner_setup");
+                  }}
+                  className="text-xs text-slate-600 dark:text-slate-300 hover:text-[#0891b2] dark:hover:text-cyan-300 hover:underline font-semibold cursor-pointer"
+                >
+                  تهيئة حساب المالك الأول
+                </button>
+              </>
+            )}
+          </div>
+        </form>
+      )}
 
-            {/* Forgot Password link */}
-            <div className="text-center pt-2">
-              <button
-                type="button"
-                onClick={() => setMode("request_reset")}
-                className="text-xs text-[#0891b2] dark:text-cyan-300 hover:underline font-semibold cursor-pointer"
-              >
-                نسيت كلمة المرور؟
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* MODE: PASSWORD RESET REQUEST */}
-        {mode === "request_reset" && (
-          <form onSubmit={handleRequestResetSubmit} className="space-y-3 bg-white dark:bg-[#081d33] p-4 rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 shadow-md">
-            <h4 className="text-xs font-bold text-slate-900 dark:text-white text-center">طلب استعادة كلمة المرور</h4>
-            <input
-              type="text"
-              required
-              value={phoneOrUsername}
-              onChange={(e) => setPhoneOrUsername(e.target.value)}
-              placeholder="رقم الجوال المسجل"
-              className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
-            />
-            <input
-              type="text"
-              required
-              value={employeeId}
-              onChange={(e) => setEmployeeId(e.target.value)}
-              placeholder="الرقم الوظيفي (مثال: SEC-205)"
-              className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 uppercase focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
-            />
-            <button
-              type="submit"
-              className="w-full h-11 bg-[#0891b2] hover:bg-[#0284c7] text-white rounded-xl text-xs font-bold cursor-pointer transition-colors"
-            >
-              إرسال طلب الاستعادة للمدير
-            </button>
-            <div className="flex justify-between text-[11px] pt-1">
-              <button type="button" onClick={() => setMode("confirm_reset")} className="text-[#0891b2] dark:text-cyan-300 font-semibold cursor-pointer">
-                لديك رمز معتمد؟
-              </button>
-              <button type="button" onClick={() => setMode("login")} className="text-slate-500 dark:text-slate-400 cursor-pointer">
-                العودة لتسجيل الدخول
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* MODE: CONFIRM RESET */}
-        {mode === "confirm_reset" && (
-          <form onSubmit={handleConfirmResetSubmit} className="space-y-3 bg-white dark:bg-[#081d33] p-4 rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 shadow-md">
-            <h4 className="text-xs font-bold text-slate-900 dark:text-white text-center">إعادة تعيين كلمة المرور</h4>
-            <input
-              type="text"
-              required
-              value={phoneOrUsername}
-              onChange={(e) => setPhoneOrUsername(e.target.value)}
-              placeholder="رقم الجوال"
-              className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
-            />
-            <input
-              type="text"
-              required
-              value={resetCode}
-              onChange={(e) => setResetCode(e.target.value)}
-              placeholder="رمز التعيين (RST-XXXXX)"
-              className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 font-mono uppercase focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
-            />
-            <input
-              type="password"
-              required
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="كلمة المرور الجديدة"
-              className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
-            />
-            <input
-              type="password"
-              required
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="تأكيد كلمة المرور"
-              className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
-            />
-            <button
-              type="submit"
-              className="w-full h-11 bg-[#0891b2] hover:bg-[#0284c7] text-white rounded-xl text-xs font-bold cursor-pointer transition-colors"
-            >
-              حفظ كلمة المرور الجديدة
-            </button>
-            <div className="text-center pt-1">
-              <button type="button" onClick={() => setMode("login")} className="text-xs text-slate-500 dark:text-slate-400 cursor-pointer">
-                إلغاء والعودة
-              </button>
-            </div>
-          </form>
-        )}
-      </div>
-
-      {/* 3. BOTTOM WAVE BACKGROUND */}
-      <div className="relative w-full h-24 overflow-hidden pointer-events-none -mx-4 -mb-6">
-        <svg
-          className="absolute bottom-0 w-full h-full"
-          viewBox="0 0 1440 320"
-          preserveAspectRatio="none"
-        >
-          <path
-            fill="#061a30"
-            fillOpacity="1"
-            d="M0,96L48,117.3C96,139,192,181,288,186.7C384,192,480,160,576,149.3C672,139,768,149,864,170.7C960,192,1056,224,1152,218.7C1248,213,1344,171,1392,149.3L1440,128L1440,320L1392,320C1344,320,1248,320,1152,320C1056,320,960,320,864,320C768,320,672,320,576,320C480,320,384,320,288,320C192,320,96,320,48,320L0,320Z"
+      {/* MODE: PASSWORD RESET REQUEST */}
+      {mode === "request_reset" && (
+        <form onSubmit={handleRequestResetSubmit} className="space-y-3 bg-white dark:bg-[#081d33] p-4 rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 shadow-md">
+          <h4 className="text-xs font-bold text-slate-900 dark:text-white text-center">طلب استعادة كلمة المرور</h4>
+          <input
+            type="text"
+            required
+            value={phoneOrUsername}
+            onChange={(e) => setPhoneOrUsername(e.target.value)}
+            placeholder="رقم الجوال المسجل"
+            className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
           />
-        </svg>
+          <input
+            type="text"
+            required
+            value={employeeId}
+            onChange={(e) => setEmployeeId(e.target.value)}
+            placeholder="الرقم الوظيفي (مثال: SEC-205)"
+            className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 uppercase focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
+          />
+          <button
+            type="submit"
+            className="w-full h-11 bg-[#0891b2] hover:bg-[#0284c7] text-white rounded-xl text-xs font-bold cursor-pointer transition-colors"
+          >
+            إرسال طلب الاستعادة للإدارة
+          </button>
+          <div className="flex justify-between text-[11px] pt-1">
+            <button type="button" onClick={() => setMode("confirm_reset")} className="text-[#0891b2] dark:text-cyan-300 font-semibold cursor-pointer">
+              لديك رمز معتمد؟
+            </button>
+            <button type="button" onClick={() => setMode("login")} className="text-slate-500 dark:text-slate-400 cursor-pointer">
+              العودة لتسجيل الدخول
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* MODE: CONFIRM RESET */}
+      {mode === "confirm_reset" && (
+        <form onSubmit={handleConfirmResetSubmit} className="space-y-3 bg-white dark:bg-[#081d33] p-4 rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 shadow-md">
+          <h4 className="text-xs font-bold text-slate-900 dark:text-white text-center">إعادة تعيين كلمة المرور</h4>
+          <input
+            type="text"
+            required
+            value={phoneOrUsername}
+            onChange={(e) => setPhoneOrUsername(e.target.value)}
+            placeholder="رقم الجوال"
+            className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
+          />
+          <input
+            type="text"
+            required
+            value={resetCode}
+            onChange={(e) => setResetCode(e.target.value)}
+            placeholder="رمز التعيين (RST-XXXXX)"
+            className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 font-mono uppercase focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
+          />
+          <input
+            type="password"
+            required
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="كلمة المرور الجديدة"
+            className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
+          />
+          <input
+            type="password"
+            required
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            placeholder="تأكيد كلمة المرور"
+            className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
+          />
+          <button
+            type="submit"
+            className="w-full h-11 bg-[#0891b2] hover:bg-[#0284c7] text-white rounded-xl text-xs font-bold cursor-pointer transition-colors"
+          >
+            حفظ كلمة المرور الجديدة
+          </button>
+          <div className="text-center pt-1">
+            <button type="button" onClick={() => setMode("login")} className="text-xs text-slate-500 dark:text-slate-400 cursor-pointer">
+              إلغاء والعودة
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* MODE: ONE-TIME OWNER INITIALIZATION (ONLY WHEN NO OWNER EXISTS YET) */}
+      {mode === "owner_setup" && ownerSetupAvailable && (
+        <form onSubmit={handleInitializeOwnerSubmit} className="space-y-3 bg-white dark:bg-[#081d33] p-4 rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 shadow-md">
+          <div className="text-center space-y-1">
+            <h4 className="text-xs font-black text-[#0a2540] dark:text-white">تهيئة حساب المالك المستقل لأول مرة</h4>
+            <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+              تختفي هذه الخطوة نهائياً فور إنشاء الحساب، ويصبح الدخول لاحقاً عبر شاشة الدخول المعتادة.
+            </p>
+          </div>
+          <input
+            type="text"
+            required
+            value={ownerNameInput}
+            onChange={(e) => setOwnerNameInput(e.target.value)}
+            placeholder="اسم المالك"
+            className="w-full h-10 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2]"
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              type="tel"
+              dir="ltr"
+              required
+              value={ownerPhoneInput}
+              onChange={(e) => setOwnerPhoneInput(e.target.value)}
+              placeholder="رقم جوال خاص"
+              className="w-full h-10 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2]"
+            />
+            <input
+              type="text"
+              dir="ltr"
+              required
+              value={ownerEmpIdInput}
+              onChange={(e) => setOwnerEmpIdInput(e.target.value.toUpperCase())}
+              placeholder="OWN-001"
+              className="w-full h-10 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs font-mono uppercase text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2]"
+            />
+          </div>
+          <input
+            type="email"
+            dir="ltr"
+            value={ownerEmailInput}
+            onChange={(e) => setOwnerEmailInput(e.target.value)}
+            placeholder="البريد الإلكتروني للمالك (اختياري)"
+            className="w-full h-10 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2]"
+          />
+          {ownerRequiresSetupKey && (
+            <input
+              type="password"
+              required
+              value={ownerSetupKeyInput}
+              onChange={(e) => setOwnerSetupKeyInput(e.target.value)}
+              placeholder="مفتاح التهيئة السري (OWNER_SETUP_KEY)"
+              className="w-full h-10 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2]"
+            />
+          )}
+          <input
+            type="password"
+            required
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="كلمة مرور المالك (8 خانات فأكثر)"
+            className="w-full h-10 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2]"
+          />
+          <input
+            type="password"
+            required
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            placeholder="تأكيد كلمة المرور"
+            className="w-full h-10 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2]"
+          />
+          <button
+            type="submit"
+            disabled={isLoading}
+            className="w-full h-11 bg-[#0a2540] hover:bg-[#0d3154] text-white border border-cyan-400/40 rounded-xl text-xs font-bold cursor-pointer transition-colors"
+          >
+            {isLoading ? "جاري إنشاء حساب المالك..." : "إنشاء وتأمين حساب المالك"}
+          </button>
+          <div className="text-center pt-1">
+            <button type="button" onClick={() => setMode("login")} className="text-xs text-slate-500 dark:text-slate-400 cursor-pointer">
+              العودة لتسجيل الدخول
+            </button>
+          </div>
+        </form>
+      )}
+
+      {mode === "activate" && (
+        <form onSubmit={handleActivateSubmit} className="space-y-3 bg-white dark:bg-[#081d33] p-4 rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 shadow-md">
+          <h4 className="text-xs font-bold text-slate-900 dark:text-white text-center">تفعيل الحساب وتعيين كلمة المرور</h4>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center">
+            أدخل كلمة المرور الجديدة لتأكيد تفعيل الحساب.
+          </p>
+          <input
+            type="password"
+            required
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="كلمة المرور الجديدة"
+            className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2]"
+          />
+          <input
+            type="password"
+            required
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            placeholder="تأكيد كلمة المرور"
+            className="w-full h-11 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0891b2]"
+          />
+          <button
+            type="submit"
+            className="w-full h-11 bg-[#0891b2] hover:bg-[#0284c7] text-white rounded-xl text-xs font-bold cursor-pointer transition-colors"
+          >
+            تفعيل وتسجيل الدخول
+          </button>
+          <div className="text-center pt-1">
+            <button type="button" onClick={() => setMode("login")} className="text-xs text-slate-500 dark:text-slate-400 cursor-pointer">
+              العودة لتسجيل الدخول
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+
+  if (isModal) {
+    return (
+      <div
+        dir="rtl"
+        role="dialog"
+        aria-modal="true"
+        aria-label="بوابة الدخول والتسجيل"
+        className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+        onClick={onClose}
+      >
+        <div
+          className="relative w-full max-w-md bg-[#f4f9fd] dark:bg-[#071a2e] border border-[#cadce9] dark:border-cyan-500/35 rounded-3xl shadow-2xl p-5 sm:p-6 my-auto max-h-[92vh] overflow-y-auto"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="إغلاق النافذة"
+              className="absolute top-4 left-4 w-8 h-8 rounded-full bg-white dark:bg-[#0b2540] border border-[#cadce9] dark:border-[#184468] text-slate-600 dark:text-slate-300 hover:text-rose-600 flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+          {authCardContent}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative w-full h-full min-h-screen bg-gradient-to-b from-[#d8edf8] via-[#eef5fa] to-[#ffffff] dark:from-[#04101f] dark:via-[#061a30] dark:to-[#0a2540] text-slate-900 dark:text-slate-100 flex flex-col justify-between items-center overflow-y-auto font-sans select-none px-4 py-6 transition-colors">
+      <div className="w-full max-w-md my-auto z-10 py-4 bg-white/80 dark:bg-[#071a2e]/90 border border-[#cadce9] dark:border-cyan-500/30 rounded-3xl p-5 sm:p-6 shadow-xl">
+        {authCardContent}
       </div>
     </div>
   );

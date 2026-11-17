@@ -1,11 +1,72 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from "react";
-import { AuthUser } from "../types";
-import { ALL_MANAGER_PERMISSIONS } from "../utils/permissions";
+import { AuthUser, BiometricModality } from "../types";
+import {
+  OWNER_TOKEN_STORAGE_KEY,
+  isApiRateLimited,
+  safeReadJson,
+  extractApiErrorMessage,
+} from "../utils/fetchSessionInterceptor";
+import { syncBus, useSyncRefresh } from "../utils/syncBus";
+import { authenticateWithDeviceBiometric } from "../utils/webauthnBiometrics";
+
+export type AuthModalMode = "login" | "register" | "activate" | "request_reset" | "confirm_reset" | "owner_setup";
+
+export interface PendingRegistrationInfo {
+  userId: string;
+  username: string;
+  name: string;
+  status: "pending_activation" | "active" | "rejected";
+  createdAt: string;
+}
 
 interface AuthContextType {
   user: AuthUser | null;
   isLoading: boolean;
-  login: (phone: string, pass: string) => Promise<{ success: boolean; error?: string; needsActivation?: boolean }>;
+  authModalOpen: boolean;
+  authModalMode: AuthModalMode;
+  pendingRegistration: PendingRegistrationInfo | null;
+  openAuthModal: (mode?: AuthModalMode) => void;
+  closeAuthModal: () => void;
+  login: (
+    phone: string,
+    pass: string
+  ) => Promise<{
+    success: boolean;
+    error?: string;
+    needsActivation?: boolean;
+    pendingSupervisorApproval?: boolean;
+  }>;
+  register: (data: {
+    username: string;
+    password: string;
+    name?: string;
+    phone?: string;
+  }) => Promise<{
+    success: boolean;
+    error?: string;
+    message?: string;
+    user?: AuthUser;
+  }>;
+  checkPendingRegistrationStatus: () => Promise<{
+    found: boolean;
+    status?: "pending_activation" | "active" | "rejected";
+    message?: string;
+  }>;
+  clearPendingRegistration: () => void;
+  loginWithBiometric: (
+    identity: string,
+    modality: BiometricModality
+  ) => Promise<{ success: boolean; error?: string; message?: string }>;
+  refreshCurrentUser: (updatedUser: AuthUser) => void;
+  initializeOwner: (data: {
+    name: string;
+    phone: string;
+    email?: string;
+    employeeId?: string;
+    password: string;
+    setupKey?: string;
+  }) => Promise<{ success: boolean; error?: string; message?: string }>;
+  syncOwnerSession: (user: AuthUser, ownerToken?: string) => void;
   activate: (phone: string, code: string, newPass: string) => Promise<{ success: boolean; error?: string }>;
   requestPasswordReset: (phone: string, empId: string) => Promise<{ success: boolean; error?: string; message?: string }>;
   resetPassword: (phone: string, resetCode: string, newPass: string) => Promise<{ success: boolean; error?: string }>;
@@ -30,21 +91,19 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | null>(null);
 
 const AUTH_STORAGE_KEY = "security_auth_user_v1";
+const PENDING_REGISTRATION_STORAGE_KEY = "raseen_pending_registration_v1";
 
-const DEFAULT_MANAGER: AuthUser = {
-  id: "mgr-001",
-  name: "حسن داحش محرزي",
-  employeeId: "MGR-001",
-  phone: "0550799230",
-  role: "manager",
-  title: "مدير منظومة الأمن والسلامة",
-  shiftId: null,
-  status: "active",
-  isPrimaryManager: true,
-  permissions: ALL_MANAGER_PERMISSIONS,
-  createdAt: "2026-11-10T06:26:49.624Z",
-  activatedAt: "2026-11-10T06:26:49.624Z",
-};
+function loadSavedPendingRegistration(): PendingRegistrationInfo | null {
+  try {
+    const raw = localStorage.getItem(PENDING_REGISTRATION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PendingRegistrationInfo;
+    if (!parsed || (!parsed.userId && !parsed.username)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(() => {
@@ -52,26 +111,72 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const explicitLogout = localStorage.getItem("explicit_logout");
       if (explicitLogout === "true") return null;
       const saved = localStorage.getItem(AUTH_STORAGE_KEY);
-      return saved ? JSON.parse(saved) : DEFAULT_MANAGER;
+      if (!saved) return null;
+      const parsed = JSON.parse(saved) as AuthUser;
+      if (!parsed || !parsed.id || !parsed.role) return null;
+      if (parsed.status !== "active" || parsed.isArchived) return null;
+      if (parsed.role === "owner" && !localStorage.getItem(OWNER_TOKEN_STORAGE_KEY)) {
+        return null;
+      }
+      return parsed;
     } catch {
-      return DEFAULT_MANAGER;
+      return null;
     }
   });
+  const [pendingRegistration, setPendingRegistration] = useState<PendingRegistrationInfo | null>(
+    loadSavedPendingRegistration
+  );
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<AuthModalMode>("login");
   const [isLoading, setIsLoading] = useState(false);
   const userRef = useRef<AuthUser | null>(user);
   const refreshInFlightRef = useRef(false);
   const lastRefreshAtRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  const openAuthModal = useCallback((mode: AuthModalMode = "login") => {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  }, []);
+
+  const closeAuthModal = useCallback(() => {
+    setAuthModalOpen(false);
+  }, []);
+
+  const clearPendingRegistration = useCallback(() => {
+    setPendingRegistration(null);
+    try {
+      localStorage.removeItem(PENDING_REGISTRATION_STORAGE_KEY);
+    } catch {
+      // ignore storage error
+    }
+  }, []);
+
   useEffect(() => {
     userRef.current = user;
-    if (user) {
+    if (user && user.status === "active" && !user.isArchived) {
       localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
       localStorage.removeItem("explicit_logout");
+      if (user.role !== "owner") {
+        localStorage.removeItem(OWNER_TOKEN_STORAGE_KEY);
+      }
     } else {
       localStorage.removeItem(AUTH_STORAGE_KEY);
+      localStorage.removeItem(OWNER_TOKEN_STORAGE_KEY);
     }
   }, [user]);
+
+  useEffect(() => {
+    try {
+      if (pendingRegistration) {
+        localStorage.setItem(PENDING_REGISTRATION_STORAGE_KEY, JSON.stringify(pendingRegistration));
+      } else {
+        localStorage.removeItem(PENDING_REGISTRATION_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage error
+    }
+  }, [pendingRegistration]);
 
   const login = async (phone: string, pass: string) => {
     setIsLoading(true);
@@ -79,13 +184,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone, password: pass }),
+        body: JSON.stringify({ phone, username: phone, password: pass }),
       });
-      const data = await res.json();
+      const data = await safeReadJson<any>(res, {});
       if (!res.ok) {
-        return { success: false, error: data.error, needsActivation: data.needsActivation };
+        return {
+          success: false,
+          error: extractApiErrorMessage(res, data, "بيانات الدخول غير صحيحة."),
+          needsActivation: Boolean(data.needsActivation),
+          pendingSupervisorApproval: Boolean(data.pendingSupervisorApproval),
+        };
+      }
+      if (data.user?.role === "owner" && data.ownerToken) {
+        localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, String(data.ownerToken));
+      } else {
+        localStorage.removeItem(OWNER_TOKEN_STORAGE_KEY);
       }
       setUser(data.user);
+      clearPendingRegistration();
+      setAuthModalOpen(false);
+      syncBus.reconcileWithServer(true);
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err?.message || "فشل الاتصال بالخادم." };
@@ -93,6 +211,184 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsLoading(false);
     }
   };
+
+  const register = async (data: {
+    username: string;
+    password: string;
+    name?: string;
+    phone?: string;
+  }) => {
+    setIsLoading(true);
+    try {
+      const res = await fetch("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      const resData = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        return {
+          success: false,
+          error: extractApiErrorMessage(res, resData, "تعذر إنشاء الحساب الجديد."),
+        };
+      }
+      if (resData.user) {
+        const nextPending: PendingRegistrationInfo = {
+          userId: String(resData.user.id || ""),
+          username: String(resData.user.username || data.username).trim().toLowerCase(),
+          name: String(resData.user.name || data.name || data.username),
+          status: "pending_activation",
+          createdAt: String(resData.user.createdAt || new Date().toISOString()),
+        };
+        setPendingRegistration(nextPending);
+      }
+      syncBus.reconcileWithServer(true);
+      return {
+        success: true,
+        message:
+          resData.message ||
+          "تم إنشاء الحساب وإرسال طلب التفعيل إلى حساب المدير. لا يمكنك استخدام أي خدمات داخل التطبيق حتى تتم الموافقة على حسابك.",
+        user: resData.user as AuthUser | undefined,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || "فشل الاتصال بالخادم أثناء إنشاء الحساب.",
+      };
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const checkPendingRegistrationStatus = useCallback(async () => {
+    const current = pendingRegistration;
+    if (!current) {
+      return { found: false };
+    }
+    try {
+      const res = await fetch("/api/auth/registration-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId: current.userId,
+          username: current.username,
+        }),
+      });
+      if (!res.ok) {
+        return { found: false };
+      }
+      const data = await res.json();
+      if (!data?.found) {
+        clearPendingRegistration();
+        return { found: false };
+      }
+      const nextStatus = (data.status || "pending_activation") as
+        | "pending_activation"
+        | "active"
+        | "rejected";
+      setPendingRegistration((prev) =>
+        prev
+          ? {
+              ...prev,
+              name: data.userName || prev.name,
+              username: data.username || prev.username,
+              status: nextStatus,
+            }
+          : null
+      );
+      return {
+        found: true,
+        status: nextStatus,
+        message:
+          nextStatus === "active"
+            ? "تمت الموافقة على حسابك وتفعيله! يمكنك الآن تسجيل الدخول."
+            : nextStatus === "rejected"
+            ? "لم يتم اعتماد طلب الحساب من الإدارة."
+            : "لا يزال طلب تفعيل حسابك بانتظار موافقة المدير.",
+      };
+    } catch {
+      return { found: false };
+    }
+  }, [pendingRegistration, clearPendingRegistration]);
+
+  const loginWithBiometric = async (identity: string, modality: BiometricModality) => {
+    setIsLoading(true);
+    try {
+      const result = await authenticateWithDeviceBiometric({ identity, modality });
+      if (!result.ok || !result.user) {
+        return {
+          success: false,
+          error: result.error || "تعذر تسجيل الدخول عبر المصادقة البيومترية للجهاز.",
+        };
+      }
+      if (result.user.role === "owner" && result.ownerToken) {
+        localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, String(result.ownerToken));
+      } else {
+        localStorage.removeItem(OWNER_TOKEN_STORAGE_KEY);
+      }
+      userRef.current = result.user;
+      setUser(result.user);
+      clearPendingRegistration();
+      setAuthModalOpen(false);
+      syncBus.reconcileWithServer(true);
+      return { success: true, message: result.message };
+    } catch (err: any) {
+      return { success: false, error: err?.message || "فشل الدخول بالمصادقة البيومترية." };
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const refreshCurrentUser = useCallback((updatedUser: AuthUser) => {
+    userRef.current = updatedUser;
+    setUser(updatedUser);
+    try {
+      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updatedUser));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const initializeOwner = async (data: {
+    name: string;
+    phone: string;
+    email?: string;
+    employeeId?: string;
+    password: string;
+    setupKey?: string;
+  }) => {
+    setIsLoading(true);
+    try {
+      const res = await fetch("/api/auth/owner-initialize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: resData.error || "تعذر تهيئة حساب المالك." };
+      }
+      if (resData.ownerToken) {
+        localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, String(resData.ownerToken));
+      }
+      setUser(resData.user);
+      setAuthModalOpen(false);
+      return { success: true, message: resData.message };
+    } catch (err: any) {
+      return { success: false, error: err?.message || "فشل الاتصال بالخادم." };
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const syncOwnerSession = useCallback((updatedUser: AuthUser, ownerToken?: string) => {
+    if (ownerToken) {
+      localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, ownerToken);
+    }
+    userRef.current = updatedUser;
+    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updatedUser));
+    setUser(updatedUser);
+  }, []);
 
   const activate = async (phone: string, code: string, newPass: string) => {
     setIsLoading(true);
@@ -107,6 +403,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { success: false, error: data.error };
       }
       setUser(data.user);
+      clearPendingRegistration();
+      setAuthModalOpen(false);
+      syncBus.reconcileWithServer(true);
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err?.message || "فشل تفعيل الحساب." };
@@ -157,6 +456,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = () => {
     localStorage.setItem("explicit_logout", "true");
+    localStorage.removeItem(OWNER_TOKEN_STORAGE_KEY);
     setUser(null);
   };
 
@@ -179,6 +479,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { success: false, error: resData.error };
       }
       setUser(resData.user);
+      setAuthModalOpen(false);
+      syncBus.reconcileWithServer(true);
       return { success: true, message: resData.message };
     } catch (err: any) {
       return { success: false, error: err?.message || "فشل حفظ بيانات المدير." };
@@ -244,11 +546,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     []
   );
 
-  const refreshProfile = useCallback(async () => {
+  const refreshProfile = useCallback(async (force = false) => {
     const currentUser = userRef.current;
-    if (!currentUser?.id) return;
+    if (!currentUser?.id || currentUser.status !== "active" || currentUser.isArchived) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     if (refreshInFlightRef.current) return;
+    if (!force && (isApiRateLimited() || Date.now() - lastRefreshAtRef.current < 2500)) return;
 
     refreshInFlightRef.current = true;
     lastRefreshAtRef.current = Date.now();
@@ -265,7 +568,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           "x-user-role": String(currentUser.role || "employee"),
         },
       });
-      if (res.status === 403 || res.status === 404) {
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
         localStorage.setItem("explicit_logout", "true");
         setUser(null);
         return;
@@ -274,7 +577,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const data = await res.json();
       const me = data.user as AuthUser | undefined;
       if (me) {
-        if (me.status === "suspended" || me.isArchived) {
+        if (me.status !== "active" || me.isArchived) {
           localStorage.setItem("explicit_logout", "true");
           setUser(null);
         } else {
@@ -304,20 +607,54 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   useEffect(() => {
-    if (!user?.id) return;
-    refreshProfile();
-    const timer = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") {
-        refreshProfile();
+    syncBus.start();
+  }, []);
+
+  useSyncRefresh(
+    ["auth", "employees", "managers"],
+    () => {
+      if (userRef.current?.id) {
+        void refreshProfile(true);
+      } else if (pendingRegistration) {
+        checkPendingRegistrationStatus();
       }
-    }, 20000);
+    },
+    Boolean(user?.id || pendingRegistration)
+  );
+
+  useEffect(() => {
+    if (!user?.id && pendingRegistration && pendingRegistration.status === "pending_activation") {
+      checkPendingRegistrationStatus();
+      const timer = setInterval(() => {
+        if (
+          !isApiRateLimited() &&
+          (typeof document === "undefined" || document.visibilityState === "visible")
+        ) {
+          checkPendingRegistrationStatus();
+        }
+      }, 15000);
+      return () => clearInterval(timer);
+    }
+  }, [user?.id, pendingRegistration, checkPendingRegistrationStatus]);
+
+  useEffect(() => {
+    if (!user?.id || user.status !== "active" || user.isArchived) return;
+    void refreshProfile(true);
+    const timer = setInterval(() => {
+      if (
+        !isApiRateLimited() &&
+        (typeof document === "undefined" || document.visibilityState === "visible")
+      ) {
+        void refreshProfile(false);
+      }
+    }, 45000);
     const handleFocus = () => {
-      if (Date.now() - lastRefreshAtRef.current >= 3000) {
-        refreshProfile();
+      if (Date.now() - lastRefreshAtRef.current >= 5000) {
+        void refreshProfile(false);
       }
     };
     const handleOnline = () => {
-      refreshProfile();
+      void refreshProfile(true);
     };
     window.addEventListener("focus", handleFocus);
     window.addEventListener("online", handleOnline);
@@ -331,14 +668,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       refreshInFlightRef.current = false;
     };
-  }, [user?.id, refreshProfile]);
+  }, [user?.id, user?.status, user?.isArchived, refreshProfile]);
 
   return (
     <AuthContext.Provider
       value={{
         user,
         isLoading,
+        authModalOpen,
+        authModalMode,
+        pendingRegistration,
+        openAuthModal,
+        closeAuthModal,
         login,
+        register,
+        checkPendingRegistrationStatus,
+        clearPendingRegistration,
+        loginWithBiometric,
+        refreshCurrentUser,
+        initializeOwner,
+        syncOwnerSession,
         activate,
         requestPasswordReset,
         resetPassword,

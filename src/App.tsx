@@ -33,10 +33,14 @@ import { FirstAidCenterView } from "./components/FirstAidCenterView";
 import { AiIntelligenceCenterView } from "./components/AiIntelligenceCenterView";
 import { ControlCenterView } from "./components/ControlCenterView";
 import { ManagersPermissionsView } from "./components/ManagersPermissionsView";
+import { ManagerReviewView } from "./components/ManagerReviewView";
+import { OwnerCenterView } from "./components/OwnerCenterView";
+import { MinistryGeofenceView } from "./components/MinistryGeofenceView";
 import { PWAInstallModal } from "./components/PWAInstallModal";
-import { canAccessTab, getDefaultLandingTabForUser, isPrimaryManagerUser } from "./utils/permissions";
+import { canAccessTab, getDefaultLandingTabForUser, isOwnerUser, isPrimaryManagerUser } from "./utils/permissions";
 import { useWebPush } from "./hooks/useWebPush";
 import { useRadarExitMonitor } from "./hooks/useRadarExitMonitor";
+import { useMinistryGeofenceMonitor } from "./hooks/useMinistryGeofenceMonitor";
 import {
   Home,
   MoreHorizontal,
@@ -49,26 +53,78 @@ import {
   AlertOctagon,
   AlertTriangle,
   Lock,
+  ClipboardCheck,
+  Eye,
+  X,
 } from "lucide-react";
 
 function MainDashboard() {
-  const { user } = useAuth();
-  const { refreshBranding } = useSettings();
+  const {
+    user,
+    authModalOpen,
+    authModalMode,
+    pendingRegistration,
+    openAuthModal,
+    closeAuthModal,
+  } = useAuth();
+  const { refreshBranding, refreshSettings } = useSettings();
   useWebPush();
   const radarExitMonitor = useRadarExitMonitor();
+  const ministryGeofenceMonitor = useMinistryGeofenceMonitor();
   const [activeTab, setActiveTab] = useState<ExecutiveTab>("dashboard");
   const [focusedViolationId, setFocusedViolationId] = useState<string | null>(null);
   const [radarExitFocusSignal, setRadarExitFocusSignal] = useState<number>(0);
+  const [authBannerNotice, setAuthBannerNotice] = useState<string | null>(null);
+
+  const isApprovedActiveUser = Boolean(user && user.status === "active" && !user.isArchived);
 
   useEffect(() => {
-    refreshBranding(user);
-  }, [user?.id, user?.role, refreshBranding]);
+    if (isApprovedActiveUser && user?.id) {
+      void refreshBranding(user);
+    }
+  }, [isApprovedActiveUser, user?.id, user?.role, refreshBranding]);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
   const [deviceFrameMode, setDeviceFrameMode] = useState<"phone" | "fullscreen">("fullscreen");
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const managerDefaultSetRef = React.useRef<string | null>(null);
-  const isManager = user?.role === "manager";
-  const isPrimaryManager = isPrimaryManagerUser(user);
+  const isManager = isApprovedActiveUser && user?.role === "manager";
+  const isPrimaryManager = isApprovedActiveUser && isPrimaryManagerUser(user);
+  const isOwner = isApprovedActiveUser && isOwnerUser(user);
+
+  const [stagingPreviewActive, setStagingPreviewActive] = useState(false);
+  const [previewPerspective, setPreviewPerspective] = useState<"manager" | "employee">("manager");
+  const [releaseStatus, setReleaseStatus] = useState<{
+    publishedVersion: string;
+    stagingVersion?: string;
+    holdUpdatesFromEmployees?: boolean;
+    status?: string;
+  } | null>(null);
+
+  const fetchReleaseStatus = React.useCallback(async () => {
+    if (!user?.id || !isPrimaryManager) {
+      setReleaseStatus(null);
+      return;
+    }
+    try {
+      const res = await fetch("/api/release-status", {
+        cache: "no-store",
+        headers: {
+          "x-user-id": user.id,
+          "x-user-role": user.role,
+        },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setReleaseStatus(json);
+      }
+    } catch {
+      // ignore
+    }
+  }, [user?.id, user?.role, isPrimaryManager]);
+
+  useEffect(() => {
+    fetchReleaseStatus();
+  }, [fetchReleaseStatus, activeTab]);
 
   // Handle deep-link query params & initial role-aware landing tab
   React.useEffect(() => {
@@ -108,6 +164,9 @@ function MainDashboard() {
       } else if (tab === "attendance" && canAccessTab(user, "attendance")) {
         setActiveTab("attendance");
         hasExplicitTab = true;
+      } else if (tab === "ministry_geofence" && canAccessTab(user, "ministry_geofence")) {
+        setActiveTab("ministry_geofence");
+        hasExplicitTab = true;
       }
       if (tab || violationId) {
         window.history.replaceState({}, "", window.location.pathname);
@@ -116,23 +175,28 @@ function MainDashboard() {
       //
     }
 
-    if (!user) {
+    if (!isApprovedActiveUser) {
       managerDefaultSetRef.current = null;
+      setActiveTab("dashboard");
       return;
     }
 
-    if (!hasExplicitTab && user.id && managerDefaultSetRef.current !== user.id) {
+    if (!hasExplicitTab && user?.id && managerDefaultSetRef.current !== user.id) {
       managerDefaultSetRef.current = user.id;
       setActiveTab(getDefaultLandingTabForUser(user));
     }
-  }, [user?.id, user?.role, isPrimaryManager]);
+  }, [isApprovedActiveUser, user?.id, user?.role, isPrimaryManager]);
 
   // If live permissions change and current tab becomes restricted, move to an allowed tab immediately
   React.useEffect(() => {
+    if (!isApprovedActiveUser) {
+      if (activeTab !== "dashboard") setActiveTab("dashboard");
+      return;
+    }
     if (user && !canAccessTab(user, activeTab)) {
       setActiveTab(getDefaultLandingTabForUser(user));
     }
-  }, [user, activeTab]);
+  }, [isApprovedActiveUser, user, activeTab]);
 
   // Handle Service Worker notification click message when app is already open
   React.useEffect(() => {
@@ -172,6 +236,13 @@ function MainDashboard() {
         } else if (payloadData.type === "employee_exit_warning") {
           setActiveTab("attendance");
           setShowMobileMenu(false);
+        } else if (
+          payloadData.type === "ministry_geofence" ||
+          payloadData.type === "ministry_geofence_exit" ||
+          payloadData.type === "ministry_geofence_return"
+        ) {
+          setActiveTab("ministry_geofence");
+          setShowMobileMenu(false);
         }
       }
     };
@@ -179,11 +250,22 @@ function MainDashboard() {
     return () => navigator.serviceWorker.removeEventListener("message", handleSwMessage);
   }, []);
 
-  if (!user) {
-    return <AuthScreen />;
-  }
-
   const navigateTo = (tab: ExecutiveTab) => {
+    if (!isApprovedActiveUser) {
+      setShowMobileMenu(false);
+      if (tab === "dashboard") {
+        setActiveTab("dashboard");
+        return;
+      }
+      setActiveTab("dashboard");
+      setAuthBannerNotice(
+        pendingRegistration && pendingRegistration.status === "pending_activation"
+          ? "طلب تفعيل حسابك بانتظار موافقة المدير. لا يمكنك استخدام أي خدمات داخل التطبيق حتى يتم اعتماد حسابك."
+          : "الخدمات مقفلة للزوار. يرجى إنشاء حساب جديد أو تسجيل الدخول بحساب معتمد من المدير لاستخدام خدمات التطبيق."
+      );
+      openAuthModal(pendingRegistration ? "login" : "register");
+      return;
+    }
     if (!canAccessTab(user, tab)) {
       setActiveTab(getDefaultLandingTabForUser(user));
       setShowMobileMenu(false);
@@ -195,7 +277,7 @@ function MainDashboard() {
   };
 
   const renderExitMonitorBanner = () => {
-    if (!isManager && radarExitMonitor.isOutsideWithoutCheckout && radarExitMonitor.activeExitAlert) {
+    if (!isManager && !isOwner && radarExitMonitor.isOutsideWithoutCheckout && radarExitMonitor.activeExitAlert) {
       const al = radarExitMonitor.activeExitAlert;
       return (
         <div
@@ -273,8 +355,124 @@ function MainDashboard() {
     return null;
   };
 
+  const isPreviewAsEmployee = isPrimaryManager && stagingPreviewActive && previewPerspective === "employee";
+
+  const renderStagingControlBar = () => {
+    if (!isPrimaryManager) return null;
+
+    if (stagingPreviewActive) {
+      return (
+        <div
+          dir="rtl"
+          className="mx-3 mt-3 bg-[#0a2540] text-white border border-cyan-400/40 rounded-2xl px-4 py-2.5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-2.5"
+        >
+          <div className="flex items-center gap-2.5 text-xs">
+            <Eye className="w-4 h-4 text-cyan-300 shrink-0" />
+            <span className="font-black">
+              معاينة النسخة التجريبية ({releaseStatus?.stagingVersion || "v2.0.0-rc1"})
+            </span>
+            <span className="text-cyan-200/85 hidden sm:inline">
+              · المنظور الحالي: {isPreviewAsEmployee ? "محاكاة واجهة الموظف" : "واجهة المدير"}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center bg-white/10 rounded-xl p-0.5 border border-white/15">
+              <button
+                type="button"
+                onClick={() => setPreviewPerspective("manager")}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                  !isPreviewAsEmployee
+                    ? "bg-[#0891b2] text-white"
+                    : "text-cyan-100 hover:text-white"
+                }`}
+              >
+                منظور المدير
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewPerspective("employee");
+                  if (activeTab === "manager_review" || activeTab === "managers_permissions" || activeTab === "employees" || activeTab === "settings" || activeTab === "reports") {
+                    setActiveTab("site_handover");
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                  isPreviewAsEmployee
+                    ? "bg-amber-400 text-slate-950"
+                    : "text-cyan-100 hover:text-white"
+                }`}
+              >
+                محاكاة واجهة الموظف
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewPerspective("manager");
+                setActiveTab("manager_review");
+              }}
+              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <ClipboardCheck className="w-3.5 h-3.5" />
+              <span>مركز المراجعة والاعتماد</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setStagingPreviewActive(false);
+                setPreviewPerspective("manager");
+                setActiveTab("manager_review");
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>إنهاء المعاينة</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (releaseStatus?.holdUpdatesFromEmployees && activeTab !== "manager_review") {
+      return (
+        <div
+          dir="rtl"
+          className="mx-3 mt-3 bg-cyan-50 dark:bg-[#082440] border border-cyan-300 dark:border-cyan-500/40 rounded-2xl px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-right"
+        >
+          <div className="flex items-center gap-2 text-xs text-slate-900 dark:text-slate-100">
+            <ClipboardCheck className="w-4 h-4 text-[#0891b2] dark:text-cyan-300 shrink-0" />
+            <span>
+              <strong>وضع المراجعة والإشراف مفعّل:</strong> توجد نسخة تجريبية ({releaseStatus.stagingVersion}) بانتظار المراجعة والاعتماد النهائي قبل النشر للموظفين.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigateTo("manager_review")}
+            className="px-3.5 py-1.5 rounded-xl bg-[#0a2540] hover:bg-[#0e3459] text-white text-xs font-bold cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            فتح وضع المراجعة والاعتماد
+          </button>
+        </div>
+      );
+    }
+
+    return null;
+  };
+
   // Active view content component (strictly permission-enforced)
   const renderActiveView = () => {
+    if (!isApprovedActiveUser) {
+      return (
+        <CommandCenterDashboard
+          onNavigate={navigateTo}
+          onOpenAlertDetails={() => navigateTo("incidents")}
+        />
+      );
+    }
+
     if (!canAccessTab(user, activeTab)) {
       const fallbackTab = getDefaultLandingTabForUser(user);
       return (
@@ -304,9 +502,31 @@ function MainDashboard() {
     const defaultHome = getDefaultLandingTabForUser(user);
 
     switch (activeTab) {
+      case "owner_center":
+        return isOwner ? <OwnerCenterView /> : null;
       case "managers_permissions":
         return isPrimaryManager ? (
           <ManagersPermissionsView onBack={() => navigateTo(defaultHome)} />
+        ) : null;
+      case "manager_review":
+        return isPrimaryManager ? (
+          <ManagerReviewView
+            onBack={() => navigateTo(defaultHome)}
+            onNavigate={(t) => navigateTo(t)}
+            isStagingPreviewActive={stagingPreviewActive}
+            previewPerspective={previewPerspective}
+            onEnterStagingPreview={(perspective, targetTab) => {
+              setStagingPreviewActive(true);
+              setPreviewPerspective(perspective);
+              if (targetTab) {
+                setActiveTab(targetTab);
+              }
+            }}
+            onExitStagingPreview={() => {
+              setStagingPreviewActive(false);
+              setPreviewPerspective("manager");
+            }}
+          />
         ) : null;
       case "control_center":
         return <ControlCenterView onNavigate={navigateTo} />;
@@ -350,7 +570,12 @@ function MainDashboard() {
       case "equipment":
         return <EquipmentView onBack={() => navigateTo(defaultHome)} />;
       case "site_handover":
-        return <SiteHandoverView onBack={() => navigateTo(defaultHome)} />;
+        return (
+          <SiteHandoverView
+            onBack={() => navigateTo(defaultHome)}
+            forceEmployeeView={isPreviewAsEmployee}
+          />
+        );
       case "fire_extinguishers":
         return <FireExtinguishersView onBack={() => navigateTo(defaultHome)} />;
       case "fire_training":
@@ -378,6 +603,14 @@ function MainDashboard() {
         return <AchievementsView />;
       case "attendance":
         return <AttendanceView />;
+      case "ministry_geofence":
+        return (
+          <MinistryGeofenceView
+            onBack={() => navigateTo(defaultHome)}
+            forceEmployeeView={isPreviewAsEmployee}
+            monitor={ministryGeofenceMonitor}
+          />
+        );
       case "leave_permissions":
         return <LeavePermissionsView onBack={() => navigateTo(defaultHome)} />;
       case "fingerprint_corrections":
@@ -385,13 +618,13 @@ function MainDashboard() {
           <FingerprintCorrectionsView onBack={() => navigateTo(defaultHome)} />
         );
       case "completed_tours":
-        return <ShiftsView isManager={isManager} mode="tours_only" />;
+        return <ShiftsView isManager={!isPreviewAsEmployee && isManager} mode="tours_only" />;
       case "shifts":
-        return <ShiftsView isManager={isManager} mode="shifts_only" />;
+        return <ShiftsView isManager={!isPreviewAsEmployee && isManager} mode="shifts_only" />;
       case "radar":
         return (
           <LocationRadarView
-            isManager={isManager}
+            isManager={!isPreviewAsEmployee && isManager}
             focusExitAlertsSignal={radarExitFocusSignal}
             onExitAlertsUpdated={radarExitMonitor.refreshExitStatus}
           />
@@ -415,60 +648,94 @@ function MainDashboard() {
   // Bottom Navigation Bar for Mobile Touch PWA
   const renderBottomNav = () => (
     <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#061c34]/95 dark:bg-[#051526]/95 backdrop-blur-md border-t border-[#143554] flex items-center justify-around py-2 px-1 text-white shadow-xl">
-      {/* 1. الرئيسية */}
-      <button
-        onClick={() => navigateTo("dashboard")}
-        className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
-          activeTab === "dashboard" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
-        }`}
-      >
-        <Home className="w-5 h-5" />
-        <span className="text-[10px]">الرئيسية</span>
-      </button>
+      {isOwner ? (
+        <>
+          <button
+            onClick={() => navigateTo("owner_center")}
+            className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-colors cursor-pointer ${
+              activeTab === "owner_center" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
+            }`}
+          >
+            <Home className="w-5 h-5" />
+            <span className="text-[10px]">مركز المالك</span>
+          </button>
+          <button
+            onClick={() => navigateTo("support")}
+            className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-colors cursor-pointer ${
+              activeTab === "support" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
+            }`}
+          >
+            <FileText className="w-5 h-5" />
+            <span className="text-[10px]">الدعم</span>
+          </button>
+          <button
+            onClick={() => setShowMobileMenu(true)}
+            className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-colors cursor-pointer ${
+              showMobileMenu ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
+            }`}
+          >
+            <MoreHorizontal className="w-5 h-5" />
+            <span className="text-[10px]">القوائم</span>
+          </button>
+        </>
+      ) : (
+        <>
+          {/* 1. الرئيسية */}
+          <button
+            onClick={() => navigateTo("dashboard")}
+            className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
+              activeTab === "dashboard" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
+            }`}
+          >
+            <Home className="w-5 h-5" />
+            <span className="text-[10px]">الرئيسية</span>
+          </button>
 
-      {/* 2. استلام وتسليم الموقع */}
-      <button
-        onClick={() => navigateTo("site_handover")}
-        className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
-          activeTab === "site_handover" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
-        }`}
-      >
-        <ArrowRightLeft className="w-5 h-5" />
-        <span className="text-[10px]">الموقع GPS</span>
-      </button>
+          {/* 2. استلام وتسليم الموقع */}
+          <button
+            onClick={() => navigateTo("site_handover")}
+            className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
+              activeTab === "site_handover" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
+            }`}
+          >
+            <ArrowRightLeft className="w-5 h-5" />
+            <span className="text-[10px]">استلام الموقع</span>
+          </button>
 
-      {/* 3. معدات إطفاء الحريق */}
-      <button
-        onClick={() => navigateTo("fire_extinguishers")}
-        className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
-          activeTab === "fire_extinguishers" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
-        }`}
-      >
-        <Flame className="w-5 h-5" />
-        <span className="text-[10px]">الطفايات</span>
-      </button>
+          {/* 3. معدات إطفاء الحريق */}
+          <button
+            onClick={() => navigateTo("fire_extinguishers")}
+            className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
+              activeTab === "fire_extinguishers" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
+            }`}
+          >
+            <Flame className="w-5 h-5" />
+            <span className="text-[10px]">الطفايات</span>
+          </button>
 
-      {/* 4. التعاميم */}
-      <button
-        onClick={() => navigateTo("circulars")}
-        className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
-          activeTab === "circulars" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
-        }`}
-      >
-        <FileText className="w-5 h-5" />
-        <span className="text-[10px]">التعاميم</span>
-      </button>
+          {/* 4. التعاميم */}
+          <button
+            onClick={() => navigateTo("circulars")}
+            className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
+              activeTab === "circulars" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
+            }`}
+          >
+            <FileText className="w-5 h-5" />
+            <span className="text-[10px]">التعاميم</span>
+          </button>
 
-      {/* 5. جميع القوائم (المزيد) */}
-      <button
-        onClick={() => setShowMobileMenu(true)}
-        className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
-          showMobileMenu ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
-        }`}
-      >
-        <MoreHorizontal className="w-5 h-5" />
-        <span className="text-[10px]">القوائم</span>
-      </button>
+          {/* 5. جميع القوائم (المزيد) */}
+          <button
+            onClick={() => setShowMobileMenu(true)}
+            className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
+              showMobileMenu ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
+            }`}
+          >
+            <MoreHorizontal className="w-5 h-5" />
+            <span className="text-[10px]">القوائم</span>
+          </button>
+        </>
+      )}
     </nav>
   );
 
@@ -487,6 +754,7 @@ function MainDashboard() {
         }
         onOpenRadar={() => navigateTo("radar")}
         onOpenAttendance={() => navigateTo("attendance")}
+        onOpenMinistryGeofence={() => navigateTo("ministry_geofence")}
         onOpenControlCenter={() => navigateTo("control_center")}
         onNavigateToAi={() => navigateTo("ai_assistant")}
         onOpenBrandingSettings={() => navigateTo("settings")}
@@ -496,6 +764,7 @@ function MainDashboard() {
         }
         isMobilePreview={deviceFrameMode === "phone"}
         onOpenMobileMenu={() => setShowMobileMenu(true)}
+        onOpenEmployees={() => navigateTo("employees")}
       />
 
       {/* VIEW MODE 1: IPHONE PHONE FRAME MOCKUP */}
@@ -529,6 +798,7 @@ function MainDashboard() {
 
               {/* Screen Body */}
               <div className="flex-1 overflow-y-auto flex flex-col relative">
+                {renderStagingControlBar()}
                 {renderExitMonitorBanner()}
                 {renderActiveView()}
               </div>
@@ -593,11 +863,16 @@ function MainDashboard() {
           <div className="flex-1 flex flex-row overflow-hidden">
             {/* Desktop Sidebar (Matching Master Reference Right Menu) */}
             <div className="hidden lg:block">
-              <ExecutiveSidebar activeTab={activeTab} onTabChange={navigateTo} />
+              <ExecutiveSidebar
+                activeTab={activeTab}
+                onTabChange={navigateTo}
+                forceEmployeePreview={isPreviewAsEmployee}
+              />
             </div>
 
             {/* Main Content Area */}
             <main className="flex-1 flex flex-col overflow-y-auto bg-[#eef5fa] dark:bg-[#051424] text-slate-900 dark:text-slate-100 pb-20 lg:pb-0 transition-colors">
+              {renderStagingControlBar()}
               {renderExitMonitorBanner()}
               {renderActiveView()}
             </main>
@@ -631,6 +906,7 @@ function MainDashboard() {
               onTabChange={navigateTo}
               isMobileDrawer
               onCloseMobileDrawer={() => setShowMobileMenu(false)}
+              forceEmployeePreview={isPreviewAsEmployee}
             />
           </div>
         </div>
@@ -641,6 +917,19 @@ function MainDashboard() {
         isOpen={isInstallModalOpen}
         onClose={() => setIsInstallModalOpen(false)}
       />
+
+      {/* Login / Self-Registration Modal */}
+      {authModalOpen && (
+        <AuthScreen
+          isModal
+          initialMode={authModalMode}
+          bannerNotice={authBannerNotice}
+          onClose={() => {
+            setAuthBannerNotice(null);
+            closeAuthModal();
+          }}
+        />
+      )}
     </div>
   );
 }

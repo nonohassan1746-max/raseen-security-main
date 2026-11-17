@@ -25,6 +25,7 @@ import {
   VehiclePlateBadge,
   compressViolationPhoto,
 } from "./ParkingViolationBadge";
+import { useSyncRefresh } from "../utils/syncBus";
 
 interface ViolationsViewProps {
   onBack?: () => void;
@@ -107,23 +108,28 @@ export const ViolationsView: React.FC<ViolationsViewProps> = ({ onBack }) => {
     setTimeout(() => setToast(null), 4000);
   };
 
-  const loadData = async () => {
+  const loadData = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const reqs: Promise<Response>[] = [
         fetch(
           `/api/violations?role=${encodeURIComponent(user?.role || "")}&userId=${encodeURIComponent(
             user?.id || ""
           )}`,
-          { headers: authHeaders }
+          { cache: "no-store", headers: authHeaders }
         ),
       ];
       if (isManager) {
-        reqs.push(fetch("/api/employees"));
+        reqs.push(fetch("/api/employees", { cache: "no-store" }));
       }
       const [vRes, eRes] = await Promise.all(reqs);
       const vData = vRes.ok ? await vRes.json() : { violations: [] };
-      if (Array.isArray(vData.violations)) setViolations(vData.violations);
+      if (Array.isArray(vData.violations)) {
+        setViolations(vData.violations);
+        setSelectedViolation((prev) =>
+          prev ? vData.violations.find((v: EmployeeViolation) => v.id === prev.id) || null : null
+        );
+      }
       if (eRes && eRes.ok) {
         const eData = await eRes.json();
         if (Array.isArray(eData.employees)) {
@@ -135,15 +141,23 @@ export const ViolationsView: React.FC<ViolationsViewProps> = ({ onBack }) => {
         }
       }
     } catch {
-      showToast("تعذر تحميل قائمة المخالفات.", "error");
+      if (!silent) showToast("تعذر تحميل قائمة المخالفات.", "error");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, [user?.id, user?.role]);
+
+  useSyncRefresh(
+    ["violations", "employees", "branding"],
+    () => {
+      loadData(true);
+    },
+    Boolean(user?.id)
+  );
 
   const openCreateModal = (presetType: ViolationType = "الوقوف الخاطئ") => {
     const now = new Date();

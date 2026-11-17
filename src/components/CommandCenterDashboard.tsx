@@ -1,19 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  APIProvider,
-  Map as GoogleMap,
-  AdvancedMarker,
-  Circle,
-  APILoadingStatus,
-  useApiLoadingStatus,
-  useMap,
-} from "@vis.gl/react-google-maps";
-import {
   AlertOctagon,
   AlertTriangle,
   BarChart3,
   Building2,
   CalendarDays,
+  Camera,
   CheckCircle2,
   ChevronLeft,
   ClipboardCheck,
@@ -23,20 +15,20 @@ import {
   FileText,
   Fingerprint,
   FireExtinguisher,
-  Flame,
   Headphones,
+  Lock,
+  LogIn,
   MapPin,
-  Minus,
   Moon,
-  Plus,
   Radar,
   RefreshCw,
-  Satellite,
   ShieldAlert,
   ShieldCheck,
   Sun,
   Sunset,
+  Timer,
   UserCheck,
+  UserPlus,
   Users,
   UserX,
   Zap,
@@ -45,11 +37,16 @@ import { ExecutiveTab } from "./ExecutiveSidebar";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
 import { canAccessTab } from "../utils/permissions";
+import { useSyncRefresh } from "../utils/syncBus";
+import { isApiRateLimited } from "../utils/fetchSessionInterceptor";
 import {
   BranchLocation,
   LiveTrackingEmployeeItem,
   SecurityPost,
   Shift,
+  SiteHandoverCycleItem,
+  SiteHandoverDailyReport,
+  SiteHandoverRecord,
 } from "../types";
 
 interface CommandCenterDashboardProps {
@@ -79,33 +76,6 @@ interface UnifiedAlertRow {
   targetTab: ExecutiveTab;
 }
 
-const DashboardRadarMapController: React.FC<{
-  center: { lat: number; lng: number };
-  zoomRequest: { delta: number; nonce: number } | null;
-  onStatusChange: (status: APILoadingStatus) => void;
-}> = ({ center, zoomRequest, onStatusChange }) => {
-  const map = useMap("dashboard-mini-radar-map");
-  const status = useApiLoadingStatus();
-
-  useEffect(() => {
-    onStatusChange(status);
-  }, [status, onStatusChange]);
-
-  useEffect(() => {
-    if (!map) return;
-    map.panTo(center);
-  }, [map, center.lat, center.lng]);
-
-  useEffect(() => {
-    if (!map || !zoomRequest) return;
-    const current = map.getZoom() ?? 17;
-    const next = Math.min(20, Math.max(12, current + zoomRequest.delta));
-    map.setZoom(next);
-  }, [map, zoomRequest]);
-
-  return null;
-};
-
 const SITE_THUMBNAILS = [
   "/assets/building_banner_pure.png",
   "/assets/building_banner_hd.png",
@@ -127,18 +97,25 @@ function getShiftIcon(shiftName: string, startTime: string) {
 export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
   onNavigate,
 }) => {
-  const { user } = useAuth();
+  const {
+    user,
+    pendingRegistration,
+    openAuthModal,
+    checkPendingRegistrationStatus,
+  } = useAuth();
   const { branding } = useSettings();
-  const isManager = user?.role === "manager";
+  const isApprovedActiveUser = Boolean(user && user.status === "active" && !user.isArchived);
+  const isManager = isApprovedActiveUser && user?.role === "manager";
 
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [checkingPending, setCheckingPending] = useState<boolean>(false);
+  const [pendingStatusNotice, setPendingStatusNotice] = useState<string | null>(null);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string>("");
 
-  // Google Maps Key
-  const envApiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || "";
-  const [mapsApiKey, setMapsApiKey] = useState<string>(envApiKey.trim());
-  const [mapsStatus, setMapsStatus] = useState<APILoadingStatus>(APILoadingStatus.NOT_LOADED);
-  const [zoomRequest, setZoomRequest] = useState<{ delta: number; nonce: number } | null>(null);
+  // Site Handover Direct Camera States
+  const [siteHandovers, setSiteHandovers] = useState<SiteHandoverRecord[]>([]);
+  const [siteReport, setSiteReport] = useState<SiteHandoverDailyReport | null>(null);
+  const [siteDelayedAlerts, setSiteDelayedAlerts] = useState<SiteHandoverCycleItem[]>([]);
 
   // Real System Data States
   const [attendanceStats, setAttendanceStats] = useState<AttendanceSummaryState>({
@@ -205,25 +182,17 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
     [user, onNavigate]
   );
 
-  // Fetch Maps Config if not embedded in Vite env
-  useEffect(() => {
-    if (mapsApiKey) return;
-    let cancelled = false;
-    fetch("/api/maps/config")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!cancelled && d?.apiKey) {
-          setMapsApiKey(String(d.apiKey).trim());
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [mapsApiKey]);
+  const loadInFlightRef = React.useRef<boolean>(false);
+  const lastLoadedAtRef = React.useRef<number>(0);
 
   const loadDashboardData = useCallback(async (silent = false) => {
-    if (!user?.id) return;
+    if (!user?.id || user.status !== "active" || user.isArchived) return;
+    if (loadInFlightRef.current) return;
+    if (silent && (isApiRateLimited() || Date.now() - lastLoadedAtRef.current < 2500)) {
+      return;
+    }
+    loadInFlightRef.current = true;
+    lastLoadedAtRef.current = Date.now();
     if (!silent) setLoading(true);
     try {
       const [
@@ -241,15 +210,16 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
         exitRes,
         trainRes,
         extRes,
+        siteHoRes,
       ] = await Promise.all([
-        fetch("/api/attendance").catch(() => null),
-        fetch("/api/employees").catch(() => null),
-        fetch("/api/radar/live-tracking").catch(() => null),
-        fetch("/api/shifts").catch(() => null),
+        fetch("/api/attendance", { headers: authHeaders }).catch(() => null),
+        fetch("/api/employees", { headers: authHeaders }).catch(() => null),
+        fetch("/api/radar/live-tracking", { headers: authHeaders }).catch(() => null),
+        fetch("/api/shifts", { headers: authHeaders }).catch(() => null),
         fetch("/api/control-center/dashboard", { headers: authHeaders }).catch(() => null),
-        fetch("/api/incidents").catch(() => null),
-        fetch("/api/risks").catch(() => null),
-        fetch("/api/inspections").catch(() => null),
+        fetch("/api/incidents", { headers: authHeaders }).catch(() => null),
+        fetch("/api/risks", { headers: authHeaders }).catch(() => null),
+        fetch("/api/inspections", { headers: authHeaders }).catch(() => null),
         fetch(
           `/api/violations?role=${encodeURIComponent(user.role)}&userId=${encodeURIComponent(user.id)}`,
           { headers: authHeaders }
@@ -268,7 +238,11 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
           `/api/fire-training/summary?role=${encodeURIComponent(user.role)}&userId=${encodeURIComponent(user.id)}`,
           { headers: authHeaders }
         ).catch(() => null),
-        fetch("/api/fire-extinguishers").catch(() => null),
+        fetch("/api/fire-extinguishers", { headers: authHeaders }).catch(() => null),
+        fetch(
+          `/api/site-handovers?role=${encodeURIComponent(user.role)}&userId=${encodeURIComponent(user.id)}`,
+          { headers: authHeaders }
+        ).catch(() => null),
       ]);
 
       const [
@@ -286,6 +260,7 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
         exitData,
         trainData,
         extData,
+        siteHoData,
       ] = await Promise.all([
         attRes?.ok ? attRes.json() : null,
         empRes?.ok ? empRes.json() : null,
@@ -301,7 +276,16 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
         exitRes?.ok ? exitRes.json() : null,
         trainRes?.ok ? trainRes.json() : null,
         extRes?.ok ? extRes.json() : null,
+        siteHoRes?.ok ? siteHoRes.json() : null,
       ]);
+
+      if (siteHoData) {
+        setSiteHandovers(Array.isArray(siteHoData.handovers) ? siteHoData.handovers : []);
+        setSiteReport(siteHoData.dailyReport || null);
+        setSiteDelayedAlerts(
+          Array.isArray(siteHoData.delayedAlerts) ? siteHoData.delayedAlerts : []
+        );
+      }
 
       // Employees & Attendance
       const activeEmployees = Array.isArray(empData?.employees)
@@ -395,25 +379,47 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
     } catch {
       //
     } finally {
+      loadInFlightRef.current = false;
       if (!silent) setLoading(false);
     }
   }, [authHeaders, user?.id, user?.role]);
 
-  useEffect(() => {
-    loadDashboardData(false);
-    const pollId = setInterval(() => loadDashboardData(true), 25000);
-    return () => clearInterval(pollId);
-  }, [loadDashboardData]);
+  useSyncRefresh(
+    ["*"],
+    () => {
+      loadDashboardData(true);
+    },
+    isApprovedActiveUser
+  );
 
-  // Real-time SSE listener for GPS location & security post updates
   useEffect(() => {
-    const es = new EventSource("/api/radar/stream");
+    if (!isApprovedActiveUser) {
+      setLoading(false);
+      return;
+    }
+    loadDashboardData(false);
+    const pollId = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        loadDashboardData(true);
+      }
+    }, 35000);
+    return () => clearInterval(pollId);
+  }, [isApprovedActiveUser, loadDashboardData]);
+
+  // Real-time SSE listener for attendance, handover & operational updates (active approved users only)
+  useEffect(() => {
+    if (!isApprovedActiveUser || !user?.id) {
+      setSseConnected(false);
+      return;
+    }
+    const es = new EventSource(
+      `/api/radar/stream?userId=${encodeURIComponent(user.id)}&role=${encodeURIComponent(user.role)}`
+    );
     es.onopen = () => setSseConnected(true);
     es.onerror = () => setSseConnected(false);
     const handleLiveRefresh = () => {
       loadDashboardData(true);
     };
-    es.addEventListener("location_ping", handleLiveRefresh);
     es.addEventListener("attendance_checkin", handleLiveRefresh);
     es.addEventListener("attendance_checkout", handleLiveRefresh);
     es.addEventListener("security_post_updated", handleLiveRefresh);
@@ -422,23 +428,15 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
       es.close();
       setSseConnected(false);
     };
-  }, [loadDashboardData]);
+  }, [isApprovedActiveUser, user?.id, user?.role, loadDashboardData]);
 
-  // Derived Real Metrics (Zero Dummy Data)
+  // Derived Real Metrics
   const onDutyEmployees = useMemo(
-    () => liveEmployees.filter((e) => e.isLiveTracking),
+    () => liveEmployees.filter((e) => e.attendanceStatus === "present" || e.attendanceStatus === "late"),
     [liveEmployees]
   );
-  const insideZoneEmployees = useMemo(
-    () => onDutyEmployees.filter((e) => e.coords && e.isWithinRadar),
-    [onDutyEmployees]
-  );
-  const outsideZoneEmployees = useMemo(
-    () => onDutyEmployees.filter((e) => e.coords && !e.isWithinRadar),
-    [onDutyEmployees]
-  );
 
-  // On duty count: live tracked guards if any, otherwise checked-in today minus checked out
+  // On duty count: active checked-in today minus checked out
   const onDutyCount =
     onDutyEmployees.length > 0
       ? onDutyEmployees.length
@@ -471,15 +469,15 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
 
   // Security Status Now Banner State
   const securityStatusNow = useMemo(() => {
-    if (outsideZoneEmployees.length > 0 || pendingExitAlerts.length > 0 || criticalOrHighIncidents.some((i) => i.severity === "حرجة")) {
+    if (siteDelayedAlerts.length > 0 || pendingExitAlerts.length > 0 || criticalOrHighIncidents.some((i) => i.severity === "حرجة")) {
       return {
         label: "تنبيه أمني نشط — يتطلب متابعة فورية",
         tone: "critical" as const,
         detail:
-          outsideZoneEmployees.length > 0
-            ? `${outsideZoneEmployees.length} فرد خارج النطاق الجغرافي حالياً`
+          siteDelayedAlerts.length > 0
+            ? `${siteDelayedAlerts.length} حالة تأخر في تسليم الموقع بانتظار المراجعة`
             : pendingExitAlerts.length > 0
-            ? `${pendingExitAlerts.length} تنبيه خروج بدون بصمة بانتظار المراجعة`
+            ? `${pendingExitAlerts.length} تنبيه إداري بانتظار المراجعة`
             : `${criticalOrHighIncidents.length} بلاغ حرج مفتوح حالياً`,
       };
     }
@@ -497,27 +495,27 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
           .join(" · "),
       };
     }
-    if (onDutyCount > 0) {
+    if (onDutyCount > 0 || siteHandovers.length > 0) {
       return {
         label: "الحالة الأمنية مستقرة ومؤمنة الآن",
         tone: "stable" as const,
-        detail: `${onDutyCount} أفراد على رأس العمل داخل نطاق ${activeBranch.radiusMeters}م`,
+        detail: `${onDutyCount} أفراد على رأس العمل · التوثيق بالكاميرا المباشرة مفعّل`,
       };
     }
     if (attendanceStats.totalForce === 0) {
       return {
         label: "بانتظار تسجيل الموظفين",
         tone: "ready" as const,
-        detail: `لا توجد بيانات حضور حالياً · الورديات المعرفة: ${shifts.length} · أضف الموظفين للبدء بالرصد المباشر`,
+        detail: `لا توجد بيانات حضور حالياً · الورديات المعرفة: ${shifts.length}`,
       };
     }
     return {
-      label: "النظام في حالة جاهزية — بانتظار تسجيل حضور الوردية",
+      label: "النظام في حالة جاهزية — بانتظار استلام المواقع بالكاميرا المباشرة",
       tone: "ready" as const,
       detail: `إجمالي القوة المسجلة: ${attendanceStats.totalForce} · الورديات النشطة: ${shifts.length}`,
     };
   }, [
-    outsideZoneEmployees.length,
+    siteDelayedAlerts.length,
     pendingExitAlerts.length,
     criticalOrHighIncidents,
     openIncidents.length,
@@ -525,7 +523,7 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
     pendingLeaveCount,
     pendingFingerprintCount,
     onDutyCount,
-    activeBranch.radiusMeters,
+    siteHandovers.length,
     attendanceStats.totalForce,
     shifts.length,
   ]);
@@ -541,7 +539,6 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
       return {
         key: matched?.id || `core-site-${idx + 1}`,
         name: matched?.name || targetName,
-        isConfigured: Boolean(matched?.isConfigured && matched.lat !== null && matched.lng !== null),
         thumb: SITE_THUMBNAILS[idx % SITE_THUMBNAILS.length],
         post: matched,
       };
@@ -560,41 +557,41 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
           String(rk.location || "").includes(site.name) ||
           String(rk.hazard || "").includes(site.name)
       );
-      const guardsHere = onDutyEmployees.filter(
-        (e) => e.nearestPostId === site.post?.id || e.nearestPostName === site.name
+      const latestForSite = siteHandovers.find(
+        (h) =>
+          h.branchName?.includes(site.name) ||
+          h.notes?.includes(site.name)
       );
 
-      let statusLabel =
-        attendanceStats.totalForce === 0 ? "بانتظار تسجيل الموظفين" : "بانتظار التثبيت على الخريطة";
-      let statusTone: "ok" | "warn" | "info" | "muted" = "muted";
+      let statusLabel = "جاهز للتوثيق بالكاميرا";
+      let statusTone: "ok" | "warn" | "info" | "muted" = "info";
 
       if (hasOpenIncident || hasUrgentRisk) {
         statusLabel = "تنبيه ميداني نشط";
         statusTone = "warn";
-      } else if (guardsHere.length > 0) {
-        statusLabel =
-          site.name.endsWith("ة") || site.name.includes("البوابة")
-            ? `مؤمنة (${guardsHere.length} فرد)`
-            : `مؤمن (${guardsHere.length} فرد)`;
+      } else if (latestForSite?.operationStatus === "تم الاستلام") {
+        statusLabel = `مستلم (${latestForSite.employeeName})`;
         statusTone = "ok";
-      } else if (site.isConfigured && insideZoneEmployees.length > 0) {
+      } else if (latestForSite?.operationStatus === "تم التسليم") {
+        statusLabel = `تم التسليم (${latestForSite.time})`;
+        statusTone = "info";
+      } else if (onDutyCount > 0) {
         statusLabel =
           site.name.endsWith("ة") || site.name.includes("البوابة") ? "مؤمنة" : "مؤمن";
         statusTone = "ok";
-      } else if (site.isConfigured) {
-        statusLabel =
-          attendanceStats.totalForce === 0 ? "مُثبّت · لا توجد بيانات حضور" : "مُثبّت · جاهز للتغطية";
-        statusTone = "info";
+      } else if (attendanceStats.totalForce === 0) {
+        statusLabel = "بانتظار تسجيل الموظفين";
+        statusTone = "muted";
       }
 
       return {
         ...site,
         statusLabel,
         statusTone,
-        guardsCount: guardsHere.length,
+        guardsCount: onDutyCount,
       };
     });
-  }, [securityPosts, openIncidents, urgentRisks, onDutyEmployees, insideZoneEmployees.length, attendanceStats.totalForce]);
+  }, [securityPosts, openIncidents, urgentRisks, siteHandovers, onDutyCount, attendanceStats.totalForce]);
 
   // Unified Real Alerts & Requests Feed (Incidents + Risks + Fingerprint Corrections + Leave Permissions + Exit Alerts)
   const unifiedFeed = useMemo<UnifiedAlertRow[]>(() => {
@@ -779,7 +776,7 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
       { id: "fingerprint_corrections", label: "طلبات تعديل البصمة", icon: Fingerprint, badge: pendingFingerprintCount > 0 ? pendingFingerprintCount : undefined },
       { id: "leave_permissions", label: "استئذانات الأفراد", icon: FileClock, badge: pendingLeaveCount > 0 ? pendingLeaveCount : undefined },
       { id: "shifts", label: "الورديات", icon: CalendarDays },
-      { id: "radar", label: "رادار الحضور GPS", icon: Radar },
+      { id: "site_handover", label: "استلام وتسليم الموقع", icon: Camera, badge: siteDelayedAlerts.length > 0 ? siteDelayedAlerts.length : undefined },
       { id: "reports", label: "التقارير والإحصائيات", icon: BarChart3 },
       { id: "support", label: "الدعم والمساعدة", icon: Headphones },
     ];
@@ -818,6 +815,242 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
     ringCircumference * (1 - Math.min(100, Math.max(0, attendanceStats.attendanceRate)) / 100);
   const shiftStrokeOffset =
     ringCircumference * (1 - Math.min(100, Math.max(0, shiftCoveragePercent)) / 100);
+
+  if (!isApprovedActiveUser) {
+    const guestServiceCards: {
+      id: ExecutiveTab;
+      title: string;
+      desc: string;
+      icon: React.ElementType;
+    }[] = [
+      {
+        id: "site_handover",
+        title: "استلام وتسليم الموقع بالكاميرا",
+        desc: "توثيق عمليات الاستلام والتسليم بالتصوير المباشر والوقت الفعلي.",
+        icon: Camera,
+      },
+      {
+        id: "attendance",
+        title: "سجل الحضور والانصراف",
+        desc: "متابعة تسجيل الحضور والانصراف التلقائي وساعات المناوبة.",
+        icon: Clock,
+      },
+      {
+        id: "shifts",
+        title: "الورديات والجولات الأمنية",
+        desc: "استعراض جدول الورديات المعتمدة وتوزيع الأفراد الميداني.",
+        icon: CalendarDays,
+      },
+      {
+        id: "fire_extinguishers",
+        title: "معدات السلامة والطفايات",
+        desc: "فحص جاهزية طفايات الحريق ومعدات الإطفاء ومخارج الطوارئ.",
+        icon: FireExtinguisher,
+      },
+      {
+        id: "circulars",
+        title: "التعاميم الرسمية",
+        desc: "الاطلاع على التعليمات والتعاميم التشغيلية المعتمدة.",
+        icon: FileText,
+      },
+      {
+        id: "incidents",
+        title: "الحوادث والمخاطر الميدانية",
+        desc: "رفع ومتابعة بلاغات السلامة والحوادث الأمنية.",
+        icon: ShieldAlert,
+      },
+    ];
+
+    const handleRefreshPending = async () => {
+      setCheckingPending(true);
+      setPendingStatusNotice(null);
+      const res = await checkPendingRegistrationStatus();
+      setCheckingPending(false);
+      if (res.message) {
+        setPendingStatusNotice(res.message);
+      }
+    };
+
+    return (
+      <div
+        dir="rtl"
+        className="flex-1 bg-[#eef5fa] dark:bg-[#051424] text-slate-900 dark:text-slate-100 font-sans overflow-y-auto transition-colors"
+      >
+        <div className="p-3 sm:p-5 lg:p-6 space-y-4 max-w-[1440px] mx-auto">
+          {/* 1. Welcome Hero Strip with Direct Registration & Login CTAs */}
+          <section className="rounded-3xl border border-[#cadce9] dark:border-cyan-500/30 bg-gradient-to-l from-[#0a2540] via-[#08223d] to-[#061a30] text-white p-5 sm:p-7 shadow-lg overflow-hidden relative">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center relative z-10">
+              <div className="lg:col-span-8 space-y-3 text-right">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold">
+                  <ShieldCheck className="w-4 h-4 text-cyan-300" />
+                  <span>{branding.departmentName || "إدارة الأمن والسلامة"}</span>
+                </div>
+                <h2 className="text-xl sm:text-2xl lg:text-3xl font-black text-white leading-snug">
+                  مرحباً بكم في {branding.systemName || "منظومة رَصِين للأمن والسلامة"}
+                </h2>
+                <p className="text-xs sm:text-sm text-cyan-100/90 leading-relaxed max-w-2xl">
+                  منصة موحدة لإدارة العمليات الميدانية، استلام وتسليم المواقع بالكاميرا المباشرة، ومتابعة الحضور والانضباط والسلامة.
+                  يمكنك إنشاء حسابك الجديد باسم المستخدم وكلمة المرور وإرسال طلب التفعيل للمدير، وتظل الخدمات مقفلة حتى الموافقة على الحساب.
+                </p>
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal("register")}
+                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] border border-cyan-300/50 text-white text-xs sm:text-sm font-black flex items-center gap-2 shadow-md transition-all cursor-pointer"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>إنشاء حساب جديد</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal("login")}
+                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-cyan-300/35 text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition-all cursor-pointer"
+                  >
+                    <LogIn className="w-4 h-4 text-cyan-300" />
+                    <span>تسجيل الدخول</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-4">
+                <div className="rounded-2xl overflow-hidden border border-cyan-400/30 shadow-md h-44 bg-[#061a30] relative">
+                  <img
+                    src="/assets/building_banner_pure.png"
+                    alt={branding.organizationName || "منظومة رَصِين"}
+                    className="w-full h-full object-cover object-center"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#061a30]/90 via-[#061a30]/25 to-transparent flex flex-col justify-end p-3 text-right">
+                    <span className="text-xs font-black text-white">
+                      {branding.organizationName || "منظومة رَصِين"}
+                    </span>
+                    <span className="text-[11px] text-cyan-200 font-semibold">
+                      {branding.slogan || "معاً .. لبيئة عمل آمنة ومستدامة"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. Pending Activation Status Card (When user registered from this device) */}
+          {pendingRegistration && (
+            <section
+              aria-label="حالة طلب تفعيل الحساب"
+              className={`rounded-2xl border p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                pendingRegistration.status === "active"
+                  ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-500/40"
+                  : pendingRegistration.status === "rejected"
+                  ? "bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-500/40"
+                  : "bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-500/40"
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    pendingRegistration.status === "active"
+                      ? "bg-emerald-600 text-white"
+                      : pendingRegistration.status === "rejected"
+                      ? "bg-rose-600 text-white"
+                      : "bg-amber-500 text-white"
+                  }`}
+                >
+                  {pendingRegistration.status === "active" ? (
+                    <CheckCircle2 className="w-5 h-5" />
+                  ) : (
+                    <Lock className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="space-y-0.5 text-right">
+                  <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
+                    {pendingRegistration.status === "active"
+                      ? `تمت الموافقة على حسابك (@${pendingRegistration.username})`
+                      : pendingRegistration.status === "rejected"
+                      ? `لم يتم اعتماد طلب الحساب (@${pendingRegistration.username})`
+                      : `طلب تفعيل حسابك (@${pendingRegistration.username}) بانتظار موافقة المدير`}
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                    {pendingStatusNotice ||
+                      (pendingRegistration.status === "active"
+                        ? "يمكنك الآن تسجيل الدخول باسم المستخدم وكلمة المرور للوصول إلى جميع خدماتك."
+                        : "لا يُسمح باستخدام أي خدمات داخل التطبيق حتى تتم الموافقة على حسابك وتفعيله من قِبل المدير.")}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {pendingRegistration.status === "active" ? (
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal("login")}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    تسجيل الدخول الآن
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleRefreshPending}
+                    disabled={checkingPending}
+                    className="px-4 py-2 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingPending ? "animate-spin" : ""}`} />
+                    <span>{checkingPending ? "جارٍ التحديث..." : "تحديث حالة الطلب"}</span>
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* 3. Locked Services Overview Cards (Direct Click Prompts Auth Modal) */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm sm:text-base font-black text-[#0a2540] dark:text-white flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
+                <span>أقسام وخدمات منظومة رَصِين</span>
+              </h3>
+              <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                <Lock className="w-3.5 h-3.5 text-[#0891b2] dark:text-cyan-300" />
+                <span>تُفتح الخدمات فور تسجيل الدخول بحساب معتمد</span>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {guestServiceCards.map((card) => {
+                const Icon = card.icon;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => onNavigate(card.id)}
+                    className="text-right rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 bg-white dark:bg-[#081d33] hover:border-[#0891b2] dark:hover:border-cyan-400 p-4 shadow-xs transition-all cursor-pointer flex flex-col justify-between gap-3 group"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="w-11 h-11 rounded-2xl bg-cyan-50 dark:bg-cyan-500/15 border border-cyan-200 dark:border-cyan-500/30 flex items-center justify-center text-[#0891b2] dark:text-cyan-300 shrink-0 group-hover:scale-105 transition-transform">
+                        <Icon className="w-5 h-5" />
+                      </div>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-[#0b2540] text-slate-600 dark:text-slate-300 text-[10px] font-bold border border-slate-200 dark:border-[#184468]">
+                        <Lock className="w-3 h-3" />
+                        <span>يتطلب تفعيل المدير</span>
+                      </span>
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-black text-[#0a2540] dark:text-white group-hover:text-[#0891b2] dark:group-hover:text-cyan-300 transition-colors">
+                        {card.title}
+                      </h4>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                        {card.desc}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -889,7 +1122,7 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
               ·
             </span>
             <span className="font-mono tabular-nums font-bold text-[#0891b2] dark:text-cyan-300">
-              نطاق {activeBranch.radiusMeters}م
+              التصوير المباشر بالكاميرا
             </span>
             {lastRefreshedAt && (
               <>
@@ -960,7 +1193,7 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
               <span className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold block mt-0.5 tabular-nums">
                 {attendanceStats.totalForce === 0
                   ? "بانتظار تسجيل الموظفين"
-                  : `داخل النطاق: ${insideZoneEmployees.length}`}
+                  : `حضور اليوم: ${attendanceStats.presentToday}`}
               </span>
             </div>
             <div className="w-12 h-12 rounded-2xl bg-emerald-100 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/35 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0 group-hover:scale-105 transition-transform">
@@ -1022,7 +1255,7 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
         </section>
 
         {/* ============================================================== */}
-        {/* 3. MIDDLE ROW: حالة المواقع الثلاثة + الرادار GPS + الدوائر    */}
+        {/* 3. MIDDLE ROW: حالة المواقع الثلاثة + مركز التصوير المباشر + الدوائر */}
         {/* ============================================================== */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
           {/* Right Panel (RTL): حالة المواقع الثلاثة (3 cols) */}
@@ -1034,7 +1267,7 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
               </h2>
               <button
                 type="button"
-                onClick={() => safeNavigate("radar", "site_handover")}
+                onClick={() => safeNavigate("site_handover", "radar")}
                 className="text-[11px] font-bold text-[#0891b2] dark:text-cyan-300 hover:underline cursor-pointer"
               >
                 الإدارة
@@ -1046,7 +1279,7 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
                 <button
                   key={site.key}
                   type="button"
-                  onClick={() => safeNavigate("radar", "site_handover")}
+                  onClick={() => safeNavigate("site_handover", "radar")}
                   className="w-full text-right rounded-xl border border-slate-200 dark:border-[#163d61] bg-[#f7fbfe] dark:bg-[#0b2540] hover:border-cyan-500 dark:hover:border-cyan-400/60 p-2 flex items-center justify-between gap-2.5 transition-all cursor-pointer group"
                 >
                   <div className="flex items-center gap-2 min-w-0">
@@ -1066,7 +1299,7 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
                       ) : site.statusTone === "ok" ? (
                         <CheckCircle2 className="w-3.5 h-3.5" />
                       ) : (
-                        <MapPin className="w-3.5 h-3.5" />
+                        <Camera className="w-3.5 h-3.5" />
                       )}
                     </span>
                     <div className="min-w-0">
@@ -1105,12 +1338,12 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
             </div>
           </div>
 
-          {/* Center Panel (RTL): الرادار الأمني - التتبع المباشر GPS (6 cols) */}
+          {/* Center Panel (RTL): مركز استلام وتسليم المواقع (التصوير المباشر) (6 cols) */}
           <div className="lg:col-span-6 rounded-2xl border border-[#cadce9] dark:border-cyan-500/30 bg-white dark:bg-[#081d33] p-3.5 shadow-xs flex flex-col justify-between gap-2.5">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#143554]">
               <h2 className="text-xs sm:text-sm font-black text-[#0a2540] dark:text-white flex items-center gap-1.5">
-                <Radar className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
-                <span>الرادار الأمني - التتبع المباشر (GPS)</span>
+                <Camera className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
+                <span>مركز استلام وتسليم المواقع (التصوير المباشر)</span>
               </h2>
               <div className="flex items-center gap-2 text-[11px]">
                 <span className="font-semibold text-slate-600 dark:text-cyan-200 tabular-nums">
@@ -1121,227 +1354,121 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => safeNavigate("radar")}
+                  onClick={() => safeNavigate("site_handover", "radar")}
                   className="font-bold text-[#0891b2] dark:text-cyan-300 hover:underline cursor-pointer"
                 >
-                  فتح الخريطة الكاملة
+                  فتح سجل الاستلام والتسليم
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 flex-1 items-stretch">
-              {/* Live Employee Locations List */}
-              <div className="md:col-span-5 flex flex-col justify-between gap-2">
-                <div className="space-y-1.5 flex-1 overflow-y-auto max-h-[210px] pl-0.5">
-                  {liveEmployees.filter((e) => e.isLiveTracking || e.coords !== null).length === 0 ? (
-                    <div className="h-full min-h-[160px] rounded-xl border border-dashed border-slate-200 dark:border-[#184468] bg-slate-50/70 dark:bg-[#061628] p-3 flex flex-col items-center justify-center text-center">
-                      <Satellite className="w-6 h-6 text-[#0891b2] dark:text-cyan-300 mb-1.5" />
-                      <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                        بانتظار تسجيل الموظفين
-                      </span>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                        {attendanceStats.totalForce === 0
-                          ? "لا توجد بيانات مواقع فعلية حالياً. يظهر الأفراد تلقائياً بعد إضافتهم وتسجيل حضورهم."
-                          : "لا يوجد أفراد نشطون بالبصمة حالياً. يظهر موقع كل موظف تلقائياً فور تسجيل الحضور."}
-                      </p>
-                    </div>
-                  ) : (
-                    liveEmployees
-                      .filter((e) => e.isLiveTracking || e.coords !== null)
-                      .slice(0, 5)
-                      .map((emp) => {
-                        const statusText =
-                          emp.attendanceStatus === "left"
-                            ? "تم الانصراف"
-                            : emp.isWithinRadar
-                            ? emp.nearestPostName
-                              ? `في الموقع · ${emp.nearestPostName}`
-                              : "في الموقع"
-                            : `خارج النطاق (${emp.distanceMeters ?? "--"}م)`;
-
-                        const isOutside = emp.isLiveTracking && emp.coords && !emp.isWithinRadar;
-                        const isInside = emp.isLiveTracking && emp.isWithinRadar;
-
-                        return (
-                          <button
-                            key={emp.userId}
-                            type="button"
-                            onClick={() => safeNavigate("radar")}
-                            className="w-full text-right px-2.5 py-2 rounded-xl border border-slate-100 dark:border-[#143554] bg-[#f7fbfe] dark:bg-[#0b243f] hover:border-cyan-400 transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                          >
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                                {emp.userName}
-                              </div>
-                              <div
-                                className={`text-[10.5px] font-semibold truncate tabular-nums ${
-                                  isOutside
-                                    ? "text-rose-600 dark:text-rose-400"
-                                    : isInside
-                                    ? "text-emerald-600 dark:text-emerald-400"
-                                    : "text-slate-500 dark:text-slate-400"
-                                }`}
-                              >
-                                {statusText}
-                              </div>
-                            </div>
-                            <span
-                              className={`text-[10px] font-mono tabular-nums font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                                isOutside
-                                  ? "bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300"
-                                  : isInside
-                                  ? "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300"
-                                  : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
-                              }`}
-                            >
-                              {emp.distanceMeters !== null ? `${emp.distanceMeters}م` : "--"}
-                            </span>
-                          </button>
-                        );
-                      })
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => safeNavigate("radar", "site_handover")}
-                  className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#e4f3fa] hover:bg-[#d2ecf8] dark:bg-[#0d2e4e] dark:hover:bg-[#133b63] border border-cyan-300/70 dark:border-cyan-500/35 text-[#0369a1] dark:text-cyan-200 text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>عرض الكل</span>
-                </button>
+            {/* Summary KPI Bar + Latest Live Camera Verified Records */}
+            <div className="grid grid-cols-3 gap-2 text-center text-xs">
+              <div className="rounded-xl bg-[#f7fbfe] dark:bg-[#0b2540] border border-[#cadce9] dark:border-[#163d61] p-2">
+                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block">
+                  مكتملة (تم التسليم)
+                </span>
+                <strong className="text-base font-black font-mono text-emerald-600 dark:text-emerald-300">
+                  {siteReport?.summary.completedCount ?? 0}
+                </strong>
               </div>
+              <div className="rounded-xl bg-[#f7fbfe] dark:bg-[#0b2540] border border-[#cadce9] dark:border-[#163d61] p-2">
+                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block">
+                  العمليات الناقصة
+                </span>
+                <strong className="text-base font-black font-mono text-amber-600 dark:text-amber-300">
+                  {siteReport?.summary.incompleteCount ?? 0}
+                </strong>
+              </div>
+              <div className="rounded-xl bg-[#f7fbfe] dark:bg-[#0b2540] border border-[#cadce9] dark:border-[#163d61] p-2">
+                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block">
+                  تأخر في التسليم
+                </span>
+                <strong
+                  className={`text-base font-black font-mono ${
+                    (siteReport?.summary.delayedCount ?? 0) > 0
+                      ? "text-rose-600 dark:text-rose-400"
+                      : "text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  {siteReport?.summary.delayedCount ?? 0}
+                </strong>
+              </div>
+            </div>
 
-              {/* Embedded Live Satellite / Radar Map */}
-              <div className="md:col-span-7 relative rounded-xl overflow-hidden border border-slate-200 dark:border-cyan-500/30 bg-[#06182c] min-h-[215px]">
-                {mapsApiKey ? (
-                  <APIProvider apiKey={mapsApiKey} language="ar" region="SA">
-                    <GoogleMap
-                      id="dashboard-mini-radar-map"
-                      mapId="DEMO_MAP_ID"
-                      internalUsageAttributionIds={["gmp_mcp_codeassist_v1_aistudio"]}
-                      defaultCenter={{ lat: activeBranch.lat, lng: activeBranch.lng }}
-                      defaultZoom={17}
-                      mapTypeId="hybrid"
-                      disableDefaultUI={true}
-                      gestureHandling="cooperative"
-                      style={{ width: "100%", height: "100%", minHeight: "215px" }}
-                    >
-                      <DashboardRadarMapController
-                        center={{ lat: activeBranch.lat, lng: activeBranch.lng }}
-                        zoomRequest={zoomRequest}
-                        onStatusChange={setMapsStatus}
-                      />
-
-                      <Circle
-                        center={{ lat: activeBranch.lat, lng: activeBranch.lng }}
-                        radius={activeBranch.radiusMeters}
-                        fillColor="#06b6d4"
-                        fillOpacity={0.18}
-                        strokeColor="#22d3ee"
-                        strokeOpacity={0.95}
-                        strokeWeight={2}
-                      />
-
-                      {/* Branch HQ Marker */}
-                      <AdvancedMarker
-                        position={{ lat: activeBranch.lat, lng: activeBranch.lng }}
-                        title={activeBranch.name}
-                        onClick={() => safeNavigate("radar")}
-                      >
-                        <div className="w-9 h-9 rounded-full bg-[#07263f]/95 border-2 border-cyan-300 text-cyan-200 flex items-center justify-center shadow-lg">
-                          <Building2 className="w-4 h-4" />
+            <div className="space-y-1.5 flex-1 overflow-y-auto max-h-[170px] pl-0.5">
+              {siteHandovers.length === 0 ? (
+                <div className="h-full min-h-[135px] rounded-xl border border-dashed border-slate-200 dark:border-[#184468] bg-slate-50/70 dark:bg-[#061628] p-3 flex flex-col items-center justify-center text-center">
+                  <Camera className="w-6 h-6 text-[#0891b2] dark:text-cyan-300 mb-1.5" />
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    التوثيق بالكاميرا المباشرة جاهز
+                  </span>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                    تظهر هنا عمليات استلام وتسليم المواقع بالصور المباشرة وأوقاتها ومدة البقاء فور تسجيلها من الموظفين.
+                  </p>
+                </div>
+              ) : (
+                siteHandovers.slice(0, 4).map((ho) => (
+                  <button
+                    key={ho.id}
+                    type="button"
+                    onClick={() => safeNavigate("site_handover", "radar")}
+                    className="w-full text-right px-2.5 py-2 rounded-xl border border-slate-100 dark:border-[#143554] bg-[#f7fbfe] dark:bg-[#0b243f] hover:border-cyan-400 transition-colors flex items-center justify-between gap-2.5 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {ho.photo ? (
+                        <img
+                          src={ho.photo}
+                          alt={ho.employeeName}
+                          className="w-10 h-10 rounded-lg object-cover border border-cyan-400/40 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg bg-cyan-500/15 flex items-center justify-center text-[#0891b2] dark:text-cyan-300 shrink-0">
+                          <Camera className="w-4 h-4" />
                         </div>
-                      </AdvancedMarker>
-
-                      {/* Configured Security Posts */}
-                      {securityPosts
-                        .filter((p) => p.isConfigured && p.lat !== null && p.lng !== null)
-                        .map((post) => (
-                          <AdvancedMarker
-                            key={post.id}
-                            position={{ lat: post.lat!, lng: post.lng! }}
-                            title={post.name}
-                            onClick={() => safeNavigate("radar")}
-                          >
-                            <div className="px-1.5 py-0.5 rounded bg-[#06182c]/90 border border-amber-400/70 text-amber-300 text-[9px] font-bold shadow">
-                              {post.name}
-                            </div>
-                          </AdvancedMarker>
-                        ))}
-
-                      {/* Real Live Employee Markers */}
-                      {liveEmployees
-                        .filter((e) => e.coords !== null && e.isLiveTracking)
-                        .map((emp) => (
-                          <AdvancedMarker
-                            key={emp.userId}
-                            position={emp.coords!}
-                            title={`${emp.userName} (${emp.distanceMeters ?? "--"}م)`}
-                            onClick={() => safeNavigate("radar")}
-                          >
-                            <div
-                              className={`w-7 h-7 rounded-full border-2 border-white flex items-center justify-center shadow-md ${
-                                emp.isWithinRadar ? "bg-emerald-500" : "bg-rose-600"
-                              }`}
-                            >
-                              <Users className="w-3.5 h-3.5 text-white" />
-                            </div>
-                          </AdvancedMarker>
-                        ))}
-                    </GoogleMap>
-                  </APIProvider>
-                ) : (
-                  <div className="h-full min-h-[215px] flex flex-col items-center justify-center p-4 text-center text-slate-200 bg-[#06182c]">
-                    <div className="w-24 h-24 rounded-full border border-cyan-400/40 bg-cyan-500/10 flex items-center justify-center relative mb-2">
-                      <div className="w-14 h-14 rounded-full border border-cyan-400/60 bg-cyan-500/15 flex items-center justify-center">
-                        <Building2 className="w-6 h-6 text-cyan-300" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {ho.employeeName} · {ho.actionType === "takeover" ? "استلام الموقع" : "تسليم الموقع"}
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 dark:text-slate-300 truncate flex items-center gap-2">
+                          <span className="font-mono" dir="ltr">
+                            {ho.time} • {ho.date}
+                          </span>
+                          {ho.durationFormatted && (
+                            <span className="text-emerald-700 dark:text-emerald-300 font-bold flex items-center gap-0.5">
+                              <Timer className="w-3 h-3" />
+                              {ho.durationFormatted}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
-                    <span className="text-xs font-bold text-white">
-                      مركز الرادار ({activeBranch.radiusMeters}م)
-                    </span>
-                    <span className="text-[10.5px] font-mono tabular-nums text-cyan-300 mt-0.5" dir="ltr">
-                      {activeBranch.lat.toFixed(5)}, {activeBranch.lng.toFixed(5)}
-                    </span>
-                  </div>
-                )}
 
-                {/* Waiting for Employees Map Banner when no live GPS positions exist */}
-                {onDutyEmployees.filter((e) => e.coords !== null).length === 0 && (
-                  <div className="absolute top-2.5 right-2.5 left-2.5 z-10 pointer-events-none flex justify-center">
-                    <div className="bg-[#06182c]/90 backdrop-blur-xs border border-cyan-400/50 text-cyan-100 px-3 py-1.5 rounded-xl shadow-lg flex items-center gap-2 text-[11px] font-bold">
-                      <Radar className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                      <span>بانتظار تسجيل الموظفين</span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Zoom + / - Controls */}
-                {mapsApiKey && mapsStatus === APILoadingStatus.LOADED && (
-                  <div className="absolute bottom-2.5 left-2.5 z-10 flex flex-col rounded-xl overflow-hidden border border-cyan-400/40 bg-[#06182c]/90 text-white shadow-lg">
-                    <button
-                      type="button"
-                      onClick={() => setZoomRequest({ delta: 1, nonce: Date.now() })}
-                      title="تكبير الخريطة"
-                      aria-label="تكبير الخريطة"
-                      className="w-8 h-8 flex items-center justify-center hover:bg-cyan-500/25 border-b border-cyan-400/25 cursor-pointer"
+                    <span
+                      className={`text-[10px] font-black px-2 py-0.5 rounded shrink-0 ${
+                        ho.operationStatus === "تم التسليم"
+                          ? "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300"
+                          : ho.operationStatus === "لم يتم التسليم"
+                          ? "bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300"
+                          : "bg-cyan-100 dark:bg-cyan-950/60 text-[#0369a1] dark:text-cyan-300"
+                      }`}
                     >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setZoomRequest({ delta: -1, nonce: Date.now() })}
-                      title="تصغير الخريطة"
-                      aria-label="تصغير الخريطة"
-                      className="w-8 h-8 flex items-center justify-center hover:bg-cyan-500/25 cursor-pointer"
-                    >
-                      <Minus className="w-4 h-4" />
-                    </button>
-                  </div>
-                )}
-              </div>
+                      {ho.operationStatus || (ho.actionType === "takeover" ? "تم الاستلام" : "تم التسليم")}
+                    </span>
+                  </button>
+                ))
+              )}
             </div>
+
+            <button
+              type="button"
+              onClick={() => safeNavigate("site_handover", "radar")}
+              className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#e4f3fa] hover:bg-[#d2ecf8] dark:bg-[#0d2e4e] dark:hover:bg-[#133b63] border border-cyan-300/70 dark:border-cyan-500/35 text-[#0369a1] dark:text-cyan-200 text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>استلام / تسليم والتقرير اليومي</span>
+            </button>
           </div>
 
           {/* Left Panel (RTL): الدوائر التحليلية (نسبة الالتزام + تغطية الورديات) (3 cols) */}

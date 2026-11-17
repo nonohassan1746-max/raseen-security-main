@@ -38,6 +38,7 @@ import {
 import { Shift, AuthUser, InspectionTour, EmployeeWeeklySchedule, DaySchedule, ShiftType } from "../types";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
+import { useSyncRefresh } from "../utils/syncBus";
 
 interface ShiftsViewProps {
   isManager: boolean;
@@ -190,14 +191,14 @@ export const ShiftsView: React.FC<ShiftsViewProps> = ({ isManager, mode = "shift
   };
 
   // Fetch all initial data
-  const fetchData = async () => {
-    setIsLoading(true);
+  const fetchData = async (silent = false) => {
+    if (!silent) setIsLoading(true);
     try {
       const [schedRes, inspecRes, shiftsRes, empRes] = await Promise.all([
-        fetch("/api/schedules"),
-        fetch("/api/inspections"),
-        fetch("/api/shifts"),
-        fetch("/api/employees"),
+        fetch("/api/schedules", { cache: "no-store" }),
+        fetch("/api/inspections", { cache: "no-store" }),
+        fetch("/api/shifts", { cache: "no-store" }),
+        fetch("/api/employees", { cache: "no-store" }),
       ]);
 
       const schedData = await schedRes.json();
@@ -212,15 +213,23 @@ export const ShiftsView: React.FC<ShiftsViewProps> = ({ isManager, mode = "shift
       setShifts(shiftsData.shifts || []);
       setEmployees(empData.employees || []);
     } catch {
-      showToast("فشل تحميل بيانات الورديات والجولات.", "error");
+      if (!silent) showToast("فشل تحميل بيانات الورديات والجولات.", "error");
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchData();
+    fetchData(false);
   }, []);
+
+  useSyncRefresh(
+    ["shifts", "schedules", "inspections", "employees"],
+    () => {
+      fetchData(true);
+    },
+    true
+  );
 
   // Calculate schedule total hours live
   const calculateTotalHours = (days: DaySchedule[]): number => {
@@ -666,7 +675,7 @@ export const ShiftsView: React.FC<ShiftsViewProps> = ({ isManager, mode = "shift
       ? `${user.name} (${user.title || (isManager ? "المدير العام" : "فرد أمن")})`
       : employees.length > 0
       ? employees[0].name
-      : "حسن داحش محرزي (المدير العام)";
+      : "مشرف الأمن والسلامة";
     setTourForm({
       inspectorName: defaultInspector,
       inspectorRole: user?.title || (isManager ? "مشرف أمن وسلامة" : "فرد أمن"),
@@ -1123,7 +1132,7 @@ export const ShiftsView: React.FC<ShiftsViewProps> = ({ isManager, mode = "shift
               <div className="bg-[#f7fbfe] dark:bg-[#0b2540] p-3 rounded-xl border border-slate-200 dark:border-[#163d61] flex items-start gap-2.5">
                 <Clock className="w-4 h-4 text-[#0891b2] dark:text-cyan-300 shrink-0 mt-0.5" />
                 <div>
-                  <span className="font-bold text-[#0a2540] dark:text-white block mb-0.5">2. ربط فوري بنظام GPS</span>
+                  <span className="font-bold text-[#0a2540] dark:text-white block mb-0.5">2. ربط فوري بسجل الحضور والورديات</span>
                   <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
                     كل موظف يُحتسب حضوره وتأخيره وغيابه لحظياً بناءً على مواعيد اليوم المحدد في جدوله الأسبوعي الخاص به، مع مراعاة أيام راحته.
                   </p>

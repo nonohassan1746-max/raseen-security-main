@@ -30,7 +30,7 @@ export function useWebPush() {
         const sub = await reg.pushManager.getSubscription();
         setIsSubscribed(Boolean(sub));
 
-        if (sub && user) {
+        if (sub && user && user.status === "active" && !user.isArchived && user.role !== "owner") {
           const subJson = sub.toJSON();
           fetch("/api/notifications/subscribe", {
             method: "POST",
@@ -83,6 +83,10 @@ export function useWebPush() {
   }, [checkExistingSubscription]);
 
   const subscribeToPush = useCallback(async (): Promise<boolean> => {
+    if (!user?.id || user.status !== "active" || user.isArchived) {
+      setStatusMessage("يرجى تسجيل الدخول بحساب مفعّل أولاً لتفعيل إشعارات الجوال.");
+      return false;
+    }
     if (!isSupported) {
       if (isIOS && !isStandalonePWA) {
         setStatusMessage(
@@ -134,12 +138,13 @@ export function useWebPush() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(user ? { "x-user-id": user.id, "x-user-role": user.role } : {}),
+          "x-user-id": user.id,
+          "x-user-role": user.role,
         },
         body: JSON.stringify({
-          userId: user?.id || "guest",
-          userName: user?.name || "مستخدم",
-          role: user?.role || "employee",
+          userId: user.id,
+          userName: user.name,
+          role: user.role,
           subscription: {
             endpoint: sub.endpoint,
             keys: {
@@ -169,6 +174,10 @@ export function useWebPush() {
   }, [isSupported, isIOS, isStandalonePWA, user]);
 
   const sendTestPush = useCallback(async (): Promise<boolean> => {
+    if (!user?.id || user.status !== "active" || user.isArchived) {
+      setStatusMessage("يرجى تسجيل الدخول بحساب مفعّل أولاً لإرسال إشعار تجريبي.");
+      return false;
+    }
     try {
       setLoading(true);
       const res = await fetch("/api/notifications/test-push", {

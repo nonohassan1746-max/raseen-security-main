@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { FireExtinguisherRecord } from "../types";
+import { useSyncRefresh } from "../utils/syncBus";
 
 interface FireExtinguishersViewProps {
   onBack?: () => void;
@@ -60,24 +61,33 @@ export const FireExtinguishersView: React.FC<FireExtinguishersViewProps> = ({ on
     setTimeout(() => setToast(null), 4000);
   };
 
-  const fetchExtinguishers = async () => {
+  const fetchExtinguishers = async (silent = false) => {
     try {
-      setLoading(true);
-      const res = await fetch("/api/fire-extinguishers");
+      if (!silent) setLoading(true);
+      const res = await fetch("/api/fire-extinguishers", { cache: "no-store" });
       const data = await res.json();
       if (Array.isArray(data.extinguishers)) {
-        setExtinguishers(data.extinguishers);
+        const list: FireExtinguisherRecord[] = data.extinguishers;
+        setExtinguishers(list);
+        setViewingItem((prev) => (prev ? list.find((i) => i.id === prev.id) || null : null));
+        setDeletingItem((prev) => (prev ? list.find((i) => i.id === prev.id) || null : null));
       }
     } catch {
-      showToast("error", "تعذر جلب سجلات معدات إطفاء الحريق.");
+      if (!silent) {
+        showToast("error", "تعذر جلب سجلات معدات إطفاء الحريق.");
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchExtinguishers();
+    fetchExtinguishers(false);
   }, []);
+
+  useSyncRefresh(["fire_extinguishers"], () => {
+    void fetchExtinguishers(true);
+  });
 
   // Resize & compress captured photo cleanly on iPhone Safari & Android
   const compressImageToJpeg = (file: File): Promise<string> => {
@@ -295,7 +305,7 @@ export const FireExtinguishersView: React.FC<FireExtinguishersViewProps> = ({ on
         </div>
 
         <button
-          onClick={fetchExtinguishers}
+          onClick={() => fetchExtinguishers(false)}
           className="p-1.5 rounded-lg text-cyan-200 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
           title="تحديث السجل"
         >

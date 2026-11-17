@@ -311,7 +311,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
           <span>•</span>
           <span className="flex items-center gap-1 text-[#0a2540] dark:text-cyan-200 font-medium">
             <Check className="w-3.5 h-3.5 text-[#0891b2] dark:text-cyan-400" />
-            <span>حضور وانصراف GPS حي</span>
+            <span>استلام مواقع وتوثيق مباشر بالكاميرا</span>
           </span>
           <span>•</span>
           <span className="flex items-center gap-1 text-[#0a2540] dark:text-cyan-200 font-medium">

@@ -24,6 +24,7 @@ import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
 import { useWebPush } from "../hooks/useWebPush";
 import { OfficialCircular, CircularPriority } from "../types";
+import { useSyncRefresh } from "../utils/syncBus";
 
 interface OfficialCircularsViewProps {
   onBack?: () => void;
@@ -67,24 +68,34 @@ export const OfficialCircularsView: React.FC<OfficialCircularsViewProps> = () =>
   const [formError, setFormError] = useState<string | null>(null);
 
   // Fetch circulars
-  const fetchCirculars = async () => {
+  const fetchCirculars = async (silent = false) => {
     try {
-      setLoading(true);
-      const res = await fetch("/api/circulars");
+      if (!silent) setLoading(true);
+      const res = await fetch("/api/circulars", { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
-        setCirculars(data.circulars || []);
+        const nextList: OfficialCircular[] = data.circulars || [];
+        setCirculars(nextList);
+        setSelectedCircular((prev) => (prev ? nextList.find((c) => c.id === prev.id) || null : null));
       }
     } catch (err) {
       console.error("Failed to load circulars:", err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchCirculars();
+    fetchCirculars(false);
   }, []);
+
+  useSyncRefresh(
+    ["circulars"],
+    () => {
+      fetchCirculars(true);
+    },
+    true
+  );
 
   // Filter circulars
   const filteredCirculars = circulars.filter((c) => {

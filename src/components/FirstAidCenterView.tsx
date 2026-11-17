@@ -40,6 +40,7 @@ import {
   FirstAidEmployeeStatus,
   FirstAidSummary,
 } from "../types";
+import { useSyncRefresh } from "../utils/syncBus";
 
 interface FirstAidCenterViewProps {
   onBack?: () => void;
@@ -164,15 +165,16 @@ export const FirstAidCenterView: React.FC<FirstAidCenterViewProps> = ({
     }
   };
 
-  const fetchProgress = async () => {
+  const fetchProgress = async (silent = false) => {
     if (!user) return;
     try {
-      setLoadingProgress(true);
+      if (!silent) setLoadingProgress(true);
       const res = await fetch(
         `/api/first-aid/progress?role=${encodeURIComponent(
           user.role
         )}&userId=${encodeURIComponent(user.id)}`,
         {
+          cache: "no-store",
           headers: {
             "x-user-role": user.role,
             "x-user-id": user.id,
@@ -199,16 +201,24 @@ export const FirstAidCenterView: React.FC<FirstAidCenterViewProps> = ({
     } catch {
       // silent fallback
     } finally {
-      setLoadingProgress(false);
+      if (!silent) setLoadingProgress(false);
     }
   };
 
   useEffect(() => {
-    fetchProgress();
+    fetchProgress(false);
     return () => {
       stopSpeechNarration();
     };
   }, [user?.id, user?.role]);
+
+  useSyncRefresh(
+    ["first_aid", "employees"],
+    () => {
+      void fetchProgress(true);
+    },
+    Boolean(user?.id)
+  );
 
   useEffect(() => {
     // Reset active video state when switching topics or tabs
@@ -1492,7 +1502,7 @@ export const FirstAidCenterView: React.FC<FirstAidCenterViewProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={fetchProgress}
+                onClick={() => fetchProgress(false)}
                 disabled={loadingProgress}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#0b2540] hover:bg-slate-200 dark:hover:bg-[#123960] border border-[#cadce9] dark:border-[#163d61] text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               >

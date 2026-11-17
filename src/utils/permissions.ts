@@ -29,8 +29,8 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   },
   {
     key: "radar",
-    label: "رادار الحضور GPS وتنبيهات الخروج",
-    description: "متابعة مواقع الموظفين الجغرافية، نطاقات الفروع، ومراجعة تنبيهات الخروج.",
+    label: "استلام وتسليم الورديات بالكاميرا المباشرة",
+    description: "متابعة استلام وتسليم الورديات بالتصوير المباشر وإشعارات الإدارة.",
     category: "القيادة والعمليات",
   },
   {
@@ -49,6 +49,12 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     key: "attendance",
     label: "نسب وسجلات الحضور والانصراف",
     description: "عرض سجلات بصمات الدخول والخروج ونسب الانضباط اليومية.",
+    category: "الموارد والحضور",
+  },
+  {
+    key: "ministry_geofence",
+    label: "التحقق من مغادرة نطاق المنشأة",
+    description: "التحقق من حضور الموظفين بالتصوير ومراقبة التواجد داخل نطاق المنشأة (50م) خلال ساعات الوردية.",
     category: "الموارد والحضور",
   },
   {
@@ -114,7 +120,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   {
     key: "settings",
     label: "إعدادات المنظومة العامة",
-    description: "تعديل الإحداثيات الافتراضية، النطاق الجغرافي، وإعدادات النظام.",
+    description: "تعديل التعليمات التشغيلية، الإشعارات، وإعدادات النظام.",
     category: "التدريب والتقارير",
   },
   {
@@ -149,6 +155,7 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       "radar",
       "site_handover",
       "attendance",
+      "ministry_geofence",
       "incidents",
     ],
   },
@@ -193,6 +200,7 @@ export const TAB_REQUIRED_PERMISSION: Partial<Record<ExecutiveTab, ManagerPermis
   circulars: "circulars",
   employees: "employees",
   attendance: "attendance",
+  ministry_geofence: "ministry_geofence",
   leave_permissions: "leave_permissions",
   fingerprint_corrections: "fingerprint_corrections",
   site_handover: "site_handover",
@@ -239,15 +247,25 @@ export function canManageBranding(user?: AuthUser | null): boolean {
   return Array.isArray(user.permissions) && user.permissions.includes("branding");
 }
 
+export function isOwnerUser(user?: AuthUser | null): boolean {
+  return Boolean(user && user.role === "owner" && user.status === "active" && !user.isArchived);
+}
+
 export function canAccessTab(
   user: AuthUser | null | undefined,
   tab: ExecutiveTab
 ): boolean {
-  if (!user) return false;
-  if (tab === "managers_permissions") {
+  if (!user || user.status !== "active" || user.isArchived) return false;
+  if (tab === "owner_center") {
+    return isOwnerUser(user);
+  }
+  if (user.role === "owner") {
+    return tab === "support";
+  }
+  if (tab === "managers_permissions" || tab === "manager_review") {
     return isPrimaryManagerUser(user);
   }
-  if (tab === "support" || tab === "notifications_center") return true;
+  if (tab === "support") return true;
 
   if (user.role === "employee") {
     return (
@@ -270,6 +288,7 @@ export function getDefaultLandingTabForUser(
   user?: AuthUser | null
 ): ExecutiveTab {
   if (!user) return "dashboard";
+  if (user.role === "owner") return "owner_center";
   if (user.role !== "manager") return "dashboard";
   if (isPrimaryManagerUser(user)) return "control_center";
 

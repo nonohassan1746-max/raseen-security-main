@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
+import { useSyncRefresh } from "../utils/syncBus";
 
 export interface SafetyRisk {
   id: string;
@@ -79,24 +80,32 @@ export const RiskManagementView: React.FC = () => {
   };
 
   // Fetch risks list from server
-  const fetchRisks = async () => {
-    setIsLoading(true);
+  const fetchRisks = async (silent = false) => {
+    if (!silent) setIsLoading(true);
     try {
-      const res = await fetch("/api/risks");
+      const res = await fetch("/api/risks", { cache: "no-store" });
       const data = await res.json();
       if (data.risks) {
         setRisks(data.risks);
       }
     } catch {
-      showToast("فشل جلب قائمة المخاطر من الخادم.", "error");
+      if (!silent) showToast("فشل جلب قائمة المخاطر من الخادم.", "error");
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchRisks();
+    fetchRisks(false);
   }, []);
+
+  useSyncRefresh(
+    ["risks"],
+    () => {
+      fetchRisks(true);
+    },
+    true
+  );
 
   // Helper to suggest risk level based on probability & impact
   const autoCalculateLevel = (
@@ -311,7 +320,7 @@ export const RiskManagementView: React.FC = () => {
 
         <div className="flex items-center gap-2 self-start md:self-auto">
           <button
-            onClick={fetchRisks}
+            onClick={() => fetchRisks(false)}
             disabled={isLoading}
             className="p-2.5 bg-white/10 hover:bg-white/20 text-white rounded-xl border border-white/15 text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
             title="تحديث البيانات"

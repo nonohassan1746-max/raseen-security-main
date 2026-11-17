@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ChevronLeft,
   User,
@@ -10,79 +10,168 @@ import {
   RefreshCw,
   LogOut,
   X,
-  CheckCircle2,
-  Shield,
-  Smartphone,
-  Building2,
   Palette,
+  FileText,
+  CheckCircle2,
+  AlertCircle,
+  ScanFace,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
-import { SatelliteTrackingMap } from "./SatelliteTrackingMap";
 import { BrandingManagementModal } from "./BrandingManagementModal";
 import { UserProfileModal } from "./UserProfileModal";
-import { canManageBranding, isPrimaryManagerUser } from "../utils/permissions";
+import { BiometricSecuritySection } from "./BiometricSecuritySection";
+import { canManageBranding } from "../utils/permissions";
 
 interface SystemSettingsViewProps {
   onBack?: () => void;
 }
 
 export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }) => {
-  const { user, logout } = useAuth();
-  const { settings, updateSettings, branding } = useSettings();
+  const { user, logout, refreshProfile } = useAuth();
+  const { settings, updateSettings, saveSystemSettings, unifiedRealtimeSync, branding } =
+    useSettings();
   const canEditBranding = canManageBranding(user);
-  const isPrimaryManager = isPrimaryManagerUser(user);
+  const isManager = user?.role === "manager";
   const isDark = settings?.theme === "dark";
+  const notificationsEnabled = settings?.notificationsEnabled !== false;
+
   const toggleDarkMode = () => {
     updateSettings({ theme: isDark ? "light" : "dark" });
   };
 
   const [activeModal, setActiveModal] = useState<string | null>(null);
-  const [lang, setLang] = useState<"ar" | "en">("ar");
-  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+
+  // Operational instructions form (synced with server)
+  const [instructionsText, setInstructionsText] = useState(
+    settings.operationalInstructions || settings.systemInstruction || ""
+  );
+  const [instructionsSaving, setInstructionsSaving] = useState(false);
+  const [instructionsMessage, setInstructionsMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  useEffect(() => {
+    setInstructionsText(settings.operationalInstructions || settings.systemInstruction || "");
+  }, [settings.operationalInstructions, settings.systemInstruction]);
 
   // Password change form
   const [currentPass, setCurrentPass] = useState("");
   const [newPass, setNewPass] = useState("");
   const [confirmPass, setConfirmPass] = useState("");
-  const [passMessage, setPassMessage] = useState<string | null>(null);
+  const [passSaving, setPassSaving] = useState(false);
+  const [passMessage, setPassMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   const handleSyncData = async () => {
-    setSyncStatus("جاري مزامنة قواعد البيانات السحابية...");
+    if (syncing) return;
+    setSyncing(true);
+    setSyncStatus("جاري مزامنة جميع القوائم والبيانات من القاعدة المركزية...");
     try {
       await Promise.all([
-        fetch("/api/employees"),
-        fetch(`/api/violations?role=${encodeURIComponent(user?.role || "")}&userId=${encodeURIComponent(user?.id || "")}`, {
-          headers: { "x-user-role": user?.role || "", "x-user-id": user?.id || "" },
-        }),
-        fetch("/api/warnings"),
+        unifiedRealtimeSync({ resources: ["*"], actor: user, forceBroadcast: true }),
+        refreshProfile(),
       ]);
-      setSyncStatus("تمت المزامنة بنجاح مع السيرفر المركزي!");
-      setTimeout(() => setSyncStatus(null), 2500);
+      setSyncStatus("تمت المزامنة الكاملة بنجاح مع السيرفر المركزي!");
     } catch {
-      setSyncStatus("اكتملت المزامنة المحلية بنجاح.");
-      setTimeout(() => setSyncStatus(null), 2500);
+      setSyncStatus("تعذر إتمام بعض طلبات المزامنة، يرجى التحقق من الاتصال.");
+    } finally {
+      setSyncing(false);
+      setTimeout(() => setSyncStatus(null), 2800);
     }
   };
 
-  const handlePasswordSubmit = (e: React.FormEvent) => {
+  const handleToggleCentralNotifications = async () => {
+    const nextVal = !notificationsEnabled;
+    if (isManager) {
+      const res = await saveSystemSettings({ notificationsEnabled: nextVal }, user);
+      if (res.ok) {
+        setSyncStatus(
+          nextVal
+            ? "تم تفعيل إشعارات المنظومة ومزامنتها لجميع الأجهزة."
+            : "تم إيقاف إشعارات المنظومة ومزامنة القرار."
+        );
+        setTimeout(() => setSyncStatus(null), 2500);
+      } else {
+        setSyncStatus(res.error || "تعذر تحديث حالة الإشعارات.");
+        setTimeout(() => setSyncStatus(null), 2500);
+      }
+    } else {
+      updateSettings({ notificationsEnabled: nextVal });
+    }
+  };
+
+  const handleSaveInstructions = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPass !== confirmPass) {
-      setPassMessage("كلمتا المرور غير متطابقتين.");
+    if (!isManager) return;
+    setInstructionsSaving(true);
+    setInstructionsMessage(null);
+    const res = await saveSystemSettings(
+      {
+        operationalInstructions: instructionsText.trim(),
+        systemInstruction: instructionsText.trim(),
+      },
+      user
+    );
+    setInstructionsSaving(false);
+    if (!res.ok) {
+      setInstructionsMessage({ type: "err", text: res.error || "تعذر حفظ التعليمات." });
       return;
     }
-    setPassMessage("تم تحديث كلمة المرور بنجاح!");
+    setInstructionsMessage({
+      type: "ok",
+      text: "تم حفظ التعليمات التشغيلية ومزامنتها فوراً مع جميع الموظفين!",
+    });
     setTimeout(() => {
-      setPassMessage(null);
+      setInstructionsMessage(null);
       setActiveModal(null);
-      setNewPass("");
-      setConfirmPass("");
-      setCurrentPass("");
-    }, 2000);
+    }, 1500);
   };
 
-  const isManager = user?.role === "manager";
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassMessage(null);
+    if (newPass.length < 6) {
+      setPassMessage({ type: "err", text: "كلمة المرور الجديدة يجب أن لا تقل عن 6 خانات." });
+      return;
+    }
+    if (newPass !== confirmPass) {
+      setPassMessage({ type: "err", text: "كلمتا المرور غير متطابقتين." });
+      return;
+    }
+    setPassSaving(true);
+    try {
+      const res = await fetch("/api/auth/change-password", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-id": user?.id || "",
+          "x-user-role": user?.role || "",
+        },
+        body: JSON.stringify({
+          currentPassword: currentPass,
+          newPassword: newPass,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPassMessage({ type: "err", text: data.error || "تعذر تحديث كلمة المرور." });
+        setPassSaving(false);
+        return;
+      }
+      setPassMessage({ type: "ok", text: data.message || "تم تحديث كلمة المرور وحفظها بنجاح!" });
+      setTimeout(() => {
+        setPassMessage(null);
+        setActiveModal(null);
+        setNewPass("");
+        setConfirmPass("");
+        setCurrentPass("");
+      }, 1600);
+    } catch {
+      setPassMessage({ type: "err", text: "تعذر الاتصال بالخادم لتحديث كلمة المرور." });
+    } finally {
+      setPassSaving(false);
+    }
+  };
 
   const menuItems = [
     ...(canEditBranding
@@ -96,28 +185,35 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }
           },
         ]
       : []),
-    ...(isManager
-      ? [
-          {
-            id: "ministry_location",
-            label: "الموقع الجغرافي الرسمي المعتمد للمنشأة",
-            icon: Building2,
-            action: () => setActiveModal("ministry_location"),
-            extra: isPrimaryManager ? "المدير الأساسي" : "للاطلاع فقط",
-          },
-        ]
-      : []),
+    {
+      id: "instructions",
+      label: isManager ? "إدارة التعليمات التشغيلية والتوجيهات" : "التعليمات التشغيلية والتوجيهات",
+      icon: FileText,
+      action: () => setActiveModal("instructions"),
+      extra: isManager ? "مزامنة فورية" : "اطلاع",
+    },
     {
       id: "profile",
       label: "الملف الشخصي",
       icon: User,
       action: () => setActiveModal("profile"),
     },
+    ...(user?.role !== "owner"
+      ? [
+          {
+            id: "password",
+            label: "تغيير كلمة المرور",
+            icon: Lock,
+            action: () => setActiveModal("password"),
+          },
+        ]
+      : []),
     {
-      id: "password",
-      label: "تغيير كلمة المرور",
-      icon: Lock,
-      action: () => setActiveModal("password"),
+      id: "biometrics",
+      label: "الدخول بالبصمة وبصمة الوجه (Face ID)",
+      icon: ScanFace,
+      action: () => setActiveModal("biometrics"),
+      extra: user?.biometricEnabled ? "مفعّل" : "غير مفعّل",
     },
     {
       id: "language",
@@ -146,11 +242,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }
       label: "معلومات التطبيق",
       icon: Info,
       action: () => setActiveModal("app_info"),
-      extra: "v2.5.0",
+      extra: "v2.6.0",
     },
     {
       id: "sync",
-      label: "مزامنة البيانات",
+      label: syncing ? "جاري المزامنة..." : "مزامنة البيانات",
       icon: RefreshCw,
       action: handleSyncData,
     },
@@ -222,7 +318,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }
                     {item.label}
                   </span>
                   <div className="w-8 h-8 rounded-lg bg-cyan-50 dark:bg-cyan-500/15 border border-cyan-200 dark:border-cyan-500/30 text-[#0891b2] dark:text-cyan-300 flex items-center justify-center">
-                    <Icon className="w-4 h-4" />
+                    <Icon className={`w-4 h-4 ${item.id === "sync" && syncing ? "animate-spin" : ""}`} />
                   </div>
                 </div>
               </div>
@@ -261,6 +357,163 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }
         onClose={() => setActiveModal(null)}
       />
 
+      {/* OPERATIONAL INSTRUCTIONS MODAL */}
+      {activeModal === "instructions" && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" dir="rtl">
+          <div className="bg-white dark:bg-[#081d33] rounded-2xl w-full max-w-md shadow-2xl border border-[#cadce9] dark:border-cyan-500/30 text-right overflow-hidden">
+            <div className="brand-header-bg border-b-2 border-cyan-400/50 text-white px-5 py-3.5 flex items-center justify-between">
+              <h4 className="font-bold text-sm text-white">
+                {isManager ? "تعديل التعليمات التشغيلية العامة" : "التعليمات التشغيلية المعتمدة"}
+              </h4>
+              <button onClick={() => setActiveModal(null)} className="text-cyan-200 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              {instructionsMessage && (
+                <div
+                  className={`p-2.5 rounded-xl border font-bold flex items-center gap-2 ${
+                    instructionsMessage.type === "ok"
+                      ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-200"
+                      : "bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/40 text-rose-700 dark:text-rose-200"
+                  }`}
+                >
+                  {instructionsMessage.type === "ok" ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{instructionsMessage.text}</span>
+                </div>
+              )}
+
+              {isManager ? (
+                <form onSubmit={handleSaveInstructions} className="space-y-3">
+                  <label className="block text-slate-700 dark:text-slate-200 font-bold">
+                    نص التعليمات والتوجيهات التشغيلية الموجهة لجميع رجال الأمن:
+                  </label>
+                  <textarea
+                    rows={5}
+                    required
+                    value={instructionsText}
+                    onChange={(e) => setInstructionsText(e.target.value)}
+                    placeholder="أدخل التعليمات التشغيلية المعتمدة..."
+                    className="w-full bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-slate-100 rounded-xl p-3 focus:outline-none focus:border-[#0891b2] leading-relaxed"
+                  />
+                  {settings.updatedAt && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      آخر تحديث: {new Date(settings.updatedAt).toLocaleString("ar-SA")}
+                      {settings.updatedBy ? ` • بواسطة: ${settings.updatedBy}` : ""}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={instructionsSaving}
+                    className="w-full py-2.5 bg-[#0891b2] hover:bg-[#0284c7] disabled:opacity-60 text-white rounded-xl font-bold shadow-xs cursor-pointer"
+                  >
+                    {instructionsSaving ? "جاري الحفظ والمزامنة..." : "حفظ ومزامنة لجميع الأجهزة"}
+                  </button>
+                </form>
+              ) : (
+                <div className="space-y-3">
+                  <div className="p-3.5 bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-xl leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
+                    {settings.operationalInstructions ||
+                      settings.systemInstruction ||
+                      "لا توجد تعليمات تشغيلية مضافة حالياً."}
+                  </div>
+                  {settings.updatedAt && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      آخر تحديث: {new Date(settings.updatedAt).toLocaleString("ar-SA")}
+                      {settings.updatedBy ? ` • بواسطة: ${settings.updatedBy}` : ""}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveModal(null)}
+                    className="w-full py-2.5 brand-primary-btn text-white rounded-xl font-bold cursor-pointer"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* NOTIFICATIONS SETTINGS MODAL */}
+      {activeModal === "notifications" && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" dir="rtl">
+          <div className="bg-white dark:bg-[#081d33] rounded-2xl w-full max-w-sm shadow-2xl border border-[#cadce9] dark:border-cyan-500/30 text-right overflow-hidden">
+            <div className="brand-header-bg border-b-2 border-cyan-400/50 text-white px-5 py-3.5 flex items-center justify-between">
+              <h4 className="font-bold text-sm text-white">إعدادات الإشعارات والتنبيهات</h4>
+              <button onClick={() => setActiveModal(null)} className="text-cyan-200 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <div className="flex items-center justify-between p-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468]">
+                <div>
+                  <div className="font-bold text-slate-800 dark:text-white">تنبيهات المنظومة الفورية</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {isManager
+                      ? "تفعيل أو إيقاف الإشعارات على مستوى المنظومة بالكامل"
+                      : "حالة نظام الإشعارات المعتمدة في المنظومة"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleCentralNotifications}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                    notificationsEnabled ? "bg-[#0891b2]" : "bg-slate-300 dark:bg-[#184468]"
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      notificationsEnabled ? "-translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModal(null)}
+                className="w-full py-2.5 brand-primary-btn text-white rounded-xl font-bold cursor-pointer"
+              >
+                حفظ وإغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LANGUAGE MODAL */}
+      {activeModal === "language" && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4" dir="rtl">
+          <div className="bg-white dark:bg-[#081d33] rounded-2xl w-full max-w-sm shadow-2xl border border-[#cadce9] dark:border-cyan-500/30 text-right overflow-hidden">
+            <div className="brand-header-bg border-b-2 border-cyan-400/50 text-white px-5 py-3.5 flex items-center justify-between">
+              <h4 className="font-bold text-sm text-white">لغة التطبيق</h4>
+              <button onClick={() => setActiveModal(null)} className="text-cyan-200 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <div className="p-3 rounded-xl bg-cyan-50 dark:bg-cyan-500/15 border border-cyan-200 dark:border-cyan-500/40 font-bold text-[#0891b2] dark:text-cyan-200 flex items-center justify-between">
+                <span>العربية (المملكة العربية السعودية)</span>
+                <CheckCircle2 className="w-4 h-4" />
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModal(null)}
+                className="w-full py-2.5 brand-primary-btn text-white rounded-xl font-bold cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* PASSWORD CHANGE MODAL */}
       {activeModal === "password" && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -273,8 +526,14 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }
             </div>
             <div className="p-5 space-y-3">
               {passMessage && (
-                <div className="p-2 bg-cyan-50 dark:bg-cyan-500/15 border border-cyan-200 dark:border-cyan-500/35 text-[#0891b2] dark:text-cyan-200 rounded-lg text-xs font-bold text-center">
-                  {passMessage}
+                <div
+                  className={`p-2.5 rounded-lg text-xs font-bold text-center border ${
+                    passMessage.type === "ok"
+                      ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/35 text-emerald-700 dark:text-emerald-200"
+                      : "bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-200"
+                  }`}
+                >
+                  {passMessage.text}
                 </div>
               )}
               <form onSubmit={handlePasswordSubmit} className="space-y-2.5 text-xs">
@@ -293,6 +552,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }
                   <input
                     type="password"
                     required
+                    minLength={6}
                     value={newPass}
                     onChange={(e) => setNewPass(e.target.value)}
                     className="w-full bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-slate-100 rounded-xl p-2.5 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
@@ -303,6 +563,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }
                   <input
                     type="password"
                     required
+                    minLength={6}
                     value={confirmPass}
                     onChange={(e) => setConfirmPass(e.target.value)}
                     className="w-full bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-slate-100 rounded-xl p-2.5 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
@@ -310,9 +571,10 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }
                 </div>
                 <button
                   type="submit"
-                  className="w-full py-2.5 bg-[#0891b2] hover:bg-[#0284c7] text-white rounded-xl font-bold shadow-xs cursor-pointer mt-2"
+                  disabled={passSaving}
+                  className="w-full py-2.5 bg-[#0891b2] hover:bg-[#0284c7] disabled:opacity-60 text-white rounded-xl font-bold shadow-xs cursor-pointer mt-2"
                 >
-                  حفظ كلمة المرور الجديدة
+                  {passSaving ? "جاري التحديث..." : "حفظ كلمة المرور الجديدة"}
                 </button>
               </form>
             </div>
@@ -357,43 +619,45 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }
         </div>
       )}
 
-      {/* ORGANIZATION BRANDING MANAGEMENT MODAL */}
-      {canEditBranding && activeModal === "branding_management" && (
-        <BrandingManagementModal onClose={() => setActiveModal(null)} />
-      )}
-
-      {/* FACILITY HQ LOCATION MODAL (SUPERVISOR ONLY) */}
-      {isManager && activeModal === "ministry_location" && (
+      {/* BIOMETRIC SECURITY SETTINGS MODAL */}
+      {activeModal === "biometrics" && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
           dir="rtl"
         >
-          <div className="bg-white dark:bg-[#081d33] rounded-2xl w-full max-w-6xl max-h-[92vh] overflow-y-auto shadow-2xl border border-[#cadce9] dark:border-cyan-500/30 flex flex-col">
-            <div className="brand-header-bg text-white px-4 py-3 flex items-center justify-between sticky top-0 z-30 border-b-2 border-cyan-400/50">
+          <div className="bg-white dark:bg-[#081d33] rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl border border-[#cadce9] dark:border-cyan-500/30 text-right overflow-hidden">
+            <div className="brand-header-bg border-b-2 border-cyan-400/50 text-white px-5 py-3.5 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
-                <Building2 className="w-5 h-5 text-cyan-300" />
-                <h3 className="text-sm font-black">
-                  الموقع الجغرافي الرسمي المعتمد للمنشأة {isPrimaryManager ? "(المدير الأساسي)" : "(عرض فقط)"}
-                </h3>
+                <ScanFace className="w-4 h-4 text-cyan-300" />
+                <h4 className="font-bold text-sm text-white">
+                  إعدادات الدخول ببصمة الوجه والإصبع
+                </h4>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveModal(null)}
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
-                title="إغلاق"
+                className="text-cyan-200 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-3 sm:p-4">
-              <SatelliteTrackingMap
-                isManager={isManager}
-                autoStartMinistryPlacement={false}
-                title="الموقع الجغرافي الرسمي المعتمد للمنشأة وإدارة النقاط الأمنية"
-              />
+            <div className="p-4 overflow-y-auto space-y-3">
+              <BiometricSecuritySection />
+              <button
+                type="button"
+                onClick={() => setActiveModal(null)}
+                className="w-full py-2.5 brand-primary-btn text-white rounded-xl text-xs font-bold cursor-pointer"
+              >
+                إغلاق
+              </button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* ORGANIZATION BRANDING MANAGEMENT MODAL */}
+      {canEditBranding && activeModal === "branding_management" && (
+        <BrandingManagementModal onClose={() => setActiveModal(null)} />
       )}
     </div>
   );

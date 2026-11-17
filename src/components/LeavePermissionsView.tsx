@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { LeavePermissionRequest, RequestAuditLog } from "../types";
+import { useSyncRefresh } from "../utils/syncBus";
 
 interface LeavePermissionsViewProps {
   onBack?: () => void;
@@ -71,15 +72,16 @@ export const LeavePermissionsView: React.FC<LeavePermissionsViewProps> = ({
     setTimeout(() => setToast(null), 4500);
   };
 
-  const fetchPermissions = async () => {
+  const fetchPermissions = async (silent = false) => {
     if (!user) return;
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const res = await fetch(
         `/api/permissions?userId=${encodeURIComponent(
           user.id
         )}&role=${encodeURIComponent(user.role)}`,
         {
+          cache: "no-store",
           headers: {
             "x-user-id": user.id,
             "x-user-role": user.role,
@@ -88,20 +90,34 @@ export const LeavePermissionsView: React.FC<LeavePermissionsViewProps> = ({
       );
       if (res.ok) {
         const data = await res.json();
-        setPermissions(Array.isArray(data.permissions) ? data.permissions : []);
+        const list: LeavePermissionRequest[] = Array.isArray(data.permissions) ? data.permissions : [];
+        setPermissions(list);
         setAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
         if (data.summary) setSummary(data.summary);
+        setDecisionModal((prev) => {
+          if (!prev) return null;
+          const updated = list.find((p) => p.id === prev.item.id);
+          return updated && updated.status === "pending" ? { ...prev, item: updated } : null;
+        });
       }
     } catch {
       // silent
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchPermissions();
+    fetchPermissions(false);
   }, [user?.id, user?.role]);
+
+  useSyncRefresh(
+    ["permissions", "employees"],
+    () => {
+      void fetchPermissions(true);
+    },
+    Boolean(user?.id)
+  );
 
   const handleSubmitPermission = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -254,7 +270,7 @@ export const LeavePermissionsView: React.FC<LeavePermissionsViewProps> = ({
 
         <button
           type="button"
-          onClick={fetchPermissions}
+          onClick={() => fetchPermissions(false)}
           className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-bold text-white cursor-pointer transition-colors"
         >
           <RefreshCw className={`w-3.5 h-3.5 text-cyan-300 ${loading ? "animate-spin" : ""}`} />

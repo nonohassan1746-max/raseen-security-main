@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RadarExitAlert } from "../types";
 import { useAuth } from "../context/AuthContext";
+import { useSyncRefresh } from "../utils/syncBus";
+import { isApiRateLimited } from "../utils/fetchSessionInterceptor";
 
 export interface RadarExitMonitorState {
   activeExitAlert: RadarExitAlert | null;
@@ -12,30 +14,29 @@ export interface RadarExitMonitorState {
 }
 
 /**
- * Monitors employee GPS position against the active branch geofence across all views.
- * - Live shift tracking (/api/radar/location-ping) runs ONLY after check-in and stops automatically after check-out.
- * - If employee checked out (checkOutTime exists), departure is compliant and NO alert is raised.
- * - Even if employee handed over their shift, lack of check-out punch triggers alerts upon exiting radar.
- * - For manager accounts, polls open unreviewed exit alerts count so header/radar badges stay live.
+ * Polls historical/pending exit alert counts without any GPS tracking or geolocation pings.
  */
 export function useRadarExitMonitor(): RadarExitMonitorState {
   const { user } = useAuth();
   const [activeExitAlert, setActiveExitAlert] = useState<RadarExitAlert | null>(null);
   const [pendingManagerCount, setPendingManagerCount] = useState<number>(0);
-  const [lastDistanceMeters, setLastDistanceMeters] = useState<number | null>(null);
-  const [liveTrackingActive, setLiveTrackingActive] = useState<boolean>(false);
-  const watchIdRef = useRef<number | null>(null);
-  const lastPingAtRef = useRef<number>(0);
+  const inFlightRef = useRef<boolean>(false);
+  const lastFetchedAtRef = useRef<number>(0);
 
   const isManager = user?.role === "manager";
-  const isEmployee = user?.role === "employee";
+  const isOwner = user?.role === "owner";
 
-  const fetchAlertsStatus = useCallback(async () => {
-    if (!user?.id) return;
+  const fetchAlertsStatus = useCallback(async (force = false) => {
+    if (!user?.id || isOwner || user.status !== "active" || user.isArchived) return;
+    if (inFlightRef.current) return;
+    if (!force && (isApiRateLimited() || Date.now() - lastFetchedAtRef.current < 3000)) return;
+    inFlightRef.current = true;
+    lastFetchedAtRef.current = Date.now();
     try {
       const res = await fetch(
         `/api/radar/exit-alerts?role=${encodeURIComponent(user.role)}&userId=${encodeURIComponent(user.id)}`,
         {
+          cache: "no-store",
           headers: {
             "x-user-id": user.id,
             "x-user-role": user.role,
@@ -48,128 +49,48 @@ export function useRadarExitMonitor(): RadarExitMonitorState {
         setPendingManagerCount(Number(data.pendingCount || 0));
         setActiveExitAlert(null);
       } else {
-        const openMine = (data.alerts || []).find(
-          (a: RadarExitAlert) => a.status === "pending_review"
-        );
-        setActiveExitAlert(openMine || null);
+        setActiveExitAlert(null);
       }
     } catch {
       // silent background check
+    } finally {
+      inFlightRef.current = false;
     }
-  }, [user?.id, user?.role, isManager]);
-
-  const sendCoordinatesCheck = useCallback(
-    async (lat: number, lng: number, force = false) => {
-      if (!user?.id || !isEmployee) return;
-      const now = Date.now();
-      if (!force && now - lastPingAtRef.current < 8000) {
-        return;
-      }
-      lastPingAtRef.current = now;
-
-      try {
-        const res = await fetch("/api/radar/check-exit", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-user-id": user.id,
-            "x-user-role": user.role,
-          },
-          body: JSON.stringify({
-            userId: user.id,
-            coords: { lat, lng },
-          }),
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (typeof data.distanceMeters === "number") {
-          setLastDistanceMeters(data.distanceMeters);
-        }
-        if (typeof data.liveTrackingActive === "boolean") {
-          setLiveTrackingActive(data.liveTrackingActive);
-        } else if (
-          data.status === "compliant_checkout" ||
-          data.status === "not_on_shift"
-        ) {
-          setLiveTrackingActive(false);
-        }
-        if (data.status === "outside_without_checkout" && data.alert) {
-          setActiveExitAlert(data.alert);
-        } else if (data.status === "compliant_checkout") {
-          setActiveExitAlert(null);
-        }
-      } catch {
-        // ignore transient network errors
-      }
-    },
-    [user?.id, user?.role, isEmployee]
-  );
+  }, [user?.id, user?.role, user?.status, user?.isArchived, isManager, isOwner]);
 
   useEffect(() => {
-    if (!user?.id) {
+    if (!user?.id || user.status !== "active" || user.isArchived) {
       setActiveExitAlert(null);
       setPendingManagerCount(0);
-      setLiveTrackingActive(false);
       return;
     }
 
-    fetchAlertsStatus();
-    const pollId = setInterval(fetchAlertsStatus, 15000);
-
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible" && isEmployee && "geolocation" in navigator) {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            sendCoordinatesCheck(pos.coords.latitude, pos.coords.longitude, true);
-          },
-          () => {},
-          { enableHighAccuracy: true, timeout: 10000, maximumAge: 3000 }
-        );
+    void fetchAlertsStatus(true);
+    const pollId = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void fetchAlertsStatus(false);
       }
-    };
-
-    if (isEmployee && "geolocation" in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          sendCoordinatesCheck(pos.coords.latitude, pos.coords.longitude, true);
-        },
-        () => {
-          // GPS denied or unavailable
-        },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
-      );
-
-      watchIdRef.current = navigator.geolocation.watchPosition(
-        (pos) => {
-          sendCoordinatesCheck(pos.coords.latitude, pos.coords.longitude, false);
-        },
-        () => {
-          // ignore transient GPS failure
-        },
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
-      );
-
-      document.addEventListener("visibilitychange", handleVisibility);
-    }
+    }, 45000);
 
     return () => {
       clearInterval(pollId);
-      document.removeEventListener("visibilitychange", handleVisibility);
-      if (watchIdRef.current !== null && "geolocation" in navigator) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
-      }
     };
-  }, [user?.id, isEmployee, fetchAlertsStatus, sendCoordinatesCheck]);
+  }, [user?.id, user?.status, user?.isArchived, fetchAlertsStatus]);
+
+  useSyncRefresh(
+    ["radar", "attendance", "settings", "branches"],
+    () => {
+      void fetchAlertsStatus(true);
+    },
+    Boolean(user?.id && !isOwner && user.status === "active" && !user.isArchived)
+  );
 
   return {
     activeExitAlert,
     pendingManagerCount,
-    lastDistanceMeters,
-    isOutsideWithoutCheckout: Boolean(
-      activeExitAlert && activeExitAlert.status === "pending_review"
-    ),
-    liveTrackingActive,
+    lastDistanceMeters: null,
+    isOutsideWithoutCheckout: false,
+    liveTrackingActive: false,
     refreshExitStatus: fetchAlertsStatus,
   };
 }

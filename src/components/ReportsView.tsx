@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   Calendar,
   ChevronLeft,
@@ -17,6 +17,7 @@ import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
 import { PrintBrandHeader } from "./PrintBrandHeader";
 import { ParkingViolationIcon, VehiclePlateBadge } from "./ParkingViolationBadge";
+import { useSyncRefresh } from "../utils/syncBus";
 
 interface ReportsViewProps {
   onBack?: () => void;
@@ -36,23 +37,49 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onBack }) => {
   const [inspections, setInspections] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    if (!user) return;
-    Promise.all([
-      fetch(`/api/violations?role=${encodeURIComponent(user.role)}&userId=${encodeURIComponent(user.id)}`, {
-        headers: { "x-user-role": user.role, "x-user-id": user.id },
-      }).then((r) => (r.ok ? r.json() : { violations: [] })),
-      fetch("/api/attendance").then((r) => (r.ok ? r.json() : { attendance: [] })),
-      fetch("/api/inspections").then((r) => (r.ok ? r.json() : { inspections: [] })),
-    ])
-      .then(([vData, aData, iData]) => {
+  const fetchReportData = useCallback(
+    async (silent = false) => {
+      if (!user) return;
+      if (!silent) setLoading(true);
+      try {
+        const [vData, aData, iData] = await Promise.all([
+          fetch(
+            `/api/violations?role=${encodeURIComponent(user.role)}&userId=${encodeURIComponent(user.id)}`,
+            {
+              cache: "no-store",
+              headers: { "x-user-role": user.role, "x-user-id": user.id },
+            }
+          ).then((r) => (r.ok ? r.json() : { violations: [] })),
+          fetch("/api/attendance", { cache: "no-store" }).then((r) =>
+            r.ok ? r.json() : { attendance: [] }
+          ),
+          fetch("/api/inspections", { cache: "no-store" }).then((r) =>
+            r.ok ? r.json() : { inspections: [] }
+          ),
+        ]);
         setViolations(vData.violations || []);
         setAttendance(aData.attendance || []);
         setInspections(iData.inspections || []);
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [user?.id, user?.role]);
+      } catch {
+        // silent
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [user?.id, user?.role]
+  );
+
+  useEffect(() => {
+    void fetchReportData(false);
+  }, [fetchReportData]);
+
+  useSyncRefresh(
+    ["violations", "attendance", "inspections", "branding", "warnings", "achievements", "evaluations", "employees"],
+    () => {
+      void fetchReportData(true);
+    },
+    Boolean(user?.id)
+  );
 
   const handlePrint = () => {
     window.print();

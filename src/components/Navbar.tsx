@@ -69,7 +69,7 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, onTabChange }) => {
               : "hover:text-white"
           }`}
         >
-          حضور GPS
+          الحضور والانصراف
         </button>
 
         <button

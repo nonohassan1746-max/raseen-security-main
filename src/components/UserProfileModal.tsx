@@ -15,10 +15,12 @@ import {
   Hash,
   History,
   Loader2,
+  AtSign,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { ProfileAuditLogRecord } from "../types";
 import { isPrimaryManagerUser } from "../utils/permissions";
+import { BiometricSecuritySection } from "./BiometricSecuritySection";
 import managerAvatarImg from "../assets/images/manager_avatar_1794293188149.jpg";
 
 interface UserProfileModalProps {
@@ -440,6 +442,16 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
                     {user.phone}
                   </span>
                 </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <AtSign className="w-3.5 h-3.5 text-[#0891b2] dark:text-cyan-400" />
+                    اسم المستخدم
+                  </span>
+                  <span className="font-mono font-bold text-[#0891b2] dark:text-cyan-300" dir="ltr">
+                    {user.username || "غير محدد بعد"}
+                  </span>
+                </div>
               </div>
 
               {!isPrimary && (
@@ -450,6 +462,9 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
                   </span>
                 </div>
               )}
+
+              {/* Biometric Face ID & Fingerprint + Username Management for Account */}
+              <BiometricSecuritySection compact />
 
               <div className="flex flex-col sm:flex-row gap-2 pt-1">
                 {isPrimary && (
@@ -531,7 +546,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
                     dir="ltr"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    placeholder="0550799230"
+                    placeholder="05XXXXXXXX"
                     className="w-full bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white rounded-xl px-3 py-2.5 font-mono focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400"
                   />
                 </div>
