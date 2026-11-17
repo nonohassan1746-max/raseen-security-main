@@ -35,12 +35,15 @@ import {
   Lock,
   UserPlus,
   LogIn,
+  FolderPlus,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
 import { canAccessTab, isPrimaryManagerUser } from "../utils/permissions";
 import { BrandEmblem } from "./MinistryEmblem";
 import { useSyncRefresh } from "../utils/syncBus";
+import { DynamicModuleDefinition } from "../types";
+import { getDynamicModuleLucideIcon } from "./DynamicModuleView";
 
 export type ExecutiveTab =
   | "control_center"
@@ -73,9 +76,10 @@ export type ExecutiveTab =
   | "managers_permissions"
   | "manager_review"
   | "owner_center"
-  | "support";
+  | "support"
+  | `dynamic:${string}`;
 
-type SidebarGroupId = "owner" | "leadership" | "operations" | "safety" | "intelligence";
+type SidebarGroupId = "owner" | "custom" | "leadership" | "operations" | "safety" | "intelligence";
 
 interface SidebarNavItem {
   id: ExecutiveTab;
@@ -102,6 +106,7 @@ interface ExecutiveSidebarProps {
   isMobileDrawer?: boolean;
   onCloseMobileDrawer?: () => void;
   forceEmployeePreview?: boolean;
+  dynamicModules?: DynamicModuleDefinition[];
 }
 
 const COLLAPSED_STORAGE_KEY = "raseen_sidebar_collapsed_v1";
@@ -109,6 +114,7 @@ const GROUPS_STORAGE_KEY = "raseen_sidebar_groups_v1";
 
 const DEFAULT_OPEN_GROUPS: Record<SidebarGroupId, boolean> = {
   owner: true,
+  custom: true,
   leadership: true,
   operations: true,
   safety: true,
@@ -157,6 +163,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
   isMobileDrawer = false,
   onCloseMobileDrawer,
   forceEmployeePreview = false,
+  dynamicModules = [],
 }) => {
   const { logout, user, openAuthModal } = useAuth();
   const { settings, updateSettings, branding } = useSettings();
@@ -230,6 +237,30 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
     }
   }, [openGroups]);
 
+  const visibleDynamicByPlacement = useMemo(() => {
+    const map: Record<string, SidebarNavItem[]> = {
+      custom: [],
+      leadership: [],
+      operations: [],
+      safety: [],
+      intelligence: [],
+    };
+    if (!isApprovedActiveUser) return map;
+    (dynamicModules || []).forEach((mod) => {
+      if (!mod.enabled) return;
+      if (forceEmployeePreview && !(mod.permissions?.visibleToRoles || []).includes("employee")) {
+        return;
+      }
+      const placement = map[mod.sidebarPlacement] ? mod.sidebarPlacement : "custom";
+      map[placement].push({
+        id: `dynamic:${mod.id}`,
+        label: mod.title,
+        icon: getDynamicModuleLucideIcon(mod.icon),
+      });
+    });
+    return map;
+  }, [dynamicModules, isApprovedActiveUser, forceEmployeePreview]);
+
   const groups: SidebarGroupConfig[] = useMemo(
     () => [
       {
@@ -248,6 +279,16 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
             ownerOnly: true,
           },
         ],
+      },
+      {
+        id: "custom",
+        title: "أقسام النظام المخصصة",
+        icon: FolderPlus,
+        headerClasses:
+          "bg-[#e0f2fe] text-[#075985] border-b border-sky-200/90 dark:bg-[#0a2d4c] dark:text-sky-100 dark:border-sky-500/25",
+        iconClasses: "text-[#0284c7] dark:text-sky-300",
+        borderClasses: "border-sky-200/80 dark:border-[#164269]",
+        items: visibleDynamicByPlacement.custom,
       },
       {
         id: "leadership",
@@ -285,6 +326,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
             label: "التعاميم الرسمية",
             icon: FileText,
           },
+          ...visibleDynamicByPlacement.leadership,
         ],
       },
       {
@@ -334,6 +376,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
             label: "معدات إطفاء الحريق",
             icon: Flame,
           },
+          ...visibleDynamicByPlacement.operations,
         ],
       },
       {
@@ -385,6 +428,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
             label: "معدات السلامة",
             icon: FireExtinguisher,
           },
+          ...visibleDynamicByPlacement.safety,
         ],
       },
       {
@@ -417,10 +461,11 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
             icon: BarChart3,
             managerOnly: true,
           },
+          ...visibleDynamicByPlacement.intelligence,
         ],
       },
     ],
-    [isManager, isMinistryTrialOnly]
+    [isManager, isMinistryTrialOnly, visibleDynamicByPlacement]
   );
 
   const systemItems: SidebarNavItem[] = useMemo(
@@ -442,6 +487,9 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
 
   const isItemVisible = (item: SidebarNavItem): boolean => {
     if (item.ownerOnly) return isOwner;
+    if (typeof item.id === "string" && item.id.startsWith("dynamic:")) {
+      return isApprovedActiveUser;
+    }
     if (isOwner) return item.id === "support";
     if (item.primaryManagerOnly && !isPrimaryManager) return false;
     if (item.managerOnly && !isManager) return false;

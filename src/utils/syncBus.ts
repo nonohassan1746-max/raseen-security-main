@@ -31,6 +31,7 @@ export type SyncResource =
   | "security_posts"
   | "settings"
   | "branding"
+  | "dynamic_modules"
   | "notifications";
 
 export type SyncTransportMode = "websocket" | "sse" | "polling";

@@ -3,6 +3,9 @@ import {
   Activity,
   AlertTriangle,
   Archive,
+  ArrowDown,
+  ArrowUp,
+  CalendarClock,
   CheckCircle2,
   Clock,
   Code2,
@@ -10,7 +13,9 @@ import {
   Download,
   FileCode2,
   FileJson,
+  FolderPlus,
   GitBranch,
+  Globe,
   HardDrive,
   History,
   KeyRound,
@@ -18,13 +23,16 @@ import {
   Lock,
   Pencil,
   Plus,
+  Power,
   RefreshCw,
+  Rocket,
   RotateCcw,
   Save,
   Search,
   Server,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Tag,
   Trash2,
   Upload,
@@ -36,7 +44,15 @@ import {
   AppVersionChannel,
   AppVersionRecord,
   AppVersionStatus,
+  AutoBackupConfig,
   DatabaseBackupRecord,
+  DynamicFieldDefinition,
+  DynamicFieldType,
+  DynamicModuleDefinition,
+  DynamicModuleIcon,
+  DynamicModulePermissions,
+  DynamicRole,
+  DynamicSidebarPlacement,
   OwnerChangeCategory,
   OwnerChangeLogEntry,
   OwnerDashboardOverview,
@@ -44,14 +60,69 @@ import {
   OwnerUnifiedActivityItem,
 } from "../types";
 import { useAuth } from "../context/AuthContext";
+import { extractApiErrorMessage, safeReadJson } from "../utils/fetchSessionInterceptor";
+import { useSyncRefresh } from "../utils/syncBus";
 
 type OwnerSubTab =
   | "overview"
+  | "builder"
   | "changelogs"
   | "versions"
   | "backups"
   | "activities"
   | "security";
+
+const DYNAMIC_FIELD_TYPE_LABELS: Record<DynamicFieldType, string> = {
+  text: "نص قصير",
+  textarea: "نص متعدد الأسطر",
+  number: "رقم",
+  date: "تاريخ",
+  time: "وقت",
+  select: "قائمة خيارات محددة",
+  boolean: "نعم / لا (خيار ثنائي)",
+  employee_select: "اختيار موظف من النظام",
+};
+
+const DYNAMIC_PLACEMENT_LABELS: Record<DynamicSidebarPlacement, string> = {
+  custom: "أقسام النظام المخصصة (مجموعة مستقلة)",
+  operations: "التشغيل والحضور",
+  safety: "الأمن والسلامة",
+  leadership: "القيادة والإدارة",
+  intelligence: "التطوير والذكاء",
+};
+
+const DYNAMIC_ICON_OPTIONS: { value: DynamicModuleIcon; label: string }[] = [
+  { value: "Layers", label: "طبقات / مخصص" },
+  { value: "ClipboardList", label: "قائمة فحص" },
+  { value: "FileText", label: "نموذج / سجل" },
+  { value: "Shield", label: "أمن وحماية" },
+  { value: "CheckSquare", label: "مهام واعتماد" },
+  { value: "Database", label: "بيانات وأرشيف" },
+  { value: "AlertTriangle", label: "تنبيهات وملاحظات" },
+  { value: "Users", label: "شؤون الأفراد" },
+  { value: "Clock", label: "أوقات ومناوبات" },
+  { value: "FolderPlus", label: "مجلد إضافة" },
+];
+
+const DYNAMIC_ROLE_LABELS: Record<DynamicRole, string> = {
+  owner: "المالك",
+  manager: "المدراء والمشرفون",
+  employee: "الموظفون",
+};
+
+function createEmptyField(order: number): DynamicFieldDefinition {
+  return {
+    id: `fld-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    key: `field_${order + 1}`,
+    label: "",
+    type: "text",
+    required: false,
+    placeholder: "",
+    options: [],
+    showInTable: true,
+    order,
+  };
+}
 
 const CATEGORY_LABELS: Record<OwnerChangeCategory, string> = {
   feature: "إضافة ميزة جديدة",
@@ -108,11 +179,58 @@ export const OwnerCenterView: React.FC = () => {
   const [changelogs, setChangelogs] = useState<OwnerChangeLogEntry[]>([]);
   const [versions, setVersions] = useState<AppVersionRecord[]>([]);
   const [backups, setBackups] = useState<DatabaseBackupRecord[]>([]);
+  const [dynamicModules, setDynamicModules] = useState<DynamicModuleDefinition[]>([]);
   const [activities, setActivities] = useState<OwnerUnifiedActivityItem[]>([]);
   const [securityLogs, setSecurityLogs] = useState<OwnerSecurityLogRecord[]>([]);
 
   // Feedback
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  // Automated Daily Backup Config State
+  const [autoBackupCfg, setAutoBackupCfg] = useState<AutoBackupConfig>({
+    enabled: true,
+    intervalHours: 24,
+    preferredTime: "03:00",
+    retentionCount: 14,
+    lastRunDate: null,
+    lastRunAt: null,
+    lastBackupCode: null,
+    nextDueAt: null,
+  });
+  const [savingAutoBackup, setSavingAutoBackup] = useState(false);
+  const [runningDailyNow, setRunningDailyNow] = useState(false);
+
+  // Instant Rollback & Live Publish State
+  const [publishingVersionId, setPublishingVersionId] = useState<string | null>(null);
+  const [confirmRollbackTarget, setConfirmRollbackTarget] = useState<{
+    id: string;
+    version: string;
+    title: string;
+    isPreviousShortcut?: boolean;
+  } | null>(null);
+  const [rollbackIncludeDb, setRollbackIncludeDb] = useState(false);
+  const [rollingBack, setRollingBack] = useState(false);
+
+  // No-Code Dynamic App Builder State
+  const [editingModuleId, setEditingModuleId] = useState<string | null>(null);
+  const [modTitle, setModTitle] = useState("");
+  const [modDescription, setModDescription] = useState("");
+  const [modIcon, setModIcon] = useState<DynamicModuleIcon>("Layers");
+  const [modPlacement, setModPlacement] = useState<DynamicSidebarPlacement>("custom");
+  const [modOrder, setModOrder] = useState<number>(0);
+  const [modEnabled, setModEnabled] = useState<boolean>(true);
+  const [modPermissions, setModPermissions] = useState<DynamicModulePermissions>({
+    visibleToRoles: ["owner", "manager", "employee"],
+    primaryManagerOnly: false,
+    allowCreateRoles: ["owner", "manager"],
+    allowEditRoles: ["owner", "manager"],
+    allowDeleteRoles: ["owner"],
+    employeeScope: "all_records",
+  });
+  const [modFields, setModFields] = useState<DynamicFieldDefinition[]>([createEmptyField(0)]);
+  const [savingModule, setSavingModule] = useState(false);
+  const [confirmDeleteModule, setConfirmDeleteModule] = useState<DynamicModuleDefinition | null>(null);
+  const [deletingModule, setDeletingModule] = useState(false);
 
   // Changelog Modal & Filter State
   const [changelogSearch, setChangelogSearch] = useState("");
@@ -187,37 +305,48 @@ export const OwnerCenterView: React.FC = () => {
     else setRefreshing(true);
 
     try {
-      const [dashRes, chgRes, verRes, bkpRes, actRes, secRes] = await Promise.all([
-        fetch("/api/owner/dashboard"),
-        fetch("/api/owner/changelogs"),
-        fetch("/api/owner/versions"),
-        fetch("/api/owner/backups"),
-        fetch("/api/owner/activities?limit=350"),
-        fetch("/api/owner/security"),
+      const [dashRes, chgRes, verRes, bkpRes, dynRes, actRes, secRes] = await Promise.all([
+        fetch("/api/owner/dashboard", { cache: "no-store" }),
+        fetch("/api/owner/changelogs", { cache: "no-store" }),
+        fetch("/api/owner/versions", { cache: "no-store" }),
+        fetch("/api/owner/backups", { cache: "no-store" }),
+        fetch("/api/owner/dynamic-modules", { cache: "no-store" }),
+        fetch("/api/owner/activities?limit=350", { cache: "no-store" }),
+        fetch("/api/owner/security", { cache: "no-store" }),
       ]);
 
       if (dashRes.ok) {
-        const d = await dashRes.json();
+        const d = await safeReadJson<any>(dashRes, {});
         setOverview(d);
+        if (d.autoBackupConfig) {
+          setAutoBackupCfg(d.autoBackupConfig);
+        }
       }
       if (chgRes.ok) {
-        const c = await chgRes.json();
+        const c = await safeReadJson<any>(chgRes, {});
         setChangelogs(Array.isArray(c.changelogs) ? c.changelogs : []);
       }
       if (verRes.ok) {
-        const v = await verRes.json();
+        const v = await safeReadJson<any>(verRes, {});
         setVersions(Array.isArray(v.versions) ? v.versions : []);
       }
       if (bkpRes.ok) {
-        const b = await bkpRes.json();
+        const b = await safeReadJson<any>(bkpRes, {});
         setBackups(Array.isArray(b.backups) ? b.backups : []);
+        if (b.autoBackupConfig) {
+          setAutoBackupCfg(b.autoBackupConfig);
+        }
+      }
+      if (dynRes.ok) {
+        const dyn = await safeReadJson<any>(dynRes, {});
+        setDynamicModules(Array.isArray(dyn.modules) ? dyn.modules : []);
       }
       if (actRes.ok) {
-        const a = await actRes.json();
+        const a = await safeReadJson<any>(actRes, {});
         setActivities(Array.isArray(a.activities) ? a.activities : []);
       }
       if (secRes.ok) {
-        const s = await secRes.json();
+        const s = await safeReadJson<any>(secRes, {});
         setSecurityLogs(Array.isArray(s.securityLogs) ? s.securityLogs : []);
       }
     } catch {
@@ -231,6 +360,14 @@ export const OwnerCenterView: React.FC = () => {
   useEffect(() => {
     loadAllOwnerData(false);
   }, [loadAllOwnerData]);
+
+  useSyncRefresh(
+    ["dynamic_modules", "settings", "*"],
+    () => {
+      void loadAllOwnerData(true);
+    },
+    true
+  );
 
   // Filtered Changelogs
   const filteredChangelogs = useMemo(() => {
@@ -393,15 +530,322 @@ export const OwnerCenterView: React.FC = () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await safeReadJson<any>(res, {});
       if (!res.ok) {
-        showToast("error", data.error || "تعذر تحديث حالة الإصدار.");
+        showToast("error", extractApiErrorMessage(res, data, "تعذر تحديث حالة الإصدار."));
         return;
       }
       showToast("success", data.message || "تم تحديث حالة الإصدار.");
       await loadAllOwnerData(true);
     } catch {
       showToast("error", "تعذر الاتصال بالخادم.");
+    }
+  };
+
+  const handlePublishVersionLive = async (verId: string) => {
+    setPublishingVersionId(verId);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/owner/versions/${encodeURIComponent(verId)}/publish`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ applySnapshot: true }),
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر نشر الإصدار على نفس الرابط."));
+        return;
+      }
+      showToast(
+        "success",
+        data.message || "تم نشر وتحديث التطبيق لجميع المستخدمين مع بقاء الرابط ثابتاً."
+      );
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم.");
+    } finally {
+      setPublishingVersionId(null);
+    }
+  };
+
+  const handleConfirmRollback = async () => {
+    if (!confirmRollbackTarget) return;
+    setRollingBack(true);
+    setFeedback(null);
+    try {
+      const endpoint = confirmRollbackTarget.isPreviousShortcut
+        ? "/api/owner/versions/rollback-previous"
+        : `/api/owner/versions/${encodeURIComponent(confirmRollbackTarget.id)}/rollback`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ restoreDatabaseBackup: rollbackIncludeDb }),
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر تنفيذ الاستعادة الفورية."));
+        return;
+      }
+      setConfirmRollbackTarget(null);
+      setRollbackIncludeDb(false);
+      showToast("success", data.message || "تمت الاستعادة الفورية للإصدار بنجاح.");
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم أثناء الاستعادة الفورية.");
+    } finally {
+      setRollingBack(false);
+    }
+  };
+
+  // Auto-Backup Handlers
+  const handleSaveAutoBackupSchedule = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setSavingAutoBackup(true);
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/owner/backups/schedule", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: autoBackupCfg.enabled,
+          retentionCount: autoBackupCfg.retentionCount,
+          intervalHours: autoBackupCfg.intervalHours,
+          preferredTime: autoBackupCfg.preferredTime,
+        }),
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر حفظ جدولة النسخ اليومي."));
+        return;
+      }
+      if (data.autoBackupConfig) setAutoBackupCfg(data.autoBackupConfig);
+      showToast("success", data.message || "تم حفظ إعدادات النسخ الاحتياطي التلقائي اليومي.");
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم.");
+    } finally {
+      setSavingAutoBackup(false);
+    }
+  };
+
+  const handleRunDailyBackupNow = async () => {
+    setRunningDailyNow(true);
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/owner/backups/run-daily-now", { method: "POST" });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر تنفيذ النسخ اليومي الآن."));
+        return;
+      }
+      if (data.autoBackupConfig) setAutoBackupCfg(data.autoBackupConfig);
+      showToast("success", data.message || "تم تنفيذ وحفظ النسخة الاحتياطية اليومية.");
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم.");
+    } finally {
+      setRunningDailyNow(false);
+    }
+  };
+
+  // No-Code Dynamic App Builder Handlers
+  const resetBuilderForm = () => {
+    setEditingModuleId(null);
+    setModTitle("");
+    setModDescription("");
+    setModIcon("Layers");
+    setModPlacement("custom");
+    setModOrder(dynamicModules.length);
+    setModEnabled(true);
+    setModPermissions({
+      visibleToRoles: ["owner", "manager", "employee"],
+      primaryManagerOnly: false,
+      allowCreateRoles: ["owner", "manager"],
+      allowEditRoles: ["owner", "manager"],
+      allowDeleteRoles: ["owner"],
+      employeeScope: "all_records",
+    });
+    setModFields([createEmptyField(0)]);
+  };
+
+  const loadModuleIntoBuilder = (mod: DynamicModuleDefinition) => {
+    setEditingModuleId(mod.id);
+    setModTitle(mod.title);
+    setModDescription(mod.description || "");
+    setModIcon(mod.icon || "Layers");
+    setModPlacement(mod.sidebarPlacement || "custom");
+    setModOrder(mod.order ?? 0);
+    setModEnabled(Boolean(mod.enabled));
+    setModPermissions({
+      visibleToRoles: [...(mod.permissions?.visibleToRoles || ["owner"])],
+      primaryManagerOnly: Boolean(mod.permissions?.primaryManagerOnly),
+      allowCreateRoles: [...(mod.permissions?.allowCreateRoles || ["owner"])],
+      allowEditRoles: [...(mod.permissions?.allowEditRoles || ["owner"])],
+      allowDeleteRoles: [...(mod.permissions?.allowDeleteRoles || ["owner"])],
+      employeeScope: mod.permissions?.employeeScope || "all_records",
+    });
+    setModFields(
+      (mod.fields || []).length > 0
+        ? mod.fields.map((f, idx) => ({ ...f, order: idx, options: [...(f.options || [])] }))
+        : [createEmptyField(0)]
+    );
+  };
+
+  const togglePermissionRole = (
+    permKey: "visibleToRoles" | "allowCreateRoles" | "allowEditRoles" | "allowDeleteRoles",
+    role: DynamicRole
+  ) => {
+    setModPermissions((prev) => {
+      const current = new Set(prev[permKey] || []);
+      if (current.has(role)) {
+        current.delete(role);
+      } else {
+        current.add(role);
+      }
+      const next = { ...prev, [permKey]: Array.from(current) as DynamicRole[] };
+      // If unchecking visibleToRoles, also remove from create/edit/delete for clarity
+      if (permKey === "visibleToRoles" && !current.has(role)) {
+        next.allowCreateRoles = next.allowCreateRoles.filter((r) => r !== role);
+        next.allowEditRoles = next.allowEditRoles.filter((r) => r !== role);
+        next.allowDeleteRoles = next.allowDeleteRoles.filter((r) => r !== role);
+      }
+      // If granting create/edit/delete, automatically make visible
+      if (permKey !== "visibleToRoles" && current.has(role)) {
+        const vis = new Set(next.visibleToRoles || []);
+        vis.add(role);
+        next.visibleToRoles = Array.from(vis) as DynamicRole[];
+      }
+      return next;
+    });
+  };
+
+  const applyPermissionPreset = (preset: "owner_only" | "primary_mgr" | "managers" | "all") => {
+    if (preset === "owner_only") {
+      setModPermissions({
+        visibleToRoles: ["owner"],
+        primaryManagerOnly: false,
+        allowCreateRoles: ["owner"],
+        allowEditRoles: ["owner"],
+        allowDeleteRoles: ["owner"],
+        employeeScope: "all_records",
+      });
+    } else if (preset === "primary_mgr") {
+      setModPermissions({
+        visibleToRoles: ["owner", "manager"],
+        primaryManagerOnly: true,
+        allowCreateRoles: ["owner", "manager"],
+        allowEditRoles: ["owner", "manager"],
+        allowDeleteRoles: ["owner"],
+        employeeScope: "all_records",
+      });
+    } else if (preset === "managers") {
+      setModPermissions({
+        visibleToRoles: ["owner", "manager"],
+        primaryManagerOnly: false,
+        allowCreateRoles: ["owner", "manager"],
+        allowEditRoles: ["owner", "manager"],
+        allowDeleteRoles: ["owner", "manager"],
+        employeeScope: "all_records",
+      });
+    } else {
+      setModPermissions({
+        visibleToRoles: ["owner", "manager", "employee"],
+        primaryManagerOnly: false,
+        allowCreateRoles: ["owner", "manager", "employee"],
+        allowEditRoles: ["owner", "manager"],
+        allowDeleteRoles: ["owner"],
+        employeeScope: "all_records",
+      });
+    }
+  };
+
+  const handleSaveDynamicModule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingModule(true);
+    setFeedback(null);
+    try {
+      const endpoint = editingModuleId
+        ? `/api/owner/dynamic-modules/${encodeURIComponent(editingModuleId)}`
+        : "/api/owner/dynamic-modules";
+      const method = editingModuleId ? "PUT" : "POST";
+
+      const payload = {
+        title: modTitle,
+        description: modDescription,
+        icon: modIcon,
+        sidebarPlacement: modPlacement,
+        order: modOrder,
+        enabled: modEnabled,
+        permissions: modPermissions,
+        fields: modFields.map((f, idx) => ({ ...f, order: idx })),
+      };
+
+      const res = await fetch(endpoint, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر حفظ القسم الديناميكي."));
+        return;
+      }
+
+      showToast(
+        "success",
+        data.message || "تم حفظ القسم الديناميكي ومزامنته للمستخدمين المصرح لهم على نفس الرابط."
+      );
+      resetBuilderForm();
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم أثناء حفظ القسم.");
+    } finally {
+      setSavingModule(false);
+    }
+  };
+
+  const handleToggleModuleEnabled = async (mod: DynamicModuleDefinition) => {
+    try {
+      const res = await fetch(`/api/owner/dynamic-modules/${encodeURIComponent(mod.id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...mod, enabled: !mod.enabled }),
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر تغيير حالة القسم."));
+        return;
+      }
+      showToast("success", `تم ${!mod.enabled ? "تفعيل" : "إيقاف"} القسم "${mod.title}" ومزامنته فوراً.`);
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم.");
+    }
+  };
+
+  const handleConfirmDeleteModule = async () => {
+    if (!confirmDeleteModule) return;
+    setDeletingModule(true);
+    try {
+      const res = await fetch(
+        `/api/owner/dynamic-modules/${encodeURIComponent(confirmDeleteModule.id)}`,
+        { method: "DELETE" }
+      );
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر حذف القسم."));
+        return;
+      }
+      if (editingModuleId === confirmDeleteModule.id) {
+        resetBuilderForm();
+      }
+      setConfirmDeleteModule(null);
+      showToast("success", data.message || "تم حذف القسم المخصص وسجلاته.");
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم.");
+    } finally {
+      setDeletingModule(false);
     }
   };
 
@@ -621,11 +1065,12 @@ export const OwnerCenterView: React.FC = () => {
 
   const navTabs: { id: OwnerSubTab; label: string; icon: React.ElementType; badge?: number }[] = [
     { id: "overview", label: "لوحة المالك", icon: ShieldCheck },
+    { id: "builder", label: "منشئ خانات التطبيق", icon: FolderPlus, badge: dynamicModules.length },
+    { id: "versions", label: "التحديث والاستعادة", icon: GitBranch, badge: versions.length },
+    { id: "backups", label: "النسخ الاحتياطي التلقائي", icon: Database, badge: backups.length },
     { id: "changelogs", label: "التعديلات البرمجية", icon: Code2, badge: changelogs.length },
-    { id: "versions", label: "إصدارات التطبيق", icon: GitBranch, badge: versions.length },
-    { id: "backups", label: "النسخ الاحتياطي", icon: Database, badge: backups.length },
     { id: "activities", label: "السجل الشامل للأنشطة", icon: Activity, badge: activities.length },
-    { id: "security", label: "أمان وحساب المالك", icon: KeyRound },
+    { id: "security", label: "حماية وأمان المالك", icon: KeyRound },
   ];
 
   return (
@@ -636,22 +1081,21 @@ export const OwnerCenterView: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[#0891b2] dark:text-cyan-300">
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#0a2540] text-white border border-cyan-500/40">
               <Lock className="w-3 h-3 text-cyan-300" />
-              <span>مركز المالك الخاص</span>
+              <span>مركز المالك الحصري</span>
             </span>
-            <span className="text-slate-400">/</span>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30">
+              <Globe className="w-3 h-3" />
+              <span>رابط ثابت وموحد لجميع المستخدمين</span>
+            </span>
             <span className="font-mono tabular-nums">
               {overview?.activeVersion?.version || "v1.0.0"}
             </span>
-            <span className="text-slate-400">•</span>
-            <span className="text-emerald-700 dark:text-emerald-300">
-              محمي ومخفي عن جميع المشرفين والموظفين
-            </span>
           </div>
           <h1 className="text-lg sm:text-xl font-black text-[#0a2540] dark:text-white tracking-tight">
-            مركز المالك — المراقبة الشاملة وإدارة المنظومة
+            مركز المالك — التحديث الفوري، النسخ التلقائي، ومنشئ التطبيق الديناميكي
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            إدارة مستقلة للتعديلات البرمجية، الإصدارات، النسخ الاحتياطي والاستعادة، وسجل الأنشطة الكامل.
+            تحديث ونشر مباشر دون تغيير الرابط، استعادة فورية للإصدار السابق، نسخ احتياطي يومي آلي، وبناء أقسام وخانات مرتبطة بقاعدة البيانات.
           </p>
         </div>
 
@@ -663,26 +1107,51 @@ export const OwnerCenterView: React.FC = () => {
             className="h-9 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] hover:bg-cyan-50 dark:hover:bg-[#0d2d4d] border border-[#cadce9] dark:border-[#184468] text-xs font-bold text-[#0a2540] dark:text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-[#0891b2] ${refreshing ? "animate-spin" : ""}`} />
-            <span>تحديث مباشر</span>
+            <span>تحديث</span>
           </button>
+
+          {overview?.previousRollbackCandidate && (
+            <button
+              type="button"
+              onClick={() => {
+                setRollbackIncludeDb(false);
+                setConfirmRollbackTarget({
+                  id: overview.previousRollbackCandidate!.id,
+                  version: overview.previousRollbackCandidate!.version,
+                  title: overview.previousRollbackCandidate!.title,
+                  isPreviousShortcut: true,
+                });
+              }}
+              className="h-9 px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>استعادة فورية ({overview.previousRollbackCandidate.version})</span>
+            </button>
+          )}
+
+          {overview?.activeVersion && (
+            <button
+              type="button"
+              onClick={() => handlePublishVersionLive(overview.activeVersion!.id)}
+              disabled={publishingVersionId === overview.activeVersion.id}
+              className="h-9 px-3.5 rounded-xl bg-[#0a2540] hover:bg-[#0d3154] text-white border border-cyan-400/35 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors disabled:opacity-60"
+            >
+              <Rocket className="w-3.5 h-3.5 text-cyan-300" />
+              <span>
+                {publishingVersionId === overview.activeVersion.id
+                  ? "جاري البث..."
+                  : "تحديث دون تغيير الرابط"}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
-            onClick={() => handleCreateBackup()}
-            disabled={creatingBackup}
-            className="h-9 px-3.5 rounded-xl bg-[#0a2540] hover:bg-[#0d3154] text-white border border-cyan-400/35 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors disabled:opacity-60"
-          >
-            <Database className="w-3.5 h-3.5 text-cyan-300" />
-            <span>{creatingBackup ? "جاري النسخ..." : "نسخة احتياطية فورية"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={openAddChangelog}
+            onClick={() => setActiveSubTab("builder")}
             className="h-9 px-3.5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>تسجيل تعديل برمجي</span>
+            <FolderPlus className="w-3.5 h-3.5" />
+            <span>منشئ الخانات</span>
           </button>
         </div>
       </header>
@@ -953,23 +1422,37 @@ export const OwnerCenterView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Latest Backup Status */}
+              {/* Latest Backup & Auto-Daily Status */}
               <div className="bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-2xl p-4 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <h2 className="text-sm font-black text-[#0a2540] dark:text-white flex items-center gap-2">
                     <HardDrive className="w-4 h-4 text-[#0891b2]" />
-                    <span>آخر نسخة احتياطية</span>
+                    <span>النسخ الاحتياطي التلقائي اليومي</span>
                   </h2>
                   <button
                     type="button"
                     onClick={() => setActiveSubTab("backups")}
                     className="text-xs font-bold text-[#0891b2] dark:text-cyan-300 hover:underline cursor-pointer"
                   >
-                    إدارة النسخ
+                    إدارة الجدولة
                   </button>
                 </div>
+                <div className="flex items-center justify-between text-[11px] bg-[#f7fbfe] dark:bg-[#06182c] px-2.5 py-1.5 rounded-xl border border-[#cadce9] dark:border-[#184468]">
+                  <span className="font-bold text-slate-700 dark:text-slate-200">الحالة التلقائية:</span>
+                  <span
+                    className={`font-bold ${
+                      autoBackupCfg.enabled
+                        ? "text-emerald-700 dark:text-emerald-300"
+                        : "text-amber-700 dark:text-amber-300"
+                    }`}
+                  >
+                    {autoBackupCfg.enabled
+                      ? `مفعّل يومياً (${autoBackupCfg.retentionCount} نسخة محفوظة)`
+                      : "متوقف"}
+                  </span>
+                </div>
                 {overview.latestBackup ? (
-                  <div className="space-y-1.5 text-xs">
+                  <div className="space-y-1 text-xs">
                     <div className="font-bold text-slate-900 dark:text-white">
                       {overview.latestBackup.label}
                     </div>
@@ -986,16 +1469,597 @@ export const OwnerCenterView: React.FC = () => {
                     <p>لم يتم إنشاء نسخة احتياطية يدوية بعد.</p>
                     <button
                       type="button"
-                      onClick={() => handleCreateBackup("نسخة احتياطية أولى")}
+                      onClick={handleRunDailyBackupNow}
                       className="w-full py-2 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white text-xs font-bold cursor-pointer"
                     >
-                      إنشاء أول نسخة احتياطية
+                      تشغيل النسخة اليومية الأولى الآن
                     </button>
                   </div>
                 )}
               </div>
+
+              {/* Dynamic System Quick Card */}
+              <div className="bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-2xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-black text-[#0a2540] dark:text-white flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-[#0891b2]" />
+                    <span>منشئ خانات النظام الديناميكي</span>
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSubTab("builder")}
+                    className="text-xs font-bold text-[#0891b2] dark:text-cyan-300 hover:underline cursor-pointer"
+                  >
+                    فتح المنشئ
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-center text-xs">
+                  <div className="p-2 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468]">
+                    <div className="text-base font-black font-mono text-[#0a2540] dark:text-white">
+                      {overview.counts.enabledDynamicModules ?? dynamicModules.filter((m) => m.enabled).length}
+                    </div>
+                    <div className="text-[10.5px] text-slate-500 dark:text-slate-400">أقسام نشطة</div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468]">
+                    <div className="text-base font-black font-mono text-[#0891b2] dark:text-cyan-300">
+                      {overview.counts.totalDynamicRecords ?? 0}
+                    </div>
+                    <div className="text-[10.5px] text-slate-500 dark:text-slate-400">سجل مرتبط بالقاعدة</div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1B: NO-CODE APP FIELDS & SECTIONS BUILDER                     */}
+      {/* ================================================================= */}
+      {activeSubTab === "builder" && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* Existing Dynamic Modules List */}
+          <div className="lg:col-span-5 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-[#cadce9] dark:border-[#184468] flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-black text-[#0a2540] dark:text-white flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-[#0891b2]" />
+                  <span>الأقسام الديناميكية المحفوظة ({dynamicModules.length})</span>
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  تظهر تلقائياً في القائمة الجانبية للمستخدمين المصرح لهم.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={resetBuilderForm}
+                className="h-8 px-2.5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>قسم جديد</span>
+              </button>
+            </div>
+
+            {dynamicModules.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2">
+                <p>لم تقم بإنشاء أي أقسام ديناميكية بعد.</p>
+                <p className="text-[11px]">
+                  استخدم نموذج «منشئ خانات التطبيق» المجاور لإنشاء قسم وحقوله وصلاحياته دون برمجة.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-[#143554]">
+                {dynamicModules.map((mod) => {
+                  const isSelected = editingModuleId === mod.id;
+                  return (
+                    <div
+                      key={mod.id}
+                      className={`p-3.5 space-y-2 transition-colors ${
+                        isSelected ? "bg-cyan-50/70 dark:bg-[#0c2d4d]" : "hover:bg-[#f7fbfe] dark:hover:bg-[#0b2540]"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-black text-xs text-[#0a2540] dark:text-white">
+                              {mod.title}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                mod.enabled
+                                  ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30"
+                                  : "bg-slate-100 dark:bg-[#06182c] text-slate-500 border-slate-200 dark:border-[#184468]"
+                              }`}
+                            >
+                              {mod.enabled ? "مفعّل" : "موقف"}
+                            </span>
+                          </div>
+                          {mod.description && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
+                              {mod.description}
+                            </p>
+                          )}
+                        </div>
+                        <span className="px-2 py-0.5 rounded-md bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-mono font-bold text-[#0891b2] dark:text-cyan-300 shrink-0">
+                          {mod.recordsCount ?? 0} سجل
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1 text-[10.5px] text-slate-600 dark:text-slate-300">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#06182c]">
+                          {mod.fields.length} حقل
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950/50 text-[#0891b2] dark:text-cyan-300">
+                          الظهور:{" "}
+                          {(mod.permissions?.visibleToRoles || [])
+                            .map((r) => DYNAMIC_ROLE_LABELS[r])
+                            .join("، ")}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleModuleEnabled(mod)}
+                          className="px-2 py-1 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] hover:bg-cyan-50 dark:hover:bg-[#103050] border border-[#cadce9] dark:border-[#184468] text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Power className="w-3 h-3 text-[#0891b2]" />
+                          <span>{mod.enabled ? "إيقاف" : "تفعيل"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => loadModuleIntoBuilder(mod)}
+                          className="px-2 py-1 rounded-lg bg-cyan-50 dark:bg-cyan-950/60 hover:bg-cyan-100 text-[#0891b2] dark:text-cyan-300 border border-cyan-200 dark:border-cyan-500/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>تعديل</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteModule(mod)}
+                          className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600 dark:text-rose-400 cursor-pointer"
+                          title="حذف القسم"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Visual Schema & Permissions Builder Form */}
+          <form
+            onSubmit={handleSaveDynamicModule}
+            className="lg:col-span-7 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-2xl p-4 sm:p-5 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-[#cadce9] dark:border-[#184468] pb-3">
+              <div>
+                <h2 className="text-sm font-black text-[#0a2540] dark:text-white flex items-center gap-2">
+                  <FolderPlus className="w-4 h-4 text-[#0891b2]" />
+                  <span>
+                    {editingModuleId
+                      ? "تعديل القسم الديناميكي والحقول"
+                      : "إنشاء قسم وخانات جديدة دون برمجة"}
+                  </span>
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  تُحفظ الإضافات مباشرة في قاعدة البيانات وتظهر للمستخدمين المصرح لهم عبر نفس الرابط.
+                </p>
+              </div>
+              {editingModuleId && (
+                <button
+                  type="button"
+                  onClick={resetBuilderForm}
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#06182c] text-slate-600 dark:text-slate-300 font-bold cursor-pointer"
+                >
+                  إلغاء التعديل
+                </button>
+              )}
+            </div>
+
+            {/* Section Basic Details */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
+                  اسم القسم / الخانة الجديدة <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={modTitle}
+                  onChange={(e) => setModTitle(e.target.value)}
+                  placeholder="مثال: سجل التفتيش الميداني، عهد المركبات..."
+                  className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
+                  الأيقونة
+                </label>
+                <select
+                  value={modIcon}
+                  onChange={(e) => setModIcon(e.target.value as DynamicModuleIcon)}
+                  className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white"
+                >
+                  {DYNAMIC_ICON_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
+                  موضع الظهور في القائمة الجانبية
+                </label>
+                <select
+                  value={modPlacement}
+                  onChange={(e) => setModPlacement(e.target.value as DynamicSidebarPlacement)}
+                  className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white"
+                >
+                  {Object.entries(DYNAMIC_PLACEMENT_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>
+                      {lbl}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-end">
+                <label className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] flex items-center justify-between cursor-pointer">
+                  <span className="font-bold text-slate-700 dark:text-slate-200">تفعيل القسم</span>
+                  <input
+                    type="checkbox"
+                    checked={modEnabled}
+                    onChange={(e) => setModEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-[#0891b2]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
+                وصف مختصر للقسم (اختياري)
+              </label>
+              <input
+                type="text"
+                value={modDescription}
+                onChange={(e) => setModDescription(e.target.value)}
+                placeholder="توضيح الغرض من القسم للمستخدمين المصرح لهم..."
+                className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
+              />
+            </div>
+
+            {/* Granular Permissions Matrix */}
+            <div className="rounded-2xl border border-[#cadce9] dark:border-[#184468] bg-[#f7fbfe] dark:bg-[#06182c] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-black text-[#0a2540] dark:text-white">
+                  تحديد الصلاحيات والأدوار المسموح لها
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => applyPermissionPreset("owner_only")}
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-bold cursor-pointer hover:border-[#0891b2]"
+                  >
+                    المالك فقط
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPermissionPreset("primary_mgr")}
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-bold cursor-pointer hover:border-[#0891b2]"
+                  >
+                    المدير الأساسي والمالك
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPermissionPreset("managers")}
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-bold cursor-pointer hover:border-[#0891b2]"
+                  >
+                    المدراء والمالك
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPermissionPreset("all")}
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-bold cursor-pointer hover:border-[#0891b2]"
+                  >
+                    الجميع
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-right text-[11px] border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#cadce9] dark:border-[#184468] text-slate-500 dark:text-slate-400">
+                      <th className="py-1.5 px-2 font-bold">الدور</th>
+                      <th className="py-1.5 px-2 font-bold text-center">الظهور والعرض</th>
+                      <th className="py-1.5 px-2 font-bold text-center">إضافة سجلات</th>
+                      <th className="py-1.5 px-2 font-bold text-center">تعديل</th>
+                      <th className="py-1.5 px-2 font-bold text-center">حذف</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/70 dark:divide-[#143554]">
+                    {(["owner", "manager", "employee"] as DynamicRole[]).map((role) => (
+                      <tr key={role}>
+                        <td className="py-2 px-2 font-bold text-slate-800 dark:text-slate-100">
+                          {DYNAMIC_ROLE_LABELS[role]}
+                        </td>
+                        {(
+                          [
+                            "visibleToRoles",
+                            "allowCreateRoles",
+                            "allowEditRoles",
+                            "allowDeleteRoles",
+                          ] as const
+                        ).map((permKey) => (
+                          <td key={permKey} className="py-2 px-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={(modPermissions[permKey] || []).includes(role)}
+                              onChange={() => togglePermissionRole(permKey, role)}
+                              className="w-4 h-4 accent-[#0891b2] cursor-pointer"
+                            />
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <label className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(modPermissions.primaryManagerOnly)}
+                    onChange={(e) =>
+                      setModPermissions((prev) => ({
+                        ...prev,
+                        primaryManagerOnly: e.target.checked,
+                      }))
+                    }
+                    className="w-4 h-4 accent-[#0891b2]"
+                  />
+                  <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                    قصر صلاحية المدراء على المدير الأساسي فقط
+                  </span>
+                </label>
+
+                <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468]">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+                    نطاق الموظف:
+                  </span>
+                  <select
+                    value={modPermissions.employeeScope || "all_records"}
+                    onChange={(e) =>
+                      setModPermissions((prev) => ({
+                        ...prev,
+                        employeeScope:
+                          e.target.value === "own_records" ? "own_records" : "all_records",
+                      }))
+                    }
+                    className="w-full bg-transparent text-[11px] font-bold text-slate-900 dark:text-white focus:outline-none"
+                  >
+                    <option value="all_records">جميع سجلات القسم</option>
+                    <option value="own_records">سجلات الموظف الشخصية فقط</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Fields Builder */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-black text-[#0a2540] dark:text-white">
+                  حقول وخانات الإدخال ({modFields.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setModFields((prev) => [...prev, createEmptyField(prev.length)])
+                  }
+                  className="h-8 px-3 rounded-xl bg-[#0a2540] hover:bg-[#0d3154] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 text-cyan-300" />
+                  <span>إضافة حقل جديد</span>
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {modFields.map((field, idx) => (
+                  <div
+                    key={field.id}
+                    className="p-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black text-[#0891b2] dark:text-cyan-300">
+                        حقل #{idx + 1}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() =>
+                            setModFields((prev) => {
+                              const copy = [...prev];
+                              const [item] = copy.splice(idx, 1);
+                              copy.splice(idx - 1, 0, item);
+                              return copy;
+                            })
+                          }
+                          className="p-1 rounded hover:bg-slate-200 dark:hover:bg-[#103050] disabled:opacity-40 cursor-pointer"
+                          title="تحريك للأعلى"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === modFields.length - 1}
+                          onClick={() =>
+                            setModFields((prev) => {
+                              const copy = [...prev];
+                              const [item] = copy.splice(idx, 1);
+                              copy.splice(idx + 1, 0, item);
+                              return copy;
+                            })
+                          }
+                          className="p-1 rounded hover:bg-slate-200 dark:hover:bg-[#103050] disabled:opacity-40 cursor-pointer"
+                          title="تحريك للأسفل"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={modFields.length <= 1}
+                          onClick={() =>
+                            setModFields((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/60 text-rose-600 disabled:opacity-40 cursor-pointer"
+                          title="حذف الحقل"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <input
+                        type="text"
+                        required
+                        value={field.label}
+                        onChange={(e) =>
+                          setModFields((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, label: e.target.value } : item
+                            )
+                          )
+                        }
+                        placeholder="اسم الحقل الظاهر (مثال: رقم اللوحة، الحالة...)"
+                        className="h-9 px-3 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
+                      />
+                      <select
+                        value={field.type}
+                        onChange={(e) =>
+                          setModFields((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? { ...item, type: e.target.value as DynamicFieldType }
+                                : item
+                            )
+                          )
+                        }
+                        className="h-9 px-2.5 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white"
+                      >
+                        {Object.entries(DYNAMIC_FIELD_TYPE_LABELS).map(([k, lbl]) => (
+                          <option key={k} value={k}>
+                            {lbl}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {field.type === "select" && (
+                      <div>
+                        <input
+                          type="text"
+                          value={(field.options || []).join("، ")}
+                          onChange={(e) =>
+                            setModFields((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? {
+                                      ...item,
+                                      options: e.target.value
+                                        .split(/[,،\n]/)
+                                        .map((s) => s.trim())
+                                        .filter(Boolean),
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          placeholder="خيارات القائمة مفصولة بفاصلة (مثال: سليم، يحتاج صيانة، مرفوض)"
+                          className="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
+                        />
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <input
+                        type="text"
+                        value={field.placeholder || ""}
+                        onChange={(e) =>
+                          setModFields((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, placeholder: e.target.value } : item
+                            )
+                          )
+                        }
+                        placeholder="نص تلميحي داخل الحقل (اختياري)"
+                        className="flex-1 min-w-[160px] h-8 px-2.5 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-[11px] text-slate-900 dark:text-white"
+                      />
+                      <div className="flex items-center gap-3">
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={field.required}
+                            onChange={(e) =>
+                              setModFields((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, required: e.target.checked } : item
+                                )
+                              )
+                            }
+                            className="w-3.5 h-3.5 accent-[#0891b2]"
+                          />
+                          <span>حقل إلزامي</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={field.showInTable !== false}
+                            onChange={(e) =>
+                              setModFields((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, showInTable: e.target.checked } : item
+                                )
+                              )
+                            }
+                            className="w-3.5 h-3.5 accent-[#0891b2]"
+                          />
+                          <span>عرض بالجدول</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#cadce9] dark:border-[#184468]">
+              <button
+                type="submit"
+                disabled={savingModule}
+                className="h-10 px-5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                <Save className="w-4 h-4" />
+                <span>
+                  {savingModule
+                    ? "جاري الحفظ والمزامنة..."
+                    : editingModuleId
+                    ? "حفظ التعديلات وبثها للمصرح لهم"
+                    : "حفظ وإظهار القسم لجميع المصرح لهم"}
+                </span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -1153,18 +2217,21 @@ export const OwnerCenterView: React.FC = () => {
       )}
 
       {/* ================================================================= */}
-      {/* TAB 3: APP VERSION MANAGEMENT                                     */}
+      {/* TAB 3: APP VERSION MANAGEMENT & SAME-URL LIVE PUBLISH / ROLLBACK  */}
       {/* ================================================================= */}
       {activeSubTab === "versions" && (
         <div className="space-y-4">
           {overview?.activeVersion && (
-            <div className="bg-[#0a2540] text-white border border-cyan-500/40 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="bg-[#0a2540] text-white border border-cyan-500/40 rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div className="space-y-1">
-                <div className="flex items-center gap-2 text-xs text-cyan-300 font-bold">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-cyan-300 font-bold">
                   <Tag className="w-4 h-4" />
-                  <span>الإصدار النشط المعتمد حالياً</span>
+                  <span>الإصدار النشط حالياً على الرابط الثابت</span>
                   <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 font-mono">
                     {overview.activeVersion.version}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/30 text-[10.5px]">
+                    دورة البث #{overview.ownerPublishEpoch || 1}
                   </span>
                 </div>
                 <h3 className="text-base font-black">{overview.activeVersion.title}</h3>
@@ -1176,22 +2243,60 @@ export const OwnerCenterView: React.FC = () => {
                   {overview.activeVersion.releaseDate} ({overview.activeVersion.releaseTime})
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={openNewVersionModal}
-                className="h-10 px-4 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-4 h-4" />
-                <span>إطلاق إصدار جديد</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {overview.previousRollbackCandidate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRollbackIncludeDb(false);
+                      setConfirmRollbackTarget({
+                        id: overview.previousRollbackCandidate!.id,
+                        version: overview.previousRollbackCandidate!.version,
+                        title: overview.previousRollbackCandidate!.title,
+                        isPreviousShortcut: true,
+                      });
+                    }}
+                    className="h-10 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>استعادة فورية إلى {overview.previousRollbackCandidate.version}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handlePublishVersionLive(overview.activeVersion!.id)}
+                  disabled={publishingVersionId === overview.activeVersion.id}
+                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                >
+                  <Rocket className="w-4 h-4" />
+                  <span>
+                    {publishingVersionId === overview.activeVersion.id
+                      ? "جاري البث..."
+                      : "بث وتحديث على نفس الرابط"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openNewVersionModal}
+                  className="h-10 px-4 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>إصدار جديد</span>
+                </button>
+              </div>
             </div>
           )}
 
           <div className="bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-2xl overflow-hidden">
-            <div className="p-4 border-b border-[#cadce9] dark:border-[#184468] flex items-center justify-between">
-              <h2 className="text-sm font-black text-[#0a2540] dark:text-white">
-                سجل جميع إصدارات التطبيق ({versions.length})
-              </h2>
+            <div className="p-4 border-b border-[#cadce9] dark:border-[#184468] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-black text-[#0a2540] dark:text-white">
+                  سجل الإصدارات والنشر المباشر والاستعادة الفورية ({versions.length})
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  يحمل كل إصدار لقطة إعدادات وأقسام قابلة للنشر أو التراجع الفوري دون تغيير رابط التطبيق.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={openNewVersionModal}
@@ -1212,14 +2317,19 @@ export const OwnerCenterView: React.FC = () => {
                     <th className="py-2.5 px-3 font-bold">الحالة</th>
                     <th className="py-2.5 px-3 font-bold">المنفذ</th>
                     <th className="py-2.5 px-3 font-bold">التاريخ والوقت</th>
-                    <th className="py-2.5 px-3 font-bold text-center">إدارة الحالة</th>
+                    <th className="py-2.5 px-3 font-bold text-center">النشر والاستعادة الفورية</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-[#143554]">
                   {versions.map((ver) => (
                     <tr key={ver.id} className="hover:bg-[#f7fbfe] dark:hover:bg-[#0b2540] align-top">
                       <td className="py-2.5 px-3 font-mono font-black text-[#0891b2] dark:text-cyan-300 whitespace-nowrap">
-                        {ver.version}
+                        <div>{ver.version}</div>
+                        {ver.hasSnapshot && (
+                          <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950/60 text-[9.5px] font-sans font-bold text-[#0891b2] dark:text-cyan-300">
+                            لقطة محفوظة
+                          </span>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 max-w-md">
                         <div className="font-bold text-slate-900 dark:text-white">{ver.title}</div>
@@ -1227,6 +2337,11 @@ export const OwnerCenterView: React.FC = () => {
                           <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
                             {ver.releaseNotes}
                           </p>
+                        )}
+                        {(ver.rollbackCount || 0) > 0 && (
+                          <div className="text-[10px] text-amber-600 dark:text-amber-300 mt-0.5 font-semibold">
+                            تمت الاستعادة إليه {ver.rollbackCount} مرة
+                          </div>
                         )}
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap text-[11px] text-slate-700 dark:text-slate-200">
@@ -1256,16 +2371,45 @@ export const OwnerCenterView: React.FC = () => {
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap text-center">
                         <div className="inline-flex items-center gap-1.5">
-                          {ver.status !== "active" && (
+                          {ver.status !== "active" ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handlePublishVersionLive(ver.id)}
+                                disabled={publishingVersionId === ver.id}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Rocket className="w-3 h-3" />
+                                <span>نشر وتحديث مباشر</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRollbackIncludeDb(false);
+                                  setConfirmRollbackTarget({
+                                    id: ver.id,
+                                    version: ver.version,
+                                    title: ver.title,
+                                  });
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-500/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>استعادة فورية</span>
+                              </button>
+                            </>
+                          ) : (
                             <button
                               type="button"
-                              onClick={() => handleChangeVersionStatus(ver.id, "active")}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-[11px] font-bold cursor-pointer"
+                              onClick={() => handlePublishVersionLive(ver.id)}
+                              disabled={publishingVersionId === ver.id}
+                              className="px-2.5 py-1 rounded-lg bg-cyan-50 dark:bg-cyan-950/50 hover:bg-cyan-100 text-[#0891b2] dark:text-cyan-300 border border-cyan-200 dark:border-cyan-500/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                             >
-                              اعتماد كنشط
+                              <Rocket className="w-3 h-3" />
+                              <span>إعادة بث اللقطة</span>
                             </button>
                           )}
-                          {ver.status !== "archived" && (
+                          {ver.status !== "archived" && ver.status !== "active" && (
                             <button
                               type="button"
                               onClick={() => handleChangeVersionStatus(ver.id, "archived")}
@@ -1287,16 +2431,108 @@ export const OwnerCenterView: React.FC = () => {
       )}
 
       {/* ================================================================= */}
-      {/* TAB 4: BACKUP & RESTORE SYSTEM                                    */}
+      {/* TAB 4: BACKUP & RESTORE SYSTEM + DAILY AUTO-BACKUP SCHEDULER      */}
       {/* ================================================================= */}
       {activeSubTab === "backups" && (
         <div className="space-y-4">
+          {/* Automated Daily Backup Scheduler Card */}
+          <form
+            onSubmit={handleSaveAutoBackupSchedule}
+            className="bg-[#0a2540] text-white border border-cyan-500/40 rounded-2xl p-4 sm:p-5 space-y-3.5 text-xs"
+          >
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-black flex items-center gap-2 text-white">
+                  <CalendarClock className="w-4 h-4 text-cyan-300" />
+                  <span>نظام النسخ الاحتياطي التلقائي اليومي</span>
+                </h2>
+                <p className="text-[11px] text-cyan-100/85 mt-0.5">
+                  يحفظ الخادم نسخة يومية كاملة لقاعدة البيانات تلقائياً في مسار مؤمّن مع إدارة الاحتفاظ بالنسخ السابقة.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRunDailyBackupNow}
+                  disabled={runningDailyNow}
+                  className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  <span>{runningDailyNow ? "جاري التنفيذ..." : "تشغيل النسخ اليومي الآن"}</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingAutoBackup}
+                  className="h-9 px-3.5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingAutoBackup ? "جاري الحفظ..." : "حفظ إعدادات الجدولة"}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+              <label className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-white/10 border border-white/15 cursor-pointer">
+                <span className="font-bold">تفعيل النسخ اليومي الآلي</span>
+                <input
+                  type="checkbox"
+                  checked={autoBackupCfg.enabled}
+                  onChange={(e) =>
+                    setAutoBackupCfg((prev) => ({ ...prev, enabled: e.target.checked }))
+                  }
+                  className="w-4 h-4 accent-cyan-400"
+                />
+              </label>
+
+              <div className="px-3 py-2 rounded-xl bg-white/10 border border-white/15 flex items-center justify-between gap-2">
+                <span className="font-bold">الاحتفاظ بعدد:</span>
+                <select
+                  value={autoBackupCfg.retentionCount}
+                  onChange={(e) =>
+                    setAutoBackupCfg((prev) => ({
+                      ...prev,
+                      retentionCount: Number(e.target.value) || 14,
+                    }))
+                  }
+                  className="bg-[#06182c] text-white px-2.5 py-1 rounded-lg border border-cyan-400/30 font-mono"
+                >
+                  <option value={7}>7 نسخ يومية</option>
+                  <option value={14}>14 نسخة يومية</option>
+                  <option value={30}>30 نسخة يومية</option>
+                  <option value={60}>60 نسخة يومية</option>
+                </select>
+              </div>
+
+              <div className="px-3 py-2 rounded-xl bg-white/10 border border-white/15 flex items-center justify-between gap-2">
+                <span className="font-bold">وقت التنفيذ المفضل:</span>
+                <input
+                  type="time"
+                  dir="ltr"
+                  value={autoBackupCfg.preferredTime || "03:00"}
+                  onChange={(e) =>
+                    setAutoBackupCfg((prev) => ({ ...prev, preferredTime: e.target.value }))
+                  }
+                  className="bg-[#06182c] text-white px-2 py-1 rounded-lg border border-cyan-400/30 font-mono"
+                />
+              </div>
+
+              <div className="px-3 py-2 rounded-xl bg-white/10 border border-white/15 flex flex-col justify-center text-[11px]">
+                <div className="text-cyan-200 font-bold">
+                  آخر نسخة يومية: {autoBackupCfg.lastBackupCode || "لم تُنفذ بعد"}
+                </div>
+                <div className="text-cyan-100/75 font-mono" dir="ltr">
+                  {autoBackupCfg.lastRunAt ? autoBackupCfg.lastRunAt.slice(0, 16).replace("T", " ") : "—"}
+                </div>
+              </div>
+            </div>
+          </form>
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Create Backup Card */}
             <div className="bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-2xl p-4 space-y-3">
               <h2 className="text-sm font-black text-[#0a2540] dark:text-white flex items-center gap-2">
                 <Database className="w-4 h-4 text-[#0891b2]" />
-                <span>إنشاء نسخة احتياطية جديدة على الخادم</span>
+                <span>إنشاء نسخة احتياطية يدوية فورية</span>
               </h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                 <input
@@ -1392,7 +2628,11 @@ export const OwnerCenterView: React.FC = () => {
                         <td className="py-2.5 px-3">
                           <div className="font-bold text-slate-900 dark:text-white">{b.label}</div>
                           <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                            {b.triggerType === "auto_pre_restore"
+                            {b.triggerType === "daily_auto"
+                              ? "نسخة احتياطية يومية تلقائية"
+                              : b.triggerType === "pre_publish"
+                              ? "لقطة أمان قبل التحديث والنشر"
+                              : b.triggerType === "auto_pre_restore"
                               ? "لقطة أمان تلقائية قبل الاستعادة"
                               : "نسخة احتياطية يدوية"}
                             {b.note ? ` — ${b.note}` : ""}
@@ -1401,6 +2641,9 @@ export const OwnerCenterView: React.FC = () => {
                         <td className="py-2.5 px-3 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
                           {b.counts.users} مستخدم • {b.counts.shifts} وردية • {b.counts.attendance} حضور •{" "}
                           {b.counts.incidents} بلاغ
+                          {typeof b.counts.dynamicModules === "number" && b.counts.dynamicModules > 0
+                            ? ` • ${b.counts.dynamicModules} قسم مخصص`
+                            : ""}
                         </td>
                         <td className="py-2.5 px-3 font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
                           <div>{formatBytes(b.sizeBytes)}</div>
@@ -1501,6 +2744,7 @@ export const OwnerCenterView: React.FC = () => {
               >
                 <option value="all">جميع المصادر والأقسام</option>
                 <option value="owner_security">أمان حساب المالك</option>
+                <option value="dynamic_modules">منشئ خانات التطبيق</option>
                 <option value="code_changes">التعديلات البرمجية</option>
                 <option value="versions">إدارة الإصدارات</option>
                 <option value="backups">النسخ الاحتياطي</option>
@@ -2133,6 +3377,95 @@ export const OwnerCenterView: React.FC = () => {
                 className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
               >
                 تأكيد الحذف
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmRollbackTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !rollingBack && setConfirmRollbackTarget(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-[#081d33] border border-amber-300 dark:border-amber-500/40 rounded-2xl p-5 space-y-3.5 text-xs shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300 font-black text-sm">
+              <RotateCcw className="w-5 h-5" />
+              <span>تأكيد الاستعادة الفورية إلى {confirmRollbackTarget.version}</span>
+            </div>
+            <p className="text-slate-700 dark:text-slate-200 leading-relaxed">
+              سيتم الرجوع فوراً على نفس رابط التطبيق إلى الإصدار{" "}
+              <strong>"{confirmRollbackTarget.title}"</strong>، واستعادة إعدادات النظام والأقسام الديناميكية الخاصة به مع أخذ نسخة أمان تلقائية للوضع الحالي أولاً.
+            </p>
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={rollbackIncludeDb}
+                onChange={(e) => setRollbackIncludeDb(e.target.checked)}
+                className="w-4 h-4 mt-0.5 accent-amber-600"
+              />
+              <span className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                استعادة سجلات قاعدة البيانات المرتبطة بلقطة أمان هذا الإصدار أيضاً (إن وجدت)
+              </span>
+            </label>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={rollingBack}
+                onClick={() => setConfirmRollbackTarget(null)}
+                className="h-9 px-4 rounded-xl bg-slate-100 dark:bg-[#06182c] text-slate-700 dark:text-slate-200 font-bold cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={rollingBack}
+                onClick={handleConfirmRollback}
+                className="h-9 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{rollingBack ? "جاري الاستعادة..." : "تأكيد الاستعادة الفورية"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmDeleteModule && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !deletingModule && setConfirmDeleteModule(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-[#081d33] border border-rose-300 dark:border-rose-500/40 rounded-2xl p-5 space-y-3 text-xs shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 text-rose-700 dark:text-rose-300 font-black text-sm">
+              <Trash2 className="w-5 h-5" />
+              <span>تأكيد حذف القسم الديناميكي</span>
+            </div>
+            <p className="text-slate-700 dark:text-slate-200 leading-relaxed">
+              هل أنت متأكد من حذف قسم <strong>"{confirmDeleteModule.title}"</strong> نهائياً مع كافة سجلاته المحفوظة ({confirmDeleteModule.recordsCount ?? 0} سجل)؟
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deletingModule}
+                onClick={() => setConfirmDeleteModule(null)}
+                className="h-9 px-4 rounded-xl bg-slate-100 dark:bg-[#06182c] text-slate-700 dark:text-slate-200 font-bold cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={deletingModule}
+                onClick={handleConfirmDeleteModule}
+                className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-60"
+              >
+                {deletingModule ? "جاري الحذف..." : "تأكيد الحذف النهائي"}
               </button>
             </div>
           </div>

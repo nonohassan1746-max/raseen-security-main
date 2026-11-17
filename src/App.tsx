@@ -36,11 +36,15 @@ import { ManagersPermissionsView } from "./components/ManagersPermissionsView";
 import { ManagerReviewView } from "./components/ManagerReviewView";
 import { OwnerCenterView } from "./components/OwnerCenterView";
 import { MinistryGeofenceView } from "./components/MinistryGeofenceView";
+import { DynamicModuleView } from "./components/DynamicModuleView";
 import { PWAInstallModal } from "./components/PWAInstallModal";
 import { canAccessTab, getDefaultLandingTabForUser, isOwnerUser, isPrimaryManagerUser } from "./utils/permissions";
 import { useWebPush } from "./hooks/useWebPush";
 import { useRadarExitMonitor } from "./hooks/useRadarExitMonitor";
 import { useMinistryGeofenceMonitor } from "./hooks/useMinistryGeofenceMonitor";
+import { useSyncRefresh } from "./utils/syncBus";
+import { safeReadJson } from "./utils/fetchSessionInterceptor";
+import { DynamicModuleDefinition } from "./types";
 import {
   Home,
   MoreHorizontal,
@@ -77,12 +81,49 @@ function MainDashboard() {
   const [authBannerNotice, setAuthBannerNotice] = useState<string | null>(null);
 
   const isApprovedActiveUser = Boolean(user && user.status === "active" && !user.isArchived);
+  const [dynamicModules, setDynamicModules] = useState<DynamicModuleDefinition[]>([]);
+  const [dynamicModulesLoaded, setDynamicModulesLoaded] = useState(false);
+
+  const fetchDynamicModules = React.useCallback(async () => {
+    if (!isApprovedActiveUser || !user?.id) {
+      setDynamicModules([]);
+      setDynamicModulesLoaded(false);
+      return;
+    }
+    try {
+      const res = await fetch("/api/dynamic-modules", { cache: "no-store" });
+      if (res.ok) {
+        const data = await safeReadJson<any>(res, {});
+        setDynamicModules(Array.isArray(data.modules) ? data.modules : []);
+        setDynamicModulesLoaded(true);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, [isApprovedActiveUser, user?.id]);
 
   useEffect(() => {
     if (isApprovedActiveUser && user?.id) {
       void refreshBranding(user);
+      void fetchDynamicModules();
+    } else {
+      setDynamicModules([]);
+      setDynamicModulesLoaded(false);
     }
-  }, [isApprovedActiveUser, user?.id, user?.role, refreshBranding]);
+  }, [isApprovedActiveUser, user?.id, user?.role, refreshBranding, fetchDynamicModules]);
+
+  useSyncRefresh(
+    ["dynamic_modules", "settings", "branding", "*"],
+    () => {
+      if (isApprovedActiveUser && user?.id) {
+        void fetchDynamicModules();
+        void refreshSettings();
+        void refreshBranding(user);
+      }
+    },
+    isApprovedActiveUser
+  );
+
   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
   const [deviceFrameMode, setDeviceFrameMode] = useState<"phone" | "fullscreen">("fullscreen");
   const [showMobileMenu, setShowMobileMenu] = useState(false);
@@ -193,10 +234,20 @@ function MainDashboard() {
       if (activeTab !== "dashboard") setActiveTab("dashboard");
       return;
     }
+    if (typeof activeTab === "string" && activeTab.startsWith("dynamic:")) {
+      if (dynamicModulesLoaded) {
+        const modId = activeTab.slice("dynamic:".length);
+        const found = dynamicModules.find((m) => m.id === modId && m.enabled);
+        if (!found) {
+          setActiveTab(getDefaultLandingTabForUser(user));
+        }
+      }
+      return;
+    }
     if (user && !canAccessTab(user, activeTab)) {
       setActiveTab(getDefaultLandingTabForUser(user));
     }
-  }, [isApprovedActiveUser, user, activeTab]);
+  }, [isApprovedActiveUser, user, activeTab, dynamicModules, dynamicModulesLoaded]);
 
   // Handle Service Worker notification click message when app is already open
   React.useEffect(() => {
@@ -500,6 +551,26 @@ function MainDashboard() {
     }
 
     const defaultHome = getDefaultLandingTabForUser(user);
+
+    if (typeof activeTab === "string" && activeTab.startsWith("dynamic:")) {
+      const modId = activeTab.slice("dynamic:".length);
+      const matchedModule = dynamicModules.find((m) => m.id === modId && m.enabled);
+      if (matchedModule) {
+        return (
+          <DynamicModuleView
+            key={matchedModule.id}
+            module={matchedModule}
+            onBack={() => navigateTo(defaultHome)}
+          />
+        );
+      }
+      return (
+        <CommandCenterDashboard
+          onNavigate={navigateTo}
+          onOpenAlertDetails={() => navigateTo("incidents")}
+        />
+      );
+    }
 
     switch (activeTab) {
       case "owner_center":
@@ -867,6 +938,7 @@ function MainDashboard() {
                 activeTab={activeTab}
                 onTabChange={navigateTo}
                 forceEmployeePreview={isPreviewAsEmployee}
+                dynamicModules={dynamicModules}
               />
             </div>
 
@@ -907,6 +979,7 @@ function MainDashboard() {
               isMobileDrawer
               onCloseMobileDrawer={() => setShowMobileMenu(false)}
               forceEmployeePreview={isPreviewAsEmployee}
+              dynamicModules={dynamicModules}
             />
           </div>
         </div>

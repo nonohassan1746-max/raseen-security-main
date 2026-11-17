@@ -1617,11 +1617,91 @@
       "releasedByName": "مالك المنظومة",
       "releaseDate": "2026-11-16",
       "releaseTime": "08:40",
-      "createdAt": "2026-11-16T08:40:12.307Z"
+      "createdAt": "2026-11-16T08:40:12.307Z",
+      "snapshot": {
+        "settings": {
+          "systemName": "منظومة رَصِين للأمن والسلامة",
+          "managerName": "حسن داحش محرزي",
+          "organizationName": "منظومة رَصِين",
+          "departmentName": "إدارة الأمن والسلامة",
+          "slogan": "معاً .. لبيئة عمل آمنة ومستدامة",
+          "geofenceRadiusMeters": 50,
+          "hqCoords": {
+            "lat": 21.5433,
+            "lng": 39.1728
+          },
+          "systemInstruction": "أنت المساعد الذكي الخاص بمنظومة رَصِين للأمن والسلامة، تحت إدارة وإشراف مدير المنظومة.",
+          "operationalInstructions": "الالتزام التام بالتواجد داخل نطاق الموقع الرسمي، وتسجيل بصمة الحضور والانصراف في الوقت المحدد، ومتابعة التعاميم والمهام اليومية.",
+          "notificationsEnabled": true
+        },
+        "branding": {
+          "tenantId": "raseen-default",
+          "organizationName": "منظومة رَصِين",
+          "organizationSubtitle": "RASEEN SECURITY & SAFETY",
+          "departmentName": "إدارة الأمن والسلامة",
+          "systemName": "منظومة رَصِين للأمن والسلامة",
+          "slogan": "معاً .. لبيئة عمل آمنة ومستدامة",
+          "logoDataUrl": null,
+          "primaryColor": "#0a2540",
+          "secondaryColor": "#0891b2",
+          "isDefaultRaseen": true,
+          "updatedAt": "2026-11-15T00:00:00.000Z",
+          "updatedBy": "النظام الأساسي"
+        },
+        "dynamicModules": [],
+        "safetyBackupCode": null,
+        "capturedAt": "2026-11-17T14:49:12.995Z"
+      }
     }
   ],
-  "databaseBackups": [],
-  "ownerSecurityLogs": [],
+  "databaseBackups": [
+    {
+      "id": "bkp-1794926952997-e76215",
+      "code": "BKP-2026-001",
+      "label": "نسخة احتياطية يومية تلقائية (2026-11-17)",
+      "note": "تم الإنشاء آلياً عبر نظام النسخ الاحتياطي اليومي المجدول",
+      "triggerType": "daily_auto",
+      "fileName": "bkp-1794926952997-e76215.json",
+      "sizeBytes": 64681,
+      "checksumSha256": "ae92f10a2d28b206020d38f190a40f7d1f6953d20e0d8b3ba881984ac3e7e080",
+      "createdByUserId": "system-daily-backup",
+      "createdByName": "المجدول الآلي للنسخ اليومي",
+      "createdDate": "2026-11-17",
+      "createdTime": "14:49:12",
+      "createdAt": "2026-11-17T14:49:12.997Z",
+      "counts": {
+        "users": 10,
+        "employees": 9,
+        "managers": 1,
+        "shifts": 3,
+        "attendance": 0,
+        "incidents": 0,
+        "violations": 0,
+        "risks": 0,
+        "equipment": 4,
+        "leavePermissions": 0,
+        "fingerprintCorrections": 0,
+        "circulars": 0,
+        "unifiedNotifications": 3,
+        "dynamicModules": 0,
+        "dynamicModuleRecords": 0
+      }
+    }
+  ],
+  "ownerSecurityLogs": [
+    {
+      "id": "ownsec-1794926952998-41",
+      "date": "2026-11-17",
+      "time": "14:49:12",
+      "timestamp": "2026-11-17T14:49:12.998Z",
+      "actionType": "backup_created",
+      "actorUserId": "system-daily-backup",
+      "actorName": "المجدول الآلي للنسخ اليومي",
+      "actorRole": "owner",
+      "details": "نسخة احتياطية يومية تلقائية [BKP-2026-001] بحجم 63 KB",
+      "severity": "success"
+    }
+  ],
   "equipmentOrders": [],
   "releaseGovernance": {
     "status": "staging_pending",
@@ -1723,5 +1803,18 @@
   },
   "coreEmployeesSeededV1": true,
   "notifications": [],
-  "weeklySchedules": []
+  "weeklySchedules": [],
+  "dynamicModules": [],
+  "dynamicModuleRecords": [],
+  "autoBackupConfig": {
+    "enabled": true,
+    "intervalHours": 24,
+    "preferredTime": "03:00",
+    "retentionCount": 14,
+    "lastRunDate": "2026-11-17",
+    "lastRunAt": "2026-11-17T14:49:12.996Z",
+    "lastBackupCode": "BKP-2026-001",
+    "nextDueAt": "2026-11-18T14:49:12.996Z"
+  },
+  "ownerPublishEpoch": 1
 }

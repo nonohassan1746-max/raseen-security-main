@@ -1073,7 +1073,11 @@ interface DatabaseSchema {
   ownerChangeLogs?: OwnerChangeLogEntry[];
   appVersions?: AppVersionRecord[];
   databaseBackups?: DatabaseBackupRecord[];
+  autoBackupConfig?: AutoBackupConfig;
+  ownerPublishEpoch?: number;
   ownerSecurityLogs?: OwnerSecurityLogRecord[];
+  dynamicModules?: DynamicModuleDefinition[];
+  dynamicModuleRecords?: DynamicModuleRecord[];
   releaseGovernance?: ReleaseGovernanceState;
   coreEmployeesSeededV1?: boolean;
   ministryGeofenceConfig?: MinistryGeofenceConfig;
@@ -1231,6 +1235,9 @@ interface ReleaseGovernanceState {
   lastRejectedAt?: string | null;
   lastRejectedBy?: string | null;
   lastRejectedReason?: string | null;
+  lastPublishedAt?: string | null;
+  lastPublishedBy?: string | null;
+  lastPublishedNote?: string | null;
   history: ReleaseReviewAuditEntry[];
 }
 
@@ -1262,6 +1269,99 @@ interface OwnerChangeLogEntry {
 type AppVersionChannel = "production" | "staging" | "hotfix" | "beta";
 type AppVersionStatus = "active" | "archived" | "planned";
 
+export type DynamicFieldType =
+  | "text"
+  | "textarea"
+  | "number"
+  | "date"
+  | "time"
+  | "select"
+  | "boolean"
+  | "employee_select";
+
+export type DynamicRole = "owner" | "manager" | "employee";
+export type DynamicSidebarPlacement = "custom" | "operations" | "safety" | "leadership" | "intelligence";
+export type DynamicModuleIcon =
+  | "Layers"
+  | "ClipboardList"
+  | "FileText"
+  | "Shield"
+  | "CheckSquare"
+  | "Database"
+  | "AlertTriangle"
+  | "Users"
+  | "Clock"
+  | "FolderPlus";
+
+export interface DynamicFieldDefinition {
+  id: string;
+  key: string;
+  label: string;
+  type: DynamicFieldType;
+  required: boolean;
+  placeholder?: string;
+  options?: string[];
+  showInTable?: boolean;
+  order: number;
+}
+
+export interface DynamicModulePermissions {
+  visibleToRoles: DynamicRole[];
+  primaryManagerOnly?: boolean;
+  allowCreateRoles: DynamicRole[];
+  allowEditRoles: DynamicRole[];
+  allowDeleteRoles: DynamicRole[];
+  employeeScope?: "all_records" | "own_records";
+}
+
+export interface DynamicModuleDefinition {
+  id: string;
+  slug: string;
+  title: string;
+  description?: string;
+  icon: DynamicModuleIcon;
+  sidebarPlacement: DynamicSidebarPlacement;
+  enabled: boolean;
+  order: number;
+  fields: DynamicFieldDefinition[];
+  permissions: DynamicModulePermissions;
+  createdAt: string;
+  updatedAt?: string;
+  createdBy: string;
+}
+
+export interface DynamicModuleRecord {
+  id: string;
+  moduleId: string;
+  code: string;
+  values: Record<string, string | number | boolean | null>;
+  createdByUserId: string;
+  createdByName: string;
+  createdByRole: DynamicRole;
+  createdAt: string;
+  updatedAt?: string;
+  updatedByName?: string;
+}
+
+export interface AutoBackupConfig {
+  enabled: boolean;
+  intervalHours: number;
+  preferredTime: string;
+  retentionCount: number;
+  lastRunDate?: string | null;
+  lastRunAt?: string | null;
+  lastBackupCode?: string | null;
+  nextDueAt?: string | null;
+}
+
+export interface AppVersionSnapshot {
+  settings: Partial<SystemSettings>;
+  branding?: OrganizationBranding | null;
+  dynamicModules: DynamicModuleDefinition[];
+  safetyBackupCode?: string | null;
+  capturedAt: string;
+}
+
 interface AppVersionRecord {
   id: string;
   version: string;
@@ -1275,6 +1375,11 @@ interface AppVersionRecord {
   releaseTime: string;
   createdAt: string;
   updatedAt?: string;
+  publishedAt?: string | null;
+  parentVersionId?: string | null;
+  rollbackCount?: number;
+  lastRolledBackAt?: string | null;
+  snapshot?: AppVersionSnapshot | null;
 }
 
 interface DatabaseBackupRecord {
@@ -1282,7 +1387,7 @@ interface DatabaseBackupRecord {
   code: string;
   label: string;
   note?: string;
-  triggerType: "manual" | "auto_pre_restore";
+  triggerType: "manual" | "auto_pre_restore" | "daily_auto" | "pre_publish";
   fileName: string;
   sizeBytes: number;
   checksumSha256: string;
@@ -1305,6 +1410,8 @@ interface DatabaseBackupRecord {
     fingerprintCorrections: number;
     circulars: number;
     unifiedNotifications: number;
+    dynamicModules?: number;
+    dynamicModuleRecords?: number;
   };
 }
 
@@ -1321,8 +1428,12 @@ interface OwnerSecurityLogRecord {
     | "backup_downloaded"
     | "backup_restored"
     | "backup_deleted"
+    | "auto_backup_config_updated"
     | "version_released"
     | "version_activated"
+    | "version_published"
+    | "version_rollback"
+    | "dynamic_module_changed"
     | "changelog_recorded";
   actorUserId?: string | null;
   actorName: string;
@@ -1901,6 +2012,7 @@ function mapApiPathToSyncResources(reqPath: string): string[] {
   if (p.startsWith("/radar")) return ["radar", "branches", "security_posts", "settings", "attendance", "notifications"];
   if (p.startsWith("/branding")) return ["branding", "settings"];
   if (p.startsWith("/system-settings")) return ["settings", "branding", "radar"];
+  if (p.startsWith("/dynamic-modules")) return ["dynamic_modules"];
   if (p.startsWith("/procedures")) {
     return ["incidents", "risks", "violations", "site_handovers", "permissions", "fingerprint_corrections", "notifications"];
   }
@@ -3323,6 +3435,14 @@ function loadDB(): DatabaseSchema {
       if (!Array.isArray(parsed.appVersions)) parsed.appVersions = [];
       if (!Array.isArray(parsed.databaseBackups)) parsed.databaseBackups = [];
       if (!Array.isArray(parsed.ownerSecurityLogs)) parsed.ownerSecurityLogs = [];
+      if (!Array.isArray(parsed.dynamicModules)) parsed.dynamicModules = [];
+      if (!Array.isArray(parsed.dynamicModuleRecords)) parsed.dynamicModuleRecords = [];
+      if (!parsed.autoBackupConfig || typeof parsed.autoBackupConfig !== "object") {
+        parsed.autoBackupConfig = getDefaultAutoBackupConfig();
+      }
+      if (typeof parsed.ownerPublishEpoch !== "number") {
+        parsed.ownerPublishEpoch = 1;
+      }
 
       let changed = false;
 
@@ -3479,6 +3599,10 @@ function loadDB(): DatabaseSchema {
   init.appVersions = [];
   init.databaseBackups = [];
   init.ownerSecurityLogs = [];
+  init.dynamicModules = [];
+  init.dynamicModuleRecords = [];
+  init.autoBackupConfig = getDefaultAutoBackupConfig();
+  init.ownerPublishEpoch = 1;
   ensureOwnerCollectionsAndEnvSeed(init);
   saveDB(init);
   return init;
@@ -3660,13 +3784,18 @@ function sanitizePermissionsList(input: unknown): ManagerPermissionKey[] {
 function getRequiredPermissionsForApiRoute(
   method: string,
   reqPath: string
-): "PUBLIC" | "PRIMARY_ONLY" | "OWNER_ONLY" | ManagerPermissionKey[] {
+): "PUBLIC" | "PRIMARY_ONLY" | "OWNER_ONLY" | "ACTIVE_USER" | ManagerPermissionKey[] {
   const upperMethod = method.toUpperCase();
   const cleanPath = reqPath.split("?")[0];
 
   // Strict isolated Owner Center API routes
   if (cleanPath === "/owner" || cleanPath.startsWith("/owner/")) {
     return "OWNER_ONLY";
+  }
+
+  // Runtime Dynamic Modules routes enforce per-module RBAC inside route handlers
+  if (cleanPath === "/dynamic-modules" || cleanPath.startsWith("/dynamic-modules/")) {
+    return "ACTIVE_USER";
   }
 
   // Whitelisted public / auth / self-profile / shared notification bell & sync endpoints
@@ -3930,6 +4059,10 @@ function rbacGuardMiddleware(
     if (!auth.ok || !auth.owner || auth.owner.id !== caller.id) {
       return res.status(403).json({ error: "جلسة المالك غير صالحة أو منتهية." });
     }
+    return next();
+  }
+
+  if (reqScope === "ACTIVE_USER") {
     return next();
   }
 
@@ -19259,6 +19392,60 @@ function appendOwnerChangeLog(
   return rec;
 }
 
+function getDefaultAutoBackupConfig(): AutoBackupConfig {
+  const nextDue = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  return {
+    enabled: true,
+    intervalHours: 24,
+    preferredTime: "03:00",
+    retentionCount: 14,
+    lastRunDate: null,
+    lastRunAt: null,
+    lastBackupCode: null,
+    nextDueAt: nextDue,
+  };
+}
+
+function captureLiveVersionSnapshot(
+  db: DatabaseSchema,
+  safetyBackupCode?: string | null
+): AppVersionSnapshot {
+  const tenants = Array.isArray(db.tenants) ? db.tenants : [];
+  const defaultBranding =
+    tenants.find((t) => t.tenantId === "raseen-default") || tenants[0] || null;
+  return {
+    settings: JSON.parse(JSON.stringify(db.settings || {})),
+    branding: defaultBranding ? JSON.parse(JSON.stringify(defaultBranding)) : null,
+    dynamicModules: JSON.parse(JSON.stringify(db.dynamicModules || [])),
+    safetyBackupCode: safetyBackupCode ?? null,
+    capturedAt: new Date().toISOString(),
+  };
+}
+
+function applyVersionSnapshot(db: DatabaseSchema, snapshot: AppVersionSnapshot): void {
+  if (!snapshot || typeof snapshot !== "object") return;
+  if (snapshot.settings && typeof snapshot.settings === "object") {
+    db.settings = {
+      ...getInitialDatabase().settings,
+      ...JSON.parse(JSON.stringify(snapshot.settings)),
+    };
+  }
+  if (snapshot.branding && typeof snapshot.branding === "object") {
+    if (!Array.isArray(db.tenants)) db.tenants = [];
+    const targetTenantId = snapshot.branding.tenantId || "raseen-default";
+    const idx = db.tenants.findIndex((t) => t.tenantId === targetTenantId);
+    const clonedBranding = JSON.parse(JSON.stringify(snapshot.branding));
+    if (idx !== -1) {
+      db.tenants[idx] = clonedBranding;
+    } else {
+      db.tenants.unshift(clonedBranding);
+    }
+  }
+  if (Array.isArray(snapshot.dynamicModules)) {
+    db.dynamicModules = JSON.parse(JSON.stringify(snapshot.dynamicModules));
+  }
+}
+
 function ensureOwnerCollectionsAndEnvSeed(db: DatabaseSchema): boolean {
   let changed = false;
 
@@ -19278,6 +19465,22 @@ function ensureOwnerCollectionsAndEnvSeed(db: DatabaseSchema): boolean {
     db.ownerSecurityLogs = [];
     changed = true;
   }
+  if (!Array.isArray(db.dynamicModules)) {
+    db.dynamicModules = [];
+    changed = true;
+  }
+  if (!Array.isArray(db.dynamicModuleRecords)) {
+    db.dynamicModuleRecords = [];
+    changed = true;
+  }
+  if (!db.autoBackupConfig || typeof db.autoBackupConfig !== "object") {
+    db.autoBackupConfig = getDefaultAutoBackupConfig();
+    changed = true;
+  }
+  if (typeof db.ownerPublishEpoch !== "number") {
+    db.ownerPublishEpoch = 1;
+    changed = true;
+  }
 
   // Seed active application version record on first initialization if empty
   if (db.appVersions.length === 0) {
@@ -19295,8 +19498,18 @@ function ensureOwnerCollectionsAndEnvSeed(db: DatabaseSchema): boolean {
       releaseDate: now.toISOString().slice(0, 10),
       releaseTime: now.toTimeString().slice(0, 5),
       createdAt: now.toISOString(),
+      publishedAt: now.toISOString(),
+      rollbackCount: 0,
+      snapshot: captureLiveVersionSnapshot(db, null),
     });
     changed = true;
+  } else {
+    // Ensure at least the active version has a baseline snapshot if missing
+    const activeVer = db.appVersions.find((v) => v.status === "active");
+    if (activeVer && !activeVer.snapshot) {
+      activeVer.snapshot = captureLiveVersionSnapshot(db, null);
+      changed = true;
+    }
   }
 
   // Seed baseline architectural modification entries if empty
@@ -19407,6 +19620,8 @@ function computeDbCounts(db: DatabaseSchema): DatabaseBackupRecord["counts"] {
     fingerprintCorrections: (db.fingerprintCorrections || []).length,
     circulars: (db.circulars || []).length,
     unifiedNotifications: (db.unifiedNotifications || []).length,
+    dynamicModules: (db.dynamicModules || []).length,
+    dynamicModuleRecords: (db.dynamicModuleRecords || []).length,
   };
 }
 
@@ -19415,7 +19630,7 @@ function createServerBackupSnapshot(
   options: {
     label: string;
     note?: string;
-    triggerType: "manual" | "auto_pre_restore";
+    triggerType: "manual" | "auto_pre_restore" | "daily_auto" | "pre_publish";
     actor: User;
   }
 ): DatabaseBackupRecord {
@@ -19452,6 +19667,89 @@ function createServerBackupSnapshot(
   if (!Array.isArray(db.databaseBackups)) db.databaseBackups = [];
   db.databaseBackups.unshift(record);
   return record;
+}
+
+function runDailyAutoBackupIfDue(
+  forceNow = false,
+  actorOverride?: User
+): { ran: boolean; backup?: DatabaseBackupRecord; autoBackupConfig: AutoBackupConfig } {
+  const db = loadDB();
+  const cfg: AutoBackupConfig = {
+    ...getDefaultAutoBackupConfig(),
+    ...(db.autoBackupConfig || {}),
+  };
+  db.autoBackupConfig = cfg;
+
+  if (!forceNow && !cfg.enabled) {
+    return { ran: false, autoBackupConfig: cfg };
+  }
+
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const lastRunMs = cfg.lastRunAt ? new Date(cfg.lastRunAt).getTime() : 0;
+  const intervalMs = Math.max(1, Number(cfg.intervalHours) || 24) * 3600 * 1000;
+
+  if (!forceNow) {
+    if (cfg.lastRunDate === today) {
+      return { ran: false, autoBackupConfig: cfg };
+    }
+    if (lastRunMs > 0 && now.getTime() - lastRunMs < intervalMs * 0.9) {
+      return { ran: false, autoBackupConfig: cfg };
+    }
+  }
+
+  const ownerUser =
+    actorOverride ||
+    db.users.find((u) => u.role === "owner" && !u.isArchived && u.status === "active") ||
+    ({
+      id: "system-daily-backup",
+      name: "المجدول الآلي للنسخ اليومي",
+      role: "owner",
+    } as User);
+
+  const backup = createServerBackupSnapshot(db, {
+    label: `نسخة احتياطية يومية تلقائية (${today})`,
+    note: forceNow
+      ? "تم التشغيل الفوري للنسخة الاحتياطية اليومية من مركز المالك"
+      : "تم الإنشاء آلياً عبر نظام النسخ الاحتياطي اليومي المجدول",
+    triggerType: "daily_auto",
+    actor: ownerUser,
+  });
+
+  cfg.lastRunDate = today;
+  cfg.lastRunAt = now.toISOString();
+  cfg.lastBackupCode = backup.code;
+  cfg.nextDueAt = new Date(now.getTime() + intervalMs).toISOString();
+  db.autoBackupConfig = cfg;
+
+  // Enforce retention count strictly for daily_auto backups only
+  const retention = Math.max(1, Math.min(90, Number(cfg.retentionCount) || 14));
+  const dailyBackups = (db.databaseBackups || []).filter((b) => b.triggerType === "daily_auto");
+  if (dailyBackups.length > retention) {
+    const toPruneIds = new Set(dailyBackups.slice(retention).map((b) => b.id));
+    db.databaseBackups = (db.databaseBackups || []).filter((b) => {
+      if (!toPruneIds.has(b.id)) return true;
+      try {
+        const fPath = path.resolve(BACKUPS_DIR, path.basename(b.fileName));
+        if (fs.existsSync(fPath)) fs.unlinkSync(fPath);
+      } catch {
+        // ignore file cleanup errors
+      }
+      return false;
+    });
+  }
+
+  appendOwnerSecurityLog(db, {
+    actionType: "backup_created",
+    actorUserId: ownerUser.id,
+    actorName: ownerUser.name,
+    actorRole: "owner",
+    details: `نسخة احتياطية يومية تلقائية [${backup.code}] بحجم ${Math.round(backup.sizeBytes / 1024)} KB`,
+    severity: "success",
+  });
+
+  saveDB(db);
+  return { ran: true, backup, autoBackupConfig: cfg };
 }
 
 function buildUnifiedActivitiesForOwner(db: DatabaseSchema): {
@@ -19530,6 +19828,40 @@ function buildUnifiedActivitiesForOwner(db: DatabaseSchema): {
       actorRole: "المالك",
       summary: `[${b.code}] ${b.label} (${b.counts.users} مستخدم، ${b.counts.attendance} حضور)`,
       severity: b.triggerType === "auto_pre_restore" ? "warning" : "success",
+    });
+  });
+
+  (db.dynamicModules || []).forEach((mod) => {
+    items.push({
+      id: `u-dynmod-${mod.id}`,
+      timestamp: mod.updatedAt || mod.createdAt,
+      date: (mod.updatedAt || mod.createdAt).slice(0, 10),
+      time: (mod.updatedAt || mod.createdAt).slice(11, 19) || "00:00:00",
+      sourceCategory: "dynamic_modules",
+      sourceLabel: "منشئ خانات التطبيق",
+      actionType: mod.enabled ? "module_enabled" : "module_disabled",
+      actorName: mod.createdBy || "مالك المنظومة",
+      actorRole: "المالك",
+      summary: `قسم ديناميكي "${mod.title}" (${mod.fields.length} حقل — الظهور: ${mod.permissions.visibleToRoles.join("، ")})`,
+      severity: "info",
+    });
+  });
+
+  (db.dynamicModuleRecords || []).slice(0, 80).forEach((rec) => {
+    const parentMod = (db.dynamicModules || []).find((m) => m.id === rec.moduleId);
+    const ts = rec.updatedAt || rec.createdAt;
+    items.push({
+      id: `u-dynrec-${rec.id}`,
+      timestamp: ts,
+      date: ts.slice(0, 10),
+      time: ts.slice(11, 19) || "00:00:00",
+      sourceCategory: "dynamic_modules",
+      sourceLabel: parentMod ? parentMod.title : "سجلات النظام الديناميكي",
+      actionType: rec.updatedAt ? "record_updated" : "record_created",
+      actorName: rec.updatedByName || rec.createdByName,
+      actorRole: rec.createdByRole === "owner" ? "المالك" : rec.createdByRole === "manager" ? "مدير" : "موظف",
+      summary: `[${rec.code}] ${rec.updatedAt ? "تحديث" : "إضافة"} سجل في ${parentMod?.title || "قسم مخصص"}`,
+      severity: "info",
     });
   });
 
@@ -19788,6 +20120,266 @@ app.post("/api/auth/owner-initialize", async (req, res) => {
   }
 });
 
+function formatVersionForApi(ver: AppVersionRecord): Omit<AppVersionRecord, "snapshot"> & { hasSnapshot: boolean } {
+  const { snapshot, ...rest } = ver;
+  return {
+    ...rest,
+    hasSnapshot: Boolean(snapshot),
+  };
+}
+
+const VALID_DYNAMIC_FIELD_TYPES: DynamicFieldType[] = [
+  "text",
+  "textarea",
+  "number",
+  "date",
+  "time",
+  "select",
+  "boolean",
+  "employee_select",
+];
+const VALID_DYNAMIC_ROLES: DynamicRole[] = ["owner", "manager", "employee"];
+const VALID_DYNAMIC_PLACEMENTS: DynamicSidebarPlacement[] = [
+  "custom",
+  "operations",
+  "safety",
+  "leadership",
+  "intelligence",
+];
+const VALID_DYNAMIC_ICONS: DynamicModuleIcon[] = [
+  "Layers",
+  "ClipboardList",
+  "FileText",
+  "Shield",
+  "CheckSquare",
+  "Database",
+  "AlertTriangle",
+  "Users",
+  "Clock",
+  "FolderPlus",
+];
+
+function sanitizeRolesArray(input: unknown, fallback: DynamicRole[]): DynamicRole[] {
+  if (!Array.isArray(input)) return fallback;
+  const out: DynamicRole[] = [];
+  for (const r of input) {
+    const val = String(r || "").trim() as DynamicRole;
+    if (VALID_DYNAMIC_ROLES.includes(val) && !out.includes(val)) {
+      out.push(val);
+    }
+  }
+  return out;
+}
+
+function sanitizeDynamicModuleSchema(
+  body: any,
+  ownerName: string,
+  existing?: DynamicModuleDefinition
+): { ok: true; module: DynamicModuleDefinition } | { ok: false; error: string } {
+  const title = String(body?.title ?? existing?.title ?? "").trim();
+  if (title.length < 2) {
+    return { ok: false, error: "يرجى إدخال اسم القسم أو الخانة (حرفان على الأقل)." };
+  }
+  const description = String(body?.description ?? existing?.description ?? "").trim();
+  const rawIcon = String(body?.icon ?? existing?.icon ?? "Layers").trim() as DynamicModuleIcon;
+  const icon: DynamicModuleIcon = VALID_DYNAMIC_ICONS.includes(rawIcon) ? rawIcon : "Layers";
+  const rawPlacement = String(
+    body?.sidebarPlacement ?? existing?.sidebarPlacement ?? "custom"
+  ).trim() as DynamicSidebarPlacement;
+  const sidebarPlacement: DynamicSidebarPlacement = VALID_DYNAMIC_PLACEMENTS.includes(rawPlacement)
+    ? rawPlacement
+    : "custom";
+  const enabled = body?.enabled !== undefined ? Boolean(body.enabled) : existing?.enabled ?? true;
+  const order =
+    typeof body?.order === "number" && Number.isFinite(body.order)
+      ? Math.max(0, Math.round(body.order))
+      : existing?.order ?? 0;
+
+  const rawFields = Array.isArray(body?.fields) ? body.fields : existing?.fields || [];
+  if (rawFields.length === 0) {
+    return { ok: false, error: "يجب إضافة حقل واحد على الأقل داخل القسم." };
+  }
+
+  const usedKeys = new Set<string>();
+  const fields: DynamicFieldDefinition[] = [];
+  for (let i = 0; i < rawFields.length; i++) {
+    const f = rawFields[i] || {};
+    const label = String(f.label || "").trim();
+    if (!label) {
+      return { ok: false, error: `الحقل رقم ${i + 1} يفتقر إلى اسم ظاهر.` };
+    }
+    const rawType = String(f.type || "text").trim() as DynamicFieldType;
+    const type: DynamicFieldType = VALID_DYNAMIC_FIELD_TYPES.includes(rawType) ? rawType : "text";
+    let key = String(f.key || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    if (!key) key = `field_${i + 1}`;
+    while (usedKeys.has(key)) {
+      key = `${key}_${i + 1}`;
+    }
+    usedKeys.add(key);
+
+    const options =
+      type === "select"
+        ? (Array.isArray(f.options)
+            ? f.options
+            : typeof f.options === "string"
+            ? f.options.split(/[\n,،]/)
+            : []
+          )
+            .map((o: any) => String(o || "").trim())
+            .filter(Boolean)
+        : undefined;
+
+    if (type === "select" && (!options || options.length === 0)) {
+      return { ok: false, error: `الحقل "${label}" من نوع قائمة منسدلة ويحتاج إلى خيار واحد على الأقل.` };
+    }
+
+    fields.push({
+      id: String(f.id || `fld-${Date.now()}-${i}`),
+      key,
+      label,
+      type,
+      required: Boolean(f.required),
+      placeholder: f.placeholder ? String(f.placeholder).trim() : "",
+      options,
+      showInTable: f.showInTable !== undefined ? Boolean(f.showInTable) : true,
+      order: i,
+    });
+  }
+
+  const rawPerms = body?.permissions || existing?.permissions || {};
+  const visibleToRoles = sanitizeRolesArray(
+    rawPerms.visibleToRoles,
+    existing?.permissions.visibleToRoles || ["owner", "manager"]
+  );
+  if (visibleToRoles.length === 0) {
+    visibleToRoles.push("owner");
+  }
+  const allowCreateRoles = sanitizeRolesArray(
+    rawPerms.allowCreateRoles,
+    existing?.permissions.allowCreateRoles || ["owner", "manager"]
+  ).filter((r) => visibleToRoles.includes(r));
+  const allowEditRoles = sanitizeRolesArray(
+    rawPerms.allowEditRoles,
+    existing?.permissions.allowEditRoles || ["owner", "manager"]
+  ).filter((r) => visibleToRoles.includes(r));
+  const allowDeleteRoles = sanitizeRolesArray(
+    rawPerms.allowDeleteRoles,
+    existing?.permissions.allowDeleteRoles || ["owner"]
+  ).filter((r) => visibleToRoles.includes(r));
+
+  const primaryManagerOnly = Boolean(rawPerms.primaryManagerOnly);
+  const employeeScope: "all_records" | "own_records" =
+    rawPerms.employeeScope === "own_records" ? "own_records" : "all_records";
+
+  const nowIso = new Date().toISOString();
+  const id = existing?.id || `dynmod-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
+  const slugBase =
+    String(body?.slug || existing?.slug || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || `section-${Date.now().toString(36)}`;
+
+  return {
+    ok: true,
+    module: {
+      id,
+      slug: slugBase,
+      title,
+      description,
+      icon,
+      sidebarPlacement,
+      enabled,
+      order,
+      fields,
+      permissions: {
+        visibleToRoles,
+        primaryManagerOnly,
+        allowCreateRoles,
+        allowEditRoles,
+        allowDeleteRoles,
+        employeeScope,
+      },
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: existing ? nowIso : undefined,
+      createdBy: existing?.createdBy || ownerName,
+    },
+  };
+}
+
+function isCallerAuthorizedForDynamicModule(
+  caller: User,
+  mod: DynamicModuleDefinition,
+  action: "view" | "create" | "edit" | "delete"
+): boolean {
+  if (!caller || caller.status !== "active" || caller.isArchived) return false;
+  const callerRole: DynamicRole =
+    caller.role === "owner" ? "owner" : caller.role === "manager" ? "manager" : "employee";
+
+  if (callerRole === "manager" && mod.permissions.primaryManagerOnly && !isPrimaryManagerUserRecord(caller)) {
+    return false;
+  }
+
+  const visible = (mod.permissions.visibleToRoles || []).includes(callerRole);
+  if (!visible) return false;
+  if (action === "view") return true;
+  if (action === "create") return (mod.permissions.allowCreateRoles || []).includes(callerRole);
+  if (action === "edit") return (mod.permissions.allowEditRoles || []).includes(callerRole);
+  if (action === "delete") return (mod.permissions.allowDeleteRoles || []).includes(callerRole);
+  return false;
+}
+
+function validateAndExtractDynamicValues(
+  fields: DynamicFieldDefinition[],
+  rawValues: Record<string, any>
+):
+  | { ok: true; values: Record<string, string | number | boolean | null> }
+  | { ok: false; error: string } {
+  const result: Record<string, string | number | boolean | null> = {};
+  const input = rawValues && typeof rawValues === "object" ? rawValues : {};
+
+  for (const field of fields) {
+    const raw = input[field.key];
+    if (field.type === "boolean") {
+      result[field.key] = Boolean(raw === true || raw === "true" || raw === 1 || raw === "1");
+      continue;
+    }
+
+    if (field.type === "number") {
+      if (raw === undefined || raw === null || String(raw).trim() === "") {
+        if (field.required) {
+          return { ok: false, error: `الحقل "${field.label}" مطلوب.` };
+        }
+        result[field.key] = null;
+        continue;
+      }
+      const num = Number(raw);
+      if (!Number.isFinite(num)) {
+        return { ok: false, error: `قيمة الحقل "${field.label}" يجب أن تكون رقماً صحيحاً.` };
+      }
+      result[field.key] = num;
+      continue;
+    }
+
+    const strVal = raw !== undefined && raw !== null ? String(raw).trim() : "";
+    if (field.required && !strVal) {
+      return { ok: false, error: `الحقل "${field.label}" مطلوب ولا يمكن تركه فارغاً.` };
+    }
+    if (field.type === "select" && strVal && Array.isArray(field.options) && field.options.length > 0) {
+      if (!field.options.includes(strVal)) {
+        return { ok: false, error: `القيمة المختارة في "${field.label}" غير مدرجة ضمن الخيارات المعتمدة.` };
+      }
+    }
+    result[field.key] = strVal || null;
+  }
+
+  return { ok: true, values: result };
+}
+
 // 3. Owner Center Dashboard Overview
 app.get("/api/owner/dashboard", (req, res) => {
   try {
@@ -19799,15 +20391,33 @@ app.get("/api/owner/dashboard", (req, res) => {
 
     const activeManagersList = db.users.filter((u) => u.role === "manager" && !u.isArchived);
     const activeEmployeesList = db.users.filter((u) => u.role === "employee" && !u.isArchived);
-    const activeVersion =
-      (db.appVersions || []).find((v) => v.status === "active") ||
-      (db.appVersions || [])[0] ||
-      null;
+    const allVersions = db.appVersions || [];
+    const activeVersionRaw =
+      allVersions.find((v) => v.status === "active") || allVersions[0] || null;
+    const previousCandidateRaw = allVersions.find(
+      (v) => activeVersionRaw && v.id !== activeVersionRaw.id
+    );
     const allActivities = buildUnifiedActivitiesForOwner(db);
     const dbSize = fs.existsSync(DB_FILE) ? fs.statSync(DB_FILE).size : 0;
+    const dynMods = db.dynamicModules || [];
+    const dynRecords = db.dynamicModuleRecords || [];
 
     res.json({
-      activeVersion,
+      activeVersion: activeVersionRaw ? formatVersionForApi(activeVersionRaw) : null,
+      previousRollbackCandidate: previousCandidateRaw
+        ? {
+            id: previousCandidateRaw.id,
+            version: previousCandidateRaw.version,
+            title: previousCandidateRaw.title,
+            releaseDate: previousCandidateRaw.releaseDate,
+            hasSnapshot: Boolean(previousCandidateRaw.snapshot),
+          }
+        : null,
+      autoBackupConfig: {
+        ...getDefaultAutoBackupConfig(),
+        ...(db.autoBackupConfig || {}),
+      },
+      ownerPublishEpoch: db.ownerPublishEpoch || 1,
       counts: {
         totalManagers: activeManagersList.length,
         activeManagers: activeManagersList.filter((m) => m.status === "active").length,
@@ -19822,12 +20432,15 @@ app.get("/api/owner/dashboard", (req, res) => {
           (db.leavePermissions || []).filter((p) => p.status === "pending").length +
           (db.fingerprintCorrections || []).filter((f) => f.status === "pending").length,
         totalChangelogs: (db.ownerChangeLogs || []).length,
-        totalVersions: (db.appVersions || []).length,
+        totalVersions: allVersions.length,
         totalBackups: (db.databaseBackups || []).length,
         totalUnifiedActivities: allActivities.length,
         unauthorizedAttemptsCount: (db.ownerSecurityLogs || []).filter(
           (l) => l.actionType === "unauthorized_owner_api_attempt" || l.actionType === "owner_login_failed"
         ).length,
+        totalDynamicModules: dynMods.length,
+        enabledDynamicModules: dynMods.filter((m) => m.enabled).length,
+        totalDynamicRecords: dynRecords.length,
       },
       latestBackup: (db.databaseBackups || [])[0] || null,
       databaseFileSizeBytes: dbSize,
@@ -19947,14 +20560,16 @@ app.delete("/api/owner/changelogs/:id", (req, res) => {
   res.json({ message: "تم حذف سجل التعديل البرمجي." });
 });
 
-// 5. App Version Management
+// 5. App Version Management (Live Same-URL Publish & Instant Rollback)
 app.get("/api/owner/versions", (req, res) => {
   const db = loadDB();
   const auth = authenticateOwnerRequest(req, db);
   if (!auth.ok) return res.status(403).json({ error: "غير مصرح بالوصول." });
+  const allVersions = (db.appVersions || []).map(formatVersionForApi);
   res.json({
-    versions: db.appVersions || [],
-    activeVersion: (db.appVersions || []).find((v) => v.status === "active") || null,
+    versions: allVersions,
+    activeVersion: allVersions.find((v) => v.status === "active") || null,
+    ownerPublishEpoch: db.ownerPublishEpoch || 1,
   });
 });
 
@@ -19971,7 +20586,8 @@ app.post("/api/owner/versions", (req, res) => {
       return res.status(400).json({ error: "رقم الإصدار وعنوان الإصدار حقول مطلوبة." });
     }
 
-    if ((db.appVersions || []).some((v) => v.version.toLowerCase() === cleanVersion.toLowerCase())) {
+    const formattedVer = cleanVersion.startsWith("v") ? cleanVersion : `v${cleanVersion}`;
+    if ((db.appVersions || []).some((v) => v.version.toLowerCase() === formattedVer.toLowerCase())) {
       return res.status(400).json({ error: "رقم هذا الإصدار مسجل مسبقاً." });
     }
 
@@ -19980,36 +20596,68 @@ app.post("/api/owner/versions", (req, res) => {
     const finalChannel: AppVersionChannel =
       channel === "staging" || channel === "hotfix" || channel === "beta" ? channel : "production";
 
+    const currentActive = (db.appVersions || []).find((v) => v.status === "active") || null;
+    let prePublishBackupCode: string | null = null;
+
     if (finalStatus === "active") {
+      const safety = createServerBackupSnapshot(db, {
+        label: `لقطة أمان قبل نشر الإصدار (${formattedVer})`,
+        note: `نسخة أمان تلقائية قبل تفعيل الإصدار ${formattedVer} على الرابط الموحد`,
+        triggerType: "pre_publish",
+        actor: auth.owner,
+      });
+      prePublishBackupCode = safety.code;
+
       (db.appVersions || []).forEach((v) => {
-        if (v.status === "active") v.status = "archived";
+        if (v.status === "active") {
+          if (!v.snapshot) v.snapshot = captureLiveVersionSnapshot(db, safety.code);
+          v.status = "archived";
+        }
       });
     }
 
     const now = new Date();
+    const nowIso = now.toISOString();
     const executor = String(releasedByName || auth.owner.name).trim() || auth.owner.name;
     const newVersion: AppVersionRecord = {
       id: `ver-${Date.now()}`,
-      version: cleanVersion.startsWith("v") ? cleanVersion : `v${cleanVersion}`,
+      version: formattedVer,
       title: cleanTitle,
       channel: finalChannel,
       status: finalStatus,
       releaseNotes: String(releaseNotes || "").trim(),
       releasedByUserId: auth.owner.id,
       releasedByName: executor,
-      releaseDate: now.toISOString().slice(0, 10),
+      releaseDate: nowIso.slice(0, 10),
       releaseTime: now.toTimeString().slice(0, 5),
-      createdAt: now.toISOString(),
+      createdAt: nowIso,
+      publishedAt: finalStatus === "active" ? nowIso : null,
+      parentVersionId: currentActive?.id || null,
+      rollbackCount: 0,
+      snapshot: captureLiveVersionSnapshot(db, prePublishBackupCode),
     };
 
     if (!Array.isArray(db.appVersions)) db.appVersions = [];
     db.appVersions.unshift(newVersion);
 
+    if (finalStatus === "active") {
+      db.ownerPublishEpoch = (db.ownerPublishEpoch || 1) + 1;
+      if (db.releaseGovernance) {
+        db.releaseGovernance.publishedVersion = newVersion.version;
+        db.releaseGovernance.holdUpdatesFromEmployees = false;
+        db.releaseGovernance.lastPublishedAt = nowIso;
+        db.releaseGovernance.lastPublishedBy = executor;
+        db.releaseGovernance.lastPublishedNote = newVersion.title;
+      }
+    }
+
     appendOwnerChangeLog(db, {
       title: `إطلاق الإصدار ${newVersion.version}: ${newVersion.title}`,
       category: "feature",
-      description: newVersion.releaseNotes || `تم اعتماد وإطلاق الإصدار ${newVersion.version} على قناة ${newVersion.channel}.`,
-      affectedModules: ["إدارة الإصدارات"],
+      description:
+        newVersion.releaseNotes ||
+        `تم اعتماد وإطلاق الإصدار ${newVersion.version} على قناة ${newVersion.channel} بنفس الرابط الثابت.`,
+      affectedModules: ["إدارة الإصدارات", "البث الفوري على نفس الرابط"],
       versionTag: newVersion.version,
       executedByUserId: auth.owner.id,
       executedByName: executor,
@@ -20017,18 +20665,286 @@ app.post("/api/owner/versions", (req, res) => {
     });
 
     appendOwnerSecurityLog(db, {
-      actionType: "version_released",
+      actionType: finalStatus === "active" ? "version_published" : "version_released",
       actorUserId: auth.owner.id,
       actorName: auth.owner.name,
       actorRole: "owner",
-      details: `إصدار نسخة جديدة ${newVersion.version} (${newVersion.status}) بواسطة ${executor}`,
+      details: `إصدار نسخة جديدة ${newVersion.version} (${newVersion.status}) بواسطة ${executor}${
+        finalStatus === "active" ? " وبثها حياً على الرابط الموحد" : ""
+      }`,
       severity: "success",
     });
 
     saveDB(db);
-    res.status(201).json({ message: "تم حفظ وإصدار النسخة الجديدة بنجاح.", version: newVersion });
+    if (finalStatus === "active") {
+      emitSyncUpdate(["settings", "branding", "dynamic_modules", "*"], "POST", "/api/owner/versions");
+    }
+    res.status(201).json({
+      message:
+        finalStatus === "active"
+          ? `تم نشر الإصدار ${newVersion.version} وتحديث النظام لجميع المستخدمين على نفس الرابط.`
+          : "تم حفظ الإصدار بنجاح.",
+      version: formatVersionForApi(newVersion),
+    });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "تعذر إنشاء الإصدار." });
+  }
+});
+
+app.post("/api/owner/versions/:id/publish", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+    const ver = (db.appVersions || []).find((v) => v.id === req.params.id);
+    if (!ver) return res.status(404).json({ error: "الإصدار غير موجود." });
+
+    const nowIso = new Date().toISOString();
+    const safety = createServerBackupSnapshot(db, {
+      label: `لقطة أمان قبل التحديث المباشر (${ver.version})`,
+      note: `حفظ تلقائي قبل دفع الإصدار ${ver.version} لجميع المستخدمين عبر الرابط الثابت`,
+      triggerType: "pre_publish",
+      actor: auth.owner,
+    });
+
+    if (ver.snapshot && req.body?.applySnapshot !== false && ver.status !== "active") {
+      applyVersionSnapshot(db, ver.snapshot);
+    } else {
+      ver.snapshot = captureLiveVersionSnapshot(db, safety.code);
+    }
+
+    (db.appVersions || []).forEach((v) => {
+      if (v.id !== ver.id && v.status === "active") {
+        if (!v.snapshot) v.snapshot = captureLiveVersionSnapshot(db, safety.code);
+        v.status = "archived";
+      }
+    });
+
+    ver.status = "active";
+    ver.publishedAt = nowIso;
+    ver.updatedAt = nowIso;
+    db.ownerPublishEpoch = (db.ownerPublishEpoch || 1) + 1;
+
+    if (db.releaseGovernance) {
+      db.releaseGovernance.publishedVersion = ver.version;
+      db.releaseGovernance.holdUpdatesFromEmployees = false;
+      db.releaseGovernance.lastPublishedAt = nowIso;
+      db.releaseGovernance.lastPublishedBy = auth.owner.name;
+      db.releaseGovernance.lastPublishedNote = `تحديث فوري على نفس الرابط (${ver.version})`;
+    }
+
+    appendOwnerChangeLog(db, {
+      title: `نشر وتحديث فوري على نفس الرابط (${ver.version})`,
+      category: "feature",
+      description: `تم بث التحديثات والإضافات الخاصة بالإصدار ${ver.version} لجميع المستخدمين تلقائياً مع بقاء رابط التطبيق ثابتاً دون تغيير (نسخة أمان: ${safety.code}).`,
+      affectedModules: ["نظام التحديث على نفس الرابط", "dynamic_modules", "settings"],
+      versionTag: ver.version,
+      executedByUserId: auth.owner.id,
+      executedByName: auth.owner.name,
+      source: "auto_system",
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "version_published",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `نشر وبث الإصدار ${ver.version} حياً لجميع المستخدمين على نفس الرابط (أمان: ${safety.code}).`,
+      severity: "success",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["settings", "branding", "dynamic_modules", "*"], "POST", "/api/owner/versions/publish");
+
+    res.json({
+      message: `تم تحديث ونشر الإصدار ${ver.version} لجميع المستخدمين فوراً مع بقاء الرابط ثابتاً (لقطة الأمان: ${safety.code}).`,
+      version: formatVersionForApi(ver),
+      safetyBackupCode: safety.code,
+      ownerPublishEpoch: db.ownerPublishEpoch,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تنفيذ النشر المباشر." });
+  }
+});
+
+function executeInstantVersionRollback(
+  db: DatabaseSchema,
+  targetVersion: AppVersionRecord,
+  owner: User,
+  restoreDatabaseBackup: boolean
+): {
+  targetVersion: AppVersionRecord;
+  safetyBackup: DatabaseBackupRecord;
+  databaseBackupRestoredCode: string | null;
+} {
+  const nowIso = new Date().toISOString();
+  const currentActive = (db.appVersions || []).find((v) => v.status === "active") || null;
+
+  const safetyBackup = createServerBackupSnapshot(db, {
+    label: `لقطة أمان تلقائية قبل الاستعادة الفورية إلى (${targetVersion.version})`,
+    note: `لقطة محفوظة قبل التراجع الفوري من ${currentActive?.version || "الحالي"} إلى ${targetVersion.version}`,
+    triggerType: "auto_pre_restore",
+    actor: owner,
+  });
+
+  if (targetVersion.snapshot) {
+    applyVersionSnapshot(db, targetVersion.snapshot);
+  }
+
+  let databaseBackupRestoredCode: string | null = null;
+  if (restoreDatabaseBackup && targetVersion.snapshot?.safetyBackupCode) {
+    const linkedBackup = (db.databaseBackups || []).find(
+      (b) => b.code === targetVersion.snapshot?.safetyBackupCode
+    );
+    if (linkedBackup) {
+      const fPath = path.resolve(BACKUPS_DIR, path.basename(linkedBackup.fileName));
+      if (fs.existsSync(fPath)) {
+        try {
+          const parsedSnap = JSON.parse(fs.readFileSync(fPath, "utf-8"));
+          if (parsedSnap && Array.isArray(parsedSnap.users)) {
+            const preservedOwners = db.users.filter((u) => u.role === "owner" && !u.isArchived);
+            const nonOwners = parsedSnap.users.filter((u: any) => u && u.role !== "owner");
+            db.users = [...preservedOwners, ...nonOwners];
+            if (Array.isArray(parsedSnap.shifts)) db.shifts = parsedSnap.shifts;
+            if (Array.isArray(parsedSnap.attendance)) db.attendance = parsedSnap.attendance;
+            if (Array.isArray(parsedSnap.incidents)) db.incidents = parsedSnap.incidents;
+            if (Array.isArray(parsedSnap.violations)) db.violations = parsedSnap.violations;
+            if (Array.isArray(parsedSnap.risks)) db.risks = parsedSnap.risks;
+            if (Array.isArray(parsedSnap.equipment)) db.equipment = parsedSnap.equipment;
+            if (Array.isArray(parsedSnap.fireExtinguishers))
+              db.fireExtinguishers = parsedSnap.fireExtinguishers;
+            if (Array.isArray(parsedSnap.leavePermissions))
+              db.leavePermissions = parsedSnap.leavePermissions;
+            if (Array.isArray(parsedSnap.fingerprintCorrections))
+              db.fingerprintCorrections = parsedSnap.fingerprintCorrections;
+            if (Array.isArray(parsedSnap.circulars)) db.circulars = parsedSnap.circulars;
+            if (Array.isArray(parsedSnap.siteHandovers)) db.siteHandovers = parsedSnap.siteHandovers;
+            if (Array.isArray(parsedSnap.dynamicModuleRecords))
+              db.dynamicModuleRecords = parsedSnap.dynamicModuleRecords;
+            databaseBackupRestoredCode = linkedBackup.code;
+          }
+        } catch {
+          // fallback to version config snapshot only if backup file unreadable
+        }
+      }
+    }
+  }
+
+  (db.appVersions || []).forEach((v) => {
+    if (v.id !== targetVersion.id && v.status === "active") {
+      if (!v.snapshot) v.snapshot = captureLiveVersionSnapshot(db, safetyBackup.code);
+      v.status = "archived";
+    }
+  });
+
+  targetVersion.status = "active";
+  targetVersion.parentVersionId = currentActive?.id || targetVersion.parentVersionId || null;
+  targetVersion.rollbackCount = (targetVersion.rollbackCount || 0) + 1;
+  targetVersion.lastRolledBackAt = nowIso;
+  targetVersion.updatedAt = nowIso;
+
+  db.ownerPublishEpoch = (db.ownerPublishEpoch || 1) + 1;
+  if (db.releaseGovernance) {
+    db.releaseGovernance.publishedVersion = targetVersion.version;
+    db.releaseGovernance.holdUpdatesFromEmployees = false;
+    db.releaseGovernance.lastPublishedAt = nowIso;
+    db.releaseGovernance.lastPublishedBy = owner.name;
+    db.releaseGovernance.lastPublishedNote = `استعادة فورية إلى ${targetVersion.version}`;
+  }
+
+  appendOwnerChangeLog(db, {
+    title: `استعادة فورية إلى الإصدار ${targetVersion.version}`,
+    category: "security",
+    description: `تم التراجع الفوري على نفس الرابط من ${currentActive?.version || "الحالي"} إلى ${targetVersion.version} (نسخة أمان: ${safetyBackup.code}${
+      databaseBackupRestoredCode ? ` — مع استعادة قاعدة البيانات: ${databaseBackupRestoredCode}` : ""
+    }).`,
+    affectedModules: ["الاستعادة الفورية", "settings", "dynamic_modules"],
+    versionTag: targetVersion.version,
+    executedByUserId: owner.id,
+    executedByName: owner.name,
+    source: "auto_system",
+  });
+
+  appendOwnerSecurityLog(db, {
+    actionType: "version_rollback",
+    actorUserId: owner.id,
+    actorName: owner.name,
+    actorRole: "owner",
+    details: `تنفيذ استعادة فورية للإصدار ${targetVersion.version} عبر نفس الرابط (أمان: ${safetyBackup.code}).`,
+    severity: "warning",
+  });
+
+  saveDB(db);
+  emitSyncUpdate(["settings", "branding", "dynamic_modules", "*"], "POST", "/api/owner/versions/rollback");
+
+  return {
+    targetVersion,
+    safetyBackup,
+    databaseBackupRestoredCode,
+  };
+}
+
+app.post("/api/owner/versions/rollback-previous", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const allVersions = db.appVersions || [];
+    const activeVer = allVersions.find((v) => v.status === "active") || null;
+    const candidate =
+      (activeVer?.parentVersionId
+        ? allVersions.find((v) => v.id === activeVer.parentVersionId && v.id !== activeVer.id)
+        : null) || allVersions.find((v) => !activeVer || v.id !== activeVer.id);
+
+    if (!candidate) {
+      return res.status(400).json({ error: "لا يوجد إصدار سابق محفوظ للاستعادة الفورية." });
+    }
+
+    const result = executeInstantVersionRollback(
+      db,
+      candidate,
+      auth.owner,
+      Boolean(req.body?.restoreDatabaseBackup)
+    );
+
+    res.json({
+      message: `تمت الاستعادة الفورية إلى الإصدار السابق ${result.targetVersion.version} على نفس الرابط بنجاح (نسخة الأمان: ${result.safetyBackup.code}).`,
+      version: formatVersionForApi(result.targetVersion),
+      safetyBackup: result.safetyBackup,
+      databaseBackupRestoredCode: result.databaseBackupRestoredCode,
+      ownerPublishEpoch: db.ownerPublishEpoch,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تنفيذ الاستعادة الفورية." });
+  }
+});
+
+app.post("/api/owner/versions/:id/rollback", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const target = (db.appVersions || []).find((v) => v.id === req.params.id);
+    if (!target) return res.status(404).json({ error: "الإصدار المطلوب غير موجود." });
+
+    const result = executeInstantVersionRollback(
+      db,
+      target,
+      auth.owner,
+      Boolean(req.body?.restoreDatabaseBackup)
+    );
+
+    res.json({
+      message: `تمت الاستعادة الفورية إلى الإصدار ${result.targetVersion.version} وتحديث جميع الأجهزة على نفس الرابط.`,
+      version: formatVersionForApi(result.targetVersion),
+      safetyBackup: result.safetyBackup,
+      databaseBackupRestoredCode: result.databaseBackupRestoredCode,
+      ownerPublishEpoch: db.ownerPublishEpoch,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تنفيذ الاستعادة الفورية." });
   }
 });
 
@@ -20042,16 +20958,21 @@ app.patch("/api/owner/versions/:id", (req, res) => {
 
     const { status, releaseNotes, title, channel } = req.body || {};
     if (status === "active") {
+      if (ver.snapshot) {
+        applyVersionSnapshot(db, ver.snapshot);
+      }
       (db.appVersions || []).forEach((v) => {
         if (v.id !== ver.id && v.status === "active") v.status = "archived";
       });
       ver.status = "active";
+      ver.publishedAt = new Date().toISOString();
+      db.ownerPublishEpoch = (db.ownerPublishEpoch || 1) + 1;
       appendOwnerSecurityLog(db, {
         actionType: "version_activated",
         actorUserId: auth.owner.id,
         actorName: auth.owner.name,
         actorRole: "owner",
-        details: `تفعيل الإصدار ${ver.version} ليصبح الإصدار النشط الرئيسي.`,
+        details: `تفعيل الإصدار ${ver.version} ليصبح الإصدار النشط الرئيسي على الرابط الموحد.`,
         severity: "info",
       });
     } else if (status === "archived" || status === "planned") {
@@ -20066,18 +20987,101 @@ app.patch("/api/owner/versions/:id", (req, res) => {
     ver.updatedAt = new Date().toISOString();
 
     saveDB(db);
-    res.json({ message: "تم تحديث بيانات الإصدار بنجاح.", version: ver });
+    if (status === "active") {
+      emitSyncUpdate(["settings", "branding", "dynamic_modules", "*"], "PATCH", "/api/owner/versions");
+    }
+    res.json({ message: "تم تحديث بيانات الإصدار بنجاح.", version: formatVersionForApi(ver) });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "تعذر تحديث الإصدار." });
   }
 });
 
-// 6. Backup & Restore System
+// 6. Backup & Restore System (Manual + Daily Auto Scheduler)
 app.get("/api/owner/backups", (req, res) => {
   const db = loadDB();
   const auth = authenticateOwnerRequest(req, db);
   if (!auth.ok) return res.status(403).json({ error: "غير مصرح بالوصول." });
-  res.json({ backups: db.databaseBackups || [] });
+  res.json({
+    backups: db.databaseBackups || [],
+    autoBackupConfig: {
+      ...getDefaultAutoBackupConfig(),
+      ...(db.autoBackupConfig || {}),
+    },
+  });
+});
+
+app.put("/api/owner/backups/schedule", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const current = {
+      ...getDefaultAutoBackupConfig(),
+      ...(db.autoBackupConfig || {}),
+    };
+    const enabled = req.body?.enabled !== undefined ? Boolean(req.body.enabled) : current.enabled;
+    const retentionCount =
+      req.body?.retentionCount !== undefined
+        ? Math.max(1, Math.min(90, Number(req.body.retentionCount) || 14))
+        : current.retentionCount;
+    const intervalHours =
+      req.body?.intervalHours !== undefined
+        ? Math.max(1, Math.min(168, Number(req.body.intervalHours) || 24))
+        : current.intervalHours;
+    const preferredTimeRaw = String(req.body?.preferredTime || current.preferredTime || "03:00").trim();
+    const preferredTime = /^\d{2}:\d{2}$/.test(preferredTimeRaw) ? preferredTimeRaw : "03:00";
+
+    const nextCfg: AutoBackupConfig = {
+      ...current,
+      enabled,
+      retentionCount,
+      intervalHours,
+      preferredTime,
+      nextDueAt: enabled
+        ? new Date(Date.now() + intervalHours * 3600 * 1000).toISOString()
+        : null,
+    };
+    db.autoBackupConfig = nextCfg;
+
+    appendOwnerSecurityLog(db, {
+      actionType: "auto_backup_config_updated",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `تحديث جدولة النسخ الاحتياطي التلقائي اليومي: ${
+        enabled ? "مفعّل" : "متوقف"
+      } (الاحتفاظ بـ ${retentionCount} نسخة يومية، كل ${intervalHours} ساعة).`,
+      severity: "info",
+    });
+
+    saveDB(db);
+    res.json({
+      message: "تم حفظ إعدادات النسخ الاحتياطي التلقائي اليومي بنجاح.",
+      autoBackupConfig: nextCfg,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ إعدادات النسخ التلقائي." });
+  }
+});
+
+app.post("/api/owner/backups/run-daily-now", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const result = runDailyAutoBackupIfDue(true, auth.owner);
+    const updatedDb = loadDB();
+    res.status(201).json({
+      message: `تم تنفيذ وحفظ النسخة الاحتياطية اليومية [${result.backup?.code}] بنجاح.`,
+      backup: result.backup,
+      backups: updatedDb.databaseBackups || [],
+      autoBackupConfig: result.autoBackupConfig,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تشغيل النسخ الاحتياطي اليومي الآن." });
+  }
 });
 
 app.post("/api/owner/backups", (req, res) => {
@@ -20188,6 +21192,9 @@ function executeSafeDatabaseRestore(
       Array.isArray(parsedSnapshot.ownerChangeLogs) && parsedSnapshot.ownerChangeLogs.length > 0
         ? parsedSnapshot.ownerChangeLogs
         : preservedChangeLogs,
+    autoBackupConfig:
+      parsedSnapshot.autoBackupConfig || currentDb.autoBackupConfig || getDefaultAutoBackupConfig(),
+    ownerPublishEpoch: (currentDb.ownerPublishEpoch || 1) + 1,
   };
 
   if (!Array.isArray(nextDb.appVersions) || nextDb.appVersions.length === 0) {
@@ -20215,6 +21222,7 @@ function executeSafeDatabaseRestore(
   });
 
   saveDB(nextDb);
+  emitSyncUpdate(["*"], "POST", "/api/owner/backups/restore");
   return { safetyBackup, restoredCounts: computeDbCounts(nextDb) };
 }
 
@@ -20303,6 +21311,160 @@ app.delete("/api/owner/backups/:id", (req, res) => {
     res.json({ message: "تم حذف النسخة الاحتياطية بنجاح." });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "تعذر حذف النسخة الاحتياطية." });
+  }
+});
+
+// 6B. Owner Dynamic Builder APIs (Protected by OWNER_ONLY + HMAC)
+app.get("/api/owner/dynamic-modules", (req, res) => {
+  const db = loadDB();
+  const auth = authenticateOwnerRequest(req, db);
+  if (!auth.ok) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+  const records = db.dynamicModuleRecords || [];
+  const modules = (db.dynamicModules || [])
+    .map((m) => ({
+      ...m,
+      recordsCount: records.filter((r) => r.moduleId === m.id).length,
+    }))
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+
+  res.json({ modules });
+});
+
+app.post("/api/owner/dynamic-modules", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const parsed = sanitizeDynamicModuleSchema(req.body, auth.owner.name);
+    if (!parsed.ok) {
+      return res.status(400).json({ error: (parsed as { ok: false; error: string }).error });
+    }
+
+    if (!Array.isArray(db.dynamicModules)) db.dynamicModules = [];
+    if (req.body?.order === undefined) {
+      parsed.module.order = db.dynamicModules.length;
+    }
+    db.dynamicModules.push(parsed.module);
+
+    appendOwnerChangeLog(db, {
+      title: `إنشاء قسم ديناميكي جديد: ${parsed.module.title}`,
+      category: "feature",
+      description: `إضافة قسم مخصص (${parsed.module.fields.length} حقل) بصلاحيات ظهور [${parsed.module.permissions.visibleToRoles.join("، ")}] ومزامنته تلقائياً مع المستخدمين المصرح لهم.`,
+      affectedModules: ["منشئ خانات التطبيق", "dynamicModules"],
+      versionTag: (db.appVersions || []).find((v) => v.status === "active")?.version || null,
+      executedByUserId: auth.owner.id,
+      executedByName: auth.owner.name,
+      source: "auto_system",
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "dynamic_module_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `إنشاء القسم الديناميكي "${parsed.module.title}" (${parsed.module.fields.length} حقل).`,
+      severity: "success",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dynamic_modules", "settings"], "POST", "/api/owner/dynamic-modules");
+
+    res.status(201).json({
+      message: `تم إنشاء القسم "${parsed.module.title}" وحفظه في قاعدة البيانات ومزامنته للمستخدمين المصرح لهم.`,
+      module: { ...parsed.module, recordsCount: 0 },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إنشاء القسم الديناميكي." });
+  }
+});
+
+app.put("/api/owner/dynamic-modules/:id", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const idx = (db.dynamicModules || []).findIndex((m) => m.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: "القسم المخصص غير موجود." });
+
+    const existing = db.dynamicModules![idx];
+    const parsed = sanitizeDynamicModuleSchema(req.body, auth.owner.name, existing);
+    if (!parsed.ok) {
+      return res.status(400).json({ error: (parsed as { ok: false; error: string }).error });
+    }
+
+    db.dynamicModules![idx] = parsed.module;
+
+    appendOwnerChangeLog(db, {
+      title: `تحديث قسم ديناميكي: ${parsed.module.title}`,
+      category: "enhancement",
+      description: `تعديل حقول أو صلاحيات القسم "${parsed.module.title}" (${parsed.module.enabled ? "مفعّل" : "معطّل"} — ${parsed.module.fields.length} حقل).`,
+      affectedModules: ["منشئ خانات التطبيق", "dynamicModules"],
+      versionTag: (db.appVersions || []).find((v) => v.status === "active")?.version || null,
+      executedByUserId: auth.owner.id,
+      executedByName: auth.owner.name,
+      source: "auto_system",
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "dynamic_module_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `تعديل القسم الديناميكي "${parsed.module.title}" (${parsed.module.enabled ? "نشط" : "موقف"}).`,
+      severity: "info",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dynamic_modules", "settings"], "PUT", "/api/owner/dynamic-modules");
+
+    const recordsCount = (db.dynamicModuleRecords || []).filter(
+      (r) => r.moduleId === parsed.module.id
+    ).length;
+
+    res.json({
+      message: `تم تحديث القسم "${parsed.module.title}" ومزامنته فوراً.`,
+      module: { ...parsed.module, recordsCount },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث القسم الديناميكي." });
+  }
+});
+
+app.delete("/api/owner/dynamic-modules/:id", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const target = (db.dynamicModules || []).find((m) => m.id === req.params.id);
+    if (!target) return res.status(404).json({ error: "القسم المخصص غير موجود." });
+
+    db.dynamicModules = (db.dynamicModules || []).filter((m) => m.id !== req.params.id);
+    const removedRecords = (db.dynamicModuleRecords || []).filter(
+      (r) => r.moduleId === req.params.id
+    ).length;
+    db.dynamicModuleRecords = (db.dynamicModuleRecords || []).filter(
+      (r) => r.moduleId !== req.params.id
+    );
+
+    appendOwnerSecurityLog(db, {
+      actionType: "dynamic_module_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `حذف القسم الديناميكي "${target.title}" مع ${removedRecords} سجل مرتبط.`,
+      severity: "warning",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dynamic_modules", "settings"], "DELETE", "/api/owner/dynamic-modules");
+
+    res.json({ message: `تم حذف القسم "${target.title}" وسجلاته المرتبطة.` });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حذف القسم الديناميكي." });
   }
 });
 
@@ -20445,6 +21607,195 @@ app.put("/api/owner/profile", async (req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "تعذر تحديث بيانات المالك." });
+  }
+});
+
+// -------------------------------------------------------------
+// Runtime Dynamic Modules & Records APIs (Strictly Per-Role RBAC)
+// -------------------------------------------------------------
+function resolveActiveDynamicCaller(req: express.Request, db: DatabaseSchema): User | null {
+  const userId = String(req.headers["x-user-id"] || "").trim();
+  if (!userId) return null;
+  const user = db.users.find((u) => u.id === userId && !u.isArchived && u.status === "active");
+  if (!user) return null;
+  if (user.role === "owner") {
+    const ownerAuth = authenticateOwnerRequest(req, db);
+    if (!ownerAuth.ok || !ownerAuth.owner || ownerAuth.owner.id !== user.id) return null;
+  }
+  return user;
+}
+
+app.get("/api/dynamic-modules", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveDynamicCaller(req, db);
+    if (!caller) {
+      return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+    }
+    const records = db.dynamicModuleRecords || [];
+    const authorizedModules = (db.dynamicModules || [])
+      .filter((m) => m.enabled && isCallerAuthorizedForDynamicModule(caller, m, "view"))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+      .map((m) => ({
+        ...m,
+        recordsCount: records.filter((r) => r.moduleId === m.id).length,
+      }));
+
+    res.json({ modules: authorizedModules, ownerPublishEpoch: db.ownerPublishEpoch || 1 });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر جلب الأقسام الديناميكية." });
+  }
+});
+
+app.get("/api/dynamic-modules/:moduleId/records", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveDynamicCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    const mod = (db.dynamicModules || []).find((m) => m.id === req.params.moduleId && m.enabled);
+    if (!mod) return res.status(404).json({ error: "القسم غير موجود أو معطّل." });
+    if (!isCallerAuthorizedForDynamicModule(caller, mod, "view")) {
+      return res.status(403).json({ error: "لا تملك صلاحية عرض سجلات هذا القسم." });
+    }
+
+    let records = (db.dynamicModuleRecords || []).filter((r) => r.moduleId === mod.id);
+    if (caller.role === "employee" && mod.permissions.employeeScope === "own_records") {
+      records = records.filter((r) => r.createdByUserId === caller.id);
+    }
+    records = [...records].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    res.json({ module: mod, records });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر جلب سجلات القسم." });
+  }
+});
+
+app.post("/api/dynamic-modules/:moduleId/records", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveDynamicCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    const mod = (db.dynamicModules || []).find((m) => m.id === req.params.moduleId && m.enabled);
+    if (!mod) return res.status(404).json({ error: "القسم غير موجود أو معطّل." });
+    if (!isCallerAuthorizedForDynamicModule(caller, mod, "create")) {
+      return res.status(403).json({ error: "لا تملك صلاحية إضافة سجلات في هذا القسم." });
+    }
+
+    const validated = validateAndExtractDynamicValues(mod.fields, req.body?.values || req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ error: (validated as { ok: false; error: string }).error });
+    }
+
+    if (!Array.isArray(db.dynamicModuleRecords)) db.dynamicModuleRecords = [];
+    const seq =
+      db.dynamicModuleRecords.filter((r) => r.moduleId === mod.id).length + 1;
+    const nowIso = new Date().toISOString();
+    const callerRole: DynamicRole =
+      caller.role === "owner" ? "owner" : caller.role === "manager" ? "manager" : "employee";
+
+    const rec: DynamicModuleRecord = {
+      id: `dynrec-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      moduleId: mod.id,
+      code: `DYN-${String(seq).padStart(4, "0")}`,
+      values: validated.values,
+      createdByUserId: caller.id,
+      createdByName: caller.name,
+      createdByRole: callerRole,
+      createdAt: nowIso,
+    };
+
+    db.dynamicModuleRecords.unshift(rec);
+    saveDB(db);
+    emitSyncUpdate(["dynamic_modules"], "POST", "/api/dynamic-modules/records");
+
+    res.status(201).json({ message: "تم حفظ السجل الجديد بنجاح.", record: rec });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إضافة السجل." });
+  }
+});
+
+app.put("/api/dynamic-modules/:moduleId/records/:recordId", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveDynamicCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    const mod = (db.dynamicModules || []).find((m) => m.id === req.params.moduleId && m.enabled);
+    if (!mod) return res.status(404).json({ error: "القسم غير موجود أو معطّل." });
+    if (!isCallerAuthorizedForDynamicModule(caller, mod, "edit")) {
+      return res.status(403).json({ error: "لا تملك صلاحية تعديل السجلات في هذا القسم." });
+    }
+
+    const rec = (db.dynamicModuleRecords || []).find(
+      (r) => r.id === req.params.recordId && r.moduleId === mod.id
+    );
+    if (!rec) return res.status(404).json({ error: "السجل غير موجود." });
+
+    if (
+      caller.role === "employee" &&
+      mod.permissions.employeeScope === "own_records" &&
+      rec.createdByUserId !== caller.id
+    ) {
+      return res.status(403).json({ error: "لا يمكنك تعديل سجلات أنشأها مستخدم آخر." });
+    }
+
+    const validated = validateAndExtractDynamicValues(mod.fields, req.body?.values || req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ error: (validated as { ok: false; error: string }).error });
+    }
+
+    rec.values = validated.values;
+    rec.updatedAt = new Date().toISOString();
+    rec.updatedByName = caller.name;
+
+    saveDB(db);
+    emitSyncUpdate(["dynamic_modules"], "PUT", "/api/dynamic-modules/records");
+
+    res.json({ message: "تم تحديث السجل بنجاح.", record: rec });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث السجل." });
+  }
+});
+
+app.delete("/api/dynamic-modules/:moduleId/records/:recordId", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveDynamicCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    const mod = (db.dynamicModules || []).find((m) => m.id === req.params.moduleId && m.enabled);
+    if (!mod) return res.status(404).json({ error: "القسم غير موجود أو معطّل." });
+    if (!isCallerAuthorizedForDynamicModule(caller, mod, "delete")) {
+      return res.status(403).json({ error: "لا تملك صلاحية حذف السجلات في هذا القسم." });
+    }
+
+    const rec = (db.dynamicModuleRecords || []).find(
+      (r) => r.id === req.params.recordId && r.moduleId === mod.id
+    );
+    if (!rec) return res.status(404).json({ error: "السجل غير موجود." });
+
+    if (
+      caller.role === "employee" &&
+      mod.permissions.employeeScope === "own_records" &&
+      rec.createdByUserId !== caller.id
+    ) {
+      return res.status(403).json({ error: "لا يمكنك حذف سجلات أنشأها مستخدم آخر." });
+    }
+
+    db.dynamicModuleRecords = (db.dynamicModuleRecords || []).filter(
+      (r) => !(r.id === req.params.recordId && r.moduleId === mod.id)
+    );
+
+    saveDB(db);
+    emitSyncUpdate(["dynamic_modules"], "DELETE", "/api/dynamic-modules/records");
+
+    res.json({ message: "تم حذف السجل بنجاح." });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حذف السجل." });
   }
 });
 
@@ -22934,6 +24285,19 @@ async function startServer() {
 
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`منظومة الأمن والسلامة - الخادم يعمل على http://0.0.0.0:${PORT}`);
+    // Run daily auto-backup scheduler on startup and check hourly
+    try {
+      runDailyAutoBackupIfDue(false);
+    } catch {
+      // ignore startup auto-backup errors
+    }
+    setInterval(() => {
+      try {
+        runDailyAutoBackupIfDue(false);
+      } catch {
+        // ignore periodic auto-backup errors
+      }
+    }, 60 * 60 * 1000);
   });
 }
 

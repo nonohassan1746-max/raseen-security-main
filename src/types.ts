@@ -1687,6 +1687,100 @@ export interface OwnerChangeLogEntry {
 export type AppVersionChannel = "production" | "staging" | "hotfix" | "beta";
 export type AppVersionStatus = "active" | "archived" | "planned";
 
+export type DynamicFieldType =
+  | "text"
+  | "textarea"
+  | "number"
+  | "date"
+  | "time"
+  | "select"
+  | "boolean"
+  | "employee_select";
+
+export type DynamicRole = "owner" | "manager" | "employee";
+export type DynamicSidebarPlacement = "custom" | "operations" | "safety" | "leadership" | "intelligence";
+export type DynamicModuleIcon =
+  | "Layers"
+  | "ClipboardList"
+  | "FileText"
+  | "Shield"
+  | "CheckSquare"
+  | "Database"
+  | "AlertTriangle"
+  | "Users"
+  | "Clock"
+  | "FolderPlus";
+
+export interface DynamicFieldDefinition {
+  id: string;
+  key: string;
+  label: string;
+  type: DynamicFieldType;
+  required: boolean;
+  placeholder?: string;
+  options?: string[];
+  showInTable?: boolean;
+  order: number;
+}
+
+export interface DynamicModulePermissions {
+  visibleToRoles: DynamicRole[];
+  primaryManagerOnly?: boolean;
+  allowCreateRoles: DynamicRole[];
+  allowEditRoles: DynamicRole[];
+  allowDeleteRoles: DynamicRole[];
+  employeeScope?: "all_records" | "own_records";
+}
+
+export interface DynamicModuleDefinition {
+  id: string;
+  slug: string;
+  title: string;
+  description?: string;
+  icon: DynamicModuleIcon;
+  sidebarPlacement: DynamicSidebarPlacement;
+  enabled: boolean;
+  order: number;
+  fields: DynamicFieldDefinition[];
+  permissions: DynamicModulePermissions;
+  recordsCount?: number;
+  createdAt: string;
+  updatedAt?: string;
+  createdBy: string;
+}
+
+export interface DynamicModuleRecord {
+  id: string;
+  moduleId: string;
+  code: string;
+  values: Record<string, string | number | boolean | null>;
+  createdByUserId: string;
+  createdByName: string;
+  createdByRole: DynamicRole;
+  createdAt: string;
+  updatedAt?: string;
+  updatedByName?: string;
+}
+
+export interface AutoBackupConfig {
+  enabled: boolean;
+  intervalHours: number;
+  preferredTime: string;
+  retentionCount: number;
+  lastRunDate?: string | null;
+  lastRunAt?: string | null;
+  lastBackupCode?: string | null;
+  nextDueAt?: string | null;
+}
+
+export interface AppVersionSnapshot {
+  settings: Partial<AppSettings> & Record<string, any>;
+  branding?: OrganizationBranding | null;
+  dynamicModules: DynamicModuleDefinition[];
+  safetyBackupCode?: string | null;
+  capturedAt: string;
+}
+
 export interface AppVersionRecord {
   id: string;
   version: string;
@@ -1700,6 +1794,12 @@ export interface AppVersionRecord {
   releaseTime: string;
   createdAt: string;
   updatedAt?: string;
+  publishedAt?: string | null;
+  parentVersionId?: string | null;
+  rollbackCount?: number;
+  lastRolledBackAt?: string | null;
+  hasSnapshot?: boolean;
+  snapshot?: AppVersionSnapshot | null;
 }
 
 export interface DatabaseBackupRecord {
@@ -1707,7 +1807,7 @@ export interface DatabaseBackupRecord {
   code: string;
   label: string;
   note?: string;
-  triggerType: "manual" | "auto_pre_restore";
+  triggerType: "manual" | "auto_pre_restore" | "daily_auto" | "pre_publish";
   fileName: string;
   sizeBytes: number;
   checksumSha256: string;
@@ -1730,6 +1830,8 @@ export interface DatabaseBackupRecord {
     fingerprintCorrections: number;
     circulars: number;
     unifiedNotifications: number;
+    dynamicModules?: number;
+    dynamicModuleRecords?: number;
   };
 }
 
@@ -1746,8 +1848,12 @@ export interface OwnerSecurityLogRecord {
     | "backup_downloaded"
     | "backup_restored"
     | "backup_deleted"
+    | "auto_backup_config_updated"
     | "version_released"
     | "version_activated"
+    | "version_published"
+    | "version_rollback"
+    | "dynamic_module_changed"
     | "changelog_recorded";
   actorUserId?: string | null;
   actorName: string;
@@ -1765,6 +1871,7 @@ export type OwnerActivitySourceCategory =
   | "code_changes"
   | "versions"
   | "backups"
+  | "dynamic_modules"
   | "managers_permissions"
   | "profile_changes"
   | "location_radar"
@@ -1791,6 +1898,15 @@ export interface OwnerUnifiedActivityItem {
 
 export interface OwnerDashboardOverview {
   activeVersion: AppVersionRecord | null;
+  previousRollbackCandidate?: {
+    id: string;
+    version: string;
+    title: string;
+    releaseDate: string;
+    hasSnapshot: boolean;
+  } | null;
+  autoBackupConfig?: AutoBackupConfig;
+  ownerPublishEpoch?: number;
   counts: {
     totalManagers: number;
     activeManagers: number;
@@ -1807,6 +1923,9 @@ export interface OwnerDashboardOverview {
     totalBackups: number;
     totalUnifiedActivities: number;
     unauthorizedAttemptsCount: number;
+    totalDynamicModules?: number;
+    enabledDynamicModules?: number;
+    totalDynamicRecords?: number;
   };
   latestBackup: DatabaseBackupRecord | null;
   databaseFileSizeBytes: number;
@@ -1889,6 +2008,9 @@ export interface ReleaseGovernanceState {
   lastRejectedAt?: string | null;
   lastRejectedBy?: string | null;
   lastRejectedReason?: string | null;
+  lastPublishedAt?: string | null;
+  lastPublishedBy?: string | null;
+  lastPublishedNote?: string | null;
   history: ReleaseReviewAuditEntry[];
 }
 

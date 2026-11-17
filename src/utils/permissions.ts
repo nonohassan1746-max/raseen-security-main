@@ -259,6 +259,9 @@ export function canAccessTab(
   if (tab === "owner_center") {
     return isOwnerUser(user);
   }
+  if (typeof tab === "string" && tab.startsWith("dynamic:")) {
+    return true;
+  }
   if (user.role === "owner") {
     return tab === "support";
   }
