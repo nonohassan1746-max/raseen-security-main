@@ -18,6 +18,8 @@ import {
   User as UserIcon,
   UserPlus,
   LogIn,
+  KeyRound,
+  Crown,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
@@ -45,6 +47,7 @@ interface ExecutiveHeaderProps {
   isMobilePreview?: boolean;
   onOpenMobileMenu?: () => void;
   onOpenEmployees?: () => void;
+  onOpenKeyManagement?: () => void;
 }
 
 export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
@@ -63,6 +66,7 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
   isMobilePreview,
   onOpenMobileMenu,
   onOpenEmployees,
+  onOpenKeyManagement,
 }) => {
   const { user, logout, openAuthModal, pendingRegistration } = useAuth();
   const { settings, updateSettings, branding, activeAppDesign, sharedSettings } = useSettings();
@@ -143,6 +147,7 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
       "equipment",
       "warnings",
       "achievements",
+      "key_management",
     ],
     () => {
       fetchNotifications(true);
@@ -241,6 +246,11 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
       onOpenMinistryGeofence
     ) {
       onOpenMinistryGeofence();
+    } else if (
+      (n.type === "key_handover_complete" || n.type === "key_handover_missing") &&
+      onOpenKeyManagement
+    ) {
+      onOpenKeyManagement();
     } else if (n.type === "account_activation_request" && onOpenEmployees) {
       onOpenEmployees();
     } else if (n.type === "radar_exit_alert" && onOpenRadar) {
@@ -421,6 +431,15 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
           {/* Guest / Unapproved Action Buttons OR Authenticated Bell & Profile */}
           {!isApprovedActiveUser ? (
             <div className="flex items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => openAuthModal("owner_login")}
+                title="واجهة تسجيل دخول المالك المستقلة"
+                className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-300/50 text-amber-100 text-[11px] sm:text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shadow-xs"
+              >
+                <Crown className="w-3.5 h-3.5 text-amber-300" />
+                <span>مركز المالك</span>
+              </button>
               {pendingRegistration && pendingRegistration.status === "pending_activation" && (
                 <button
                   type="button"
@@ -498,7 +517,10 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
                     </div>
                   ) : (
                     notifications.slice(0, 12).map((n) => {
+                      const isKeySuccess = n.type === "key_handover_complete";
+                      const isKeyMissing = n.type === "key_handover_missing";
                       const isCritical =
+                        isKeyMissing ||
                         n.type === "violation_issued" ||
                         n.type === "radar_exit_alert" ||
                         n.type === "employee_exit_warning";
@@ -506,18 +528,34 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
                         <button
                           key={n.id}
                           onClick={() => handleNotificationClick(n)}
-                          className={`w-full text-right p-3 hover:bg-cyan-50/40 dark:hover:bg-[#0b2540] transition-colors flex items-start gap-2.5 cursor-pointer ${
-                            !n.read ? "bg-cyan-50/60 dark:bg-cyan-950/40" : "bg-white dark:bg-[#081d33]"
+                          className={`w-full text-right p-3 transition-colors flex items-start gap-2.5 cursor-pointer ${
+                            isKeySuccess
+                              ? !n.read
+                                ? "bg-emerald-50/90 dark:bg-emerald-950/45 hover:bg-emerald-100/60"
+                                : "bg-emerald-50/35 dark:bg-emerald-950/20 hover:bg-emerald-50/70"
+                              : isKeyMissing
+                              ? !n.read
+                                ? "bg-rose-50/95 dark:bg-rose-950/50 hover:bg-rose-100/70"
+                                : "bg-rose-50/40 dark:bg-rose-950/25 hover:bg-rose-50/70"
+                              : !n.read
+                              ? "bg-cyan-50/60 dark:bg-cyan-950/40 hover:bg-cyan-50/80 dark:hover:bg-[#0b2540]"
+                              : "bg-white dark:bg-[#081d33] hover:bg-cyan-50/40 dark:hover:bg-[#0b2540]"
                           }`}
                         >
                           <div
                             className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
-                              isCritical
+                              isKeySuccess
+                                ? "bg-emerald-600 text-white"
+                                : isKeyMissing
+                                ? "bg-rose-600 text-white"
+                                : isCritical
                                 ? "bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300"
                                 : "bg-cyan-100 dark:bg-cyan-950/60 text-[#0891b2] dark:text-cyan-300"
                             }`}
                           >
-                            {isCritical ? (
+                            {isKeySuccess || isKeyMissing ? (
+                              <KeyRound className="w-4 h-4" />
+                            ) : isCritical ? (
                               <AlertOctagon className="w-4 h-4" />
                             ) : (
                               <Radar className="w-4 h-4" />
@@ -525,11 +563,23 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
                           </div>
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-black text-slate-900 dark:text-white truncate">
+                              <span
+                                className={`text-xs font-black truncate ${
+                                  isKeySuccess
+                                    ? "text-emerald-800 dark:text-emerald-200"
+                                    : isKeyMissing
+                                    ? "text-rose-800 dark:text-rose-200"
+                                    : "text-slate-900 dark:text-white"
+                                }`}
+                              >
                                 {n.title}
                               </span>
                               {!n.read && (
-                                <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0" />
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    isKeySuccess ? "bg-emerald-600" : "bg-rose-600"
+                                  }`}
+                                />
                               )}
                             </div>
                             <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
@@ -544,8 +594,16 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
                                   minute: "2-digit",
                                 })}
                               </span>
-                              {isCritical && (
-                                <span className="text-[#0891b2] dark:text-cyan-300 font-bold">
+                              {(isCritical || isKeySuccess) && (
+                                <span
+                                  className={`font-bold ${
+                                    isKeySuccess
+                                      ? "text-emerald-700 dark:text-emerald-300"
+                                      : isKeyMissing
+                                      ? "text-rose-700 dark:text-rose-300"
+                                      : "text-[#0891b2] dark:text-cyan-300"
+                                  }`}
+                                >
                                   اضغط لعرض التفاصيل ←
                                 </span>
                               )}

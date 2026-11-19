@@ -256,8 +256,15 @@ export function canAccessTab(
   tab: ExecutiveTab
 ): boolean {
   if (!user || user.status !== "active" || user.isArchived) return false;
+  // Strict Isolation: Designated Maintenance-Only Officer sees ONLY the Maintenance section
+  if (user.maintenanceOnlyAccess && user.role !== "owner") {
+    return tab === "maintenance";
+  }
   if (tab === "owner_center") {
     return isOwnerUser(user);
+  }
+  if (tab === "maintenance") {
+    return true;
   }
   if (typeof tab === "string" && tab.startsWith("dynamic:")) {
     return true;
@@ -271,6 +278,17 @@ export function canAccessTab(
   if (tab === "support") return true;
   if (tab === "employee_chat") {
     return user.role === "employee" || user.role === "manager";
+  }
+  if (tab === "key_management") {
+    return user.role === "employee" || user.role === "manager";
+  }
+  if (
+    tab === "employee_reports" ||
+    tab === "employee_notifications" ||
+    tab === "employee_settings" ||
+    tab === "employee_directory"
+  ) {
+    return user.role === "employee" || isPrimaryManagerUser(user);
   }
 
   if (user.role === "employee") {
@@ -294,6 +312,7 @@ export function getDefaultLandingTabForUser(
   user?: AuthUser | null
 ): ExecutiveTab {
   if (!user) return "dashboard";
+  if (user.maintenanceOnlyAccess && user.role !== "owner") return "maintenance";
   if (user.role === "owner") return "owner_center";
   if (user.role !== "manager") return "dashboard";
   if (isPrimaryManagerUser(user)) return "control_center";

@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ClipboardCheck,
   Clock,
+  Crown,
   ExternalLink,
   FileClock,
   FileText,
@@ -953,6 +954,14 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
                 </p>
 
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal("owner_login")}
+                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-l from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 border border-amber-300/60 text-slate-950 text-xs sm:text-sm font-black flex items-center gap-2 shadow-md transition-all cursor-pointer"
+                  >
+                    <Crown className="w-4 h-4" />
+                    <span>دخول مركز المالك</span>
+                  </button>
                   {sharedSettings?.allowSelfRegistration !== false && (
                     <button
                       type="button"
@@ -969,7 +978,7 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
                     className="min-h-[44px] px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-cyan-300/35 text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition-all cursor-pointer"
                   >
                     <LogIn className="w-4 h-4 text-cyan-300" />
-                    <span>تسجيل الدخول</span>
+                    <span>دخول الموظفين والمدراء</span>
                   </button>
                 </div>
               </div>

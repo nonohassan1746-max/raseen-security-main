@@ -15,7 +15,7 @@ import { useRadarExitMonitor } from "./hooks/useRadarExitMonitor";
 import { useMinistryGeofenceMonitor } from "./hooks/useMinistryGeofenceMonitor";
 import { useSyncRefresh } from "./utils/syncBus";
 import { safeReadJson } from "./utils/fetchSessionInterceptor";
-import { DynamicModuleDefinition } from "./types";
+import { DynamicModuleDefinition, RadarNotification } from "./types";
 
 const ShiftsView = lazy(() => import("./components/ShiftsView").then((m) => ({ default: m.ShiftsView })));
 const LocationRadarView = lazy(() => import("./components/LocationRadarView").then((m) => ({ default: m.LocationRadarView })));
@@ -48,6 +48,17 @@ const OwnerCenterView = lazy(() => import("./components/OwnerCenterView").then((
 const MinistryGeofenceView = lazy(() => import("./components/MinistryGeofenceView").then((m) => ({ default: m.MinistryGeofenceView })));
 const DynamicModuleView = lazy(() => import("./components/DynamicModuleView").then((m) => ({ default: m.DynamicModuleView })));
 const EmployeeChatView = lazy(() => import("./components/EmployeeChatView").then((m) => ({ default: m.EmployeeChatView })));
+const KeyManagementView = lazy(() => import("./components/KeyManagementView").then((m) => ({ default: m.KeyManagementView })));
+const MaintenanceView = lazy(() => import("./components/MaintenanceView").then((m) => ({ default: m.MaintenanceView })));
+const EmployeeMobileShell = lazy(() => import("./components/employee/EmployeeMobileShell").then((m) => ({ default: m.EmployeeMobileShell })));
+const EmployeeHomeScreen = lazy(() => import("./components/employee/EmployeeHomeScreen").then((m) => ({ default: m.EmployeeHomeScreen })));
+const EmployeeReportsScreen = lazy(() => import("./components/employee/EmployeeReportsScreen").then((m) => ({ default: m.EmployeeReportsScreen })));
+const EmployeeNotificationsScreen = lazy(() => import("./components/employee/EmployeeNotificationsScreen").then((m) => ({ default: m.EmployeeNotificationsScreen })));
+const EmployeeSettingsSupportScreen = lazy(() => import("./components/employee/EmployeeSettingsSupportScreen").then((m) => ({ default: m.EmployeeSettingsSupportScreen })));
+const EmployeeDirectoryScreen = lazy(() => import("./components/employee/EmployeeDirectoryScreen").then((m) => ({ default: m.EmployeeDirectoryScreen })));
+const EmployeeViolationsScreen = lazy(() => import("./components/employee/EmployeeViolationsScreen").then((m) => ({ default: m.EmployeeViolationsScreen })));
+const EmployeeSafetyEquipmentScreen = lazy(() => import("./components/employee/EmployeeSafetyEquipmentScreen").then((m) => ({ default: m.EmployeeSafetyEquipmentScreen })));
+const EmployeeSupportHelpScreen = lazy(() => import("./components/employee/EmployeeSupportHelpScreen").then((m) => ({ default: m.EmployeeSupportHelpScreen })));
 import {
   Home,
   MoreHorizontal,
@@ -74,6 +85,10 @@ import {
   Headphones,
   Settings,
   MessageSquare,
+  KeyRound,
+  Wrench,
+  Bell,
+  LogOut,
 } from "lucide-react";
 
 const BOTTOM_TAB_META: Record<
@@ -96,6 +111,134 @@ const BOTTOM_TAB_META: Record<
   shifts: { label: "الورديات", shortLabel: "الورديات", icon: CalendarDays },
   support: { label: "الدعم", shortLabel: "الدعم", icon: Headphones },
   settings: { label: "الإعدادات", shortLabel: "الإعدادات", icon: Settings },
+  key_management: { label: "المفاتيح", shortLabel: "المفاتيح", icon: KeyRound },
+  maintenance: { label: "الصيانة", shortLabel: "الصيانة", icon: Wrench },
+};
+
+const IsolatedMaintenanceOfficerShell: React.FC = () => {
+  const { user, logout } = useAuth();
+  const { branding } = useSettings();
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<RadarNotification[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const loadNotifs = React.useCallback(async () => {
+    if (!user?.id) return;
+    try {
+      const res = await fetch(
+        `/api/radar/notifications?role=${encodeURIComponent(user.role)}&userId=${encodeURIComponent(user.id)}`,
+        { cache: "no-store", headers: { "x-user-id": user.id, "x-user-role": user.role } }
+      );
+      if (res.ok) {
+        const d = await safeReadJson<any>(res, {});
+        const list: RadarNotification[] = Array.isArray(d.notifications) ? d.notifications : [];
+        const maintOnly = list.filter((n) => String(n.type || "").startsWith("maintenance_"));
+        setNotifications(maintOnly);
+        setUnreadCount(maintOnly.filter((n) => !n.read).length);
+      }
+    } catch {
+      // ignore
+    }
+  }, [user?.id, user?.role]);
+
+  useEffect(() => {
+    void loadNotifs();
+  }, [loadNotifs]);
+
+  useSyncRefresh(["maintenance", "notifications"], () => {
+    void loadNotifs();
+  });
+
+  const markAllRead = async () => {
+    if (!user?.id) return;
+    await fetch("/api/radar/notifications/mark-read", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-user-id": user.id, "x-user-role": user.role },
+      body: JSON.stringify({ role: user.role, userId: user.id }),
+    }).catch(() => {});
+    void loadNotifs();
+  };
+
+  return (
+    <div dir="rtl" className="min-h-screen bg-[#f2f7fb] dark:bg-[#041221] flex flex-col">
+      <header className="h-16 bg-[#0a2540] text-white border-b border-cyan-500/30 px-4 sm:px-6 flex items-center justify-between gap-3 sticky top-0 z-40 shadow-md">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-[#0891b2] text-white flex items-center justify-center shrink-0">
+            <Wrench className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-sm font-black truncate">
+              قسم إدارة الصيانة — {branding.organizationName || "منظومة رَصِين"}
+            </div>
+            <div className="text-[11px] text-cyan-200 truncate">
+              {user?.name} · حساب مسؤول الصيانة المخصص (معزول لقسم الصيانة فقط)
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 relative">
+          <button
+            type="button"
+            onClick={() => setNotifOpen((o) => !o)}
+            className="relative w-10 h-10 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+            aria-label="إشعارات الصيانة"
+          >
+            <Bell className="w-5 h-5 text-cyan-200" />
+            {unreadCount > 0 && (
+              <span className="absolute -top-1 -left-1 min-w-[18px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9.5px] font-mono font-black flex items-center justify-center">
+                {unreadCount > 99 ? "99+" : unreadCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={logout}
+            className="h-10 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span className="hidden sm:inline">تسجيل الخروج</span>
+          </button>
+
+          {notifOpen && (
+            <div className="absolute top-12 left-0 w-80 sm:w-96 max-h-96 overflow-y-auto rounded-2xl bg-white dark:bg-[#081d33] text-slate-900 dark:text-white border border-slate-200 dark:border-[#184468] shadow-2xl p-3 space-y-2 z-50">
+              <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-[#184468]">
+                <span className="text-xs font-black">إشعارات الصيانة ({notifications.length})</span>
+                <button
+                  type="button"
+                  onClick={() => void markAllRead()}
+                  className="text-[11px] font-bold text-[#0891b2] hover:underline cursor-pointer"
+                >
+                  تحديد الكل كمقروء
+                </button>
+              </div>
+              {notifications.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-500">لا توجد إشعارات صيانة حالياً.</div>
+              ) : (
+                notifications.slice(0, 20).map((n) => (
+                  <div
+                    key={n.id}
+                    className={`rounded-xl p-2.5 border text-right space-y-0.5 ${
+                      n.read ? "bg-slate-50 dark:bg-[#06182c] border-slate-200" : "bg-cyan-50 border-cyan-200"
+                    }`}
+                  >
+                    <div className="text-xs font-black text-slate-900 dark:text-white">{n.title}</div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-300">{n.message}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      </header>
+
+      <main className="flex-1 overflow-y-auto">
+        <Suspense fallback={<TabLoadingFallback />}>
+          <MaintenanceView isIsolatedOfficer />
+        </Suspense>
+      </main>
+    </div>
+  );
 };
 
 const TabLoadingFallback: React.FC = () => (
@@ -151,6 +294,113 @@ const ChatToastNotificationBanner: React.FC<{ onOpenChat: (dmPeerId?: string | n
           onClick={dismissToast}
           className="p-1 text-slate-300 hover:text-white cursor-pointer shrink-0"
           aria-label="إغلاق التنبيه"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+const ManagerKeyNotificationToast: React.FC<{ onOpenKeyManagement: () => void }> = ({
+  onOpenKeyManagement,
+}) => {
+  const { user } = useAuth();
+  const isManager = Boolean(user && user.role === "manager" && user.status === "active" && !user.isArchived);
+  const [toastNotif, setToastNotif] = useState<RadarNotification | null>(null);
+  const seenIdsRef = React.useRef<Set<string>>(new Set());
+  const initializedRef = React.useRef(false);
+
+  const checkLatestKeyNotification = React.useCallback(async () => {
+    if (!isManager || !user?.id) return;
+    try {
+      const res = await fetch(
+        `/api/radar/notifications?role=${encodeURIComponent(user.role)}&userId=${encodeURIComponent(user.id)}`,
+        {
+          cache: "no-store",
+          headers: { "x-user-id": user.id, "x-user-role": user.role },
+        }
+      );
+      if (!res.ok) return;
+      const d = await safeReadJson<any>(res, {});
+      const list: RadarNotification[] = Array.isArray(d.notifications) ? d.notifications : [];
+      const keyNotifs = list.filter(
+        (n) => n.type === "key_handover_complete" || n.type === "key_handover_missing"
+      );
+      if (!initializedRef.current) {
+        keyNotifs.forEach((n) => seenIdsRef.current.add(n.id));
+        initializedRef.current = true;
+        return;
+      }
+      const fresh = keyNotifs.find((n) => !n.read && !seenIdsRef.current.has(n.id));
+      if (fresh) {
+        seenIdsRef.current.add(fresh.id);
+        setToastNotif(fresh);
+      }
+    } catch {
+      // ignore
+    }
+  }, [isManager, user?.id, user?.role]);
+
+  useEffect(() => {
+    void checkLatestKeyNotification();
+  }, [checkLatestKeyNotification]);
+
+  useSyncRefresh(
+    ["key_management", "notifications"],
+    () => {
+      void checkLatestKeyNotification();
+    },
+    isManager
+  );
+
+  useEffect(() => {
+    if (!toastNotif) return;
+    const timer = window.setTimeout(() => setToastNotif(null), 12000);
+    return () => window.clearTimeout(timer);
+  }, [toastNotif]);
+
+  if (!isManager || !toastNotif) return null;
+  const isSuccess = toastNotif.type === "key_handover_complete";
+
+  return (
+    <div
+      dir="rtl"
+      className="fixed top-20 left-4 right-4 sm:left-6 sm:right-auto sm:w-[420px] z-50"
+    >
+      <div
+        className={`rounded-2xl border shadow-2xl p-4 flex items-start gap-3 text-white ${
+          isSuccess
+            ? "bg-emerald-700 border-emerald-400/60"
+            : "bg-rose-700 border-rose-300/70"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setToastNotif(null);
+            onOpenKeyManagement();
+          }}
+          className="flex-1 flex items-start gap-3 text-right min-w-0 cursor-pointer"
+        >
+          <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+            <KeyRound className="w-5 h-5 text-white" />
+          </div>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="text-xs font-black text-white">{toastNotif.title}</div>
+            <p className="text-[11px] text-white/95 leading-relaxed line-clamp-3">
+              {toastNotif.message}
+            </p>
+            <div className="text-[10.5px] font-bold text-white/90 underline">
+              اضغط لفتح لوحة حالة المفاتيح والتفاصيل
+            </div>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => setToastNotif(null)}
+          className="p-1 text-white/80 hover:text-white cursor-pointer shrink-0"
+          aria-label="إغلاق الإشعار"
         >
           <X className="w-4 h-4" />
         </button>
@@ -243,6 +493,7 @@ function MainDashboard() {
       void refreshAppDesign(user);
       void fetchDynamicModules();
     } else {
+      void refreshBranding(null);
       void refreshAppDesign(null);
       setDynamicModules([]);
       setDynamicModulesLoaded(false);
@@ -329,9 +580,16 @@ function MainDashboard() {
     let hasExplicitTab = false;
     try {
       const params = new URLSearchParams(window.location.search);
+      const portal = params.get("portal");
       const tab = params.get("tab") as ExecutiveTab | null;
       const violationId = params.get("violationId");
       const dmPeerId = params.get("dmPeerId");
+      if (
+        !isApprovedActiveUser &&
+        (portal === "owner" || window.location.hash === "#owner")
+      ) {
+        openAuthModal("owner_login");
+      }
       if (tab === "managers_permissions" && isPrimaryManager) {
         setActiveTab("managers_permissions");
         hasExplicitTab = true;
@@ -369,6 +627,12 @@ function MainDashboard() {
       } else if (tab === "employee_chat" && canAccessTab(user, "employee_chat")) {
         setActiveTab("employee_chat");
         if (dmPeerId) setFocusedDmPeerId(dmPeerId);
+        hasExplicitTab = true;
+      } else if (tab === "key_management" && canAccessTab(user, "key_management")) {
+        setActiveTab("key_management");
+        hasExplicitTab = true;
+      } else if (tab === "maintenance" && canAccessTab(user, "maintenance")) {
+        setActiveTab("maintenance");
         hasExplicitTab = true;
       }
       if (tab || violationId || dmPeerId) {
@@ -493,6 +757,20 @@ function MainDashboard() {
           }
           setActiveTab("employee_chat");
           setShowMobileMenu(false);
+        } else if (
+          payloadData.type === "key_handover_complete" ||
+          payloadData.type === "key_handover_missing"
+        ) {
+          setActiveTab("key_management");
+          setShowMobileMenu(false);
+        } else if (
+          payloadData.type === "maintenance_created" ||
+          payloadData.type === "maintenance_updated" ||
+          payloadData.type === "maintenance_project" ||
+          payloadData.type === "maintenance_closed"
+        ) {
+          setActiveTab("maintenance");
+          setShowMobileMenu(false);
         }
       }
     };
@@ -606,7 +884,12 @@ function MainDashboard() {
     return null;
   };
 
+  const isIsolatedMaintenanceOfficer =
+    isApprovedActiveUser && Boolean(user?.maintenanceOnlyAccess) && user?.role !== "owner";
   const isPreviewAsEmployee = isPrimaryManager && stagingPreviewActive && previewPerspective === "employee";
+  const isEmployeeAppExperience =
+    !isIsolatedMaintenanceOfficer &&
+    ((isApprovedActiveUser && user?.role === "employee") || isPreviewAsEmployee);
 
   const renderStagingControlBar = () => {
     if (!isPrimaryManager) return null;
@@ -817,8 +1100,32 @@ function MainDashboard() {
             onConsumeDmPeerId={() => setFocusedDmPeerId(null)}
           />
         );
-      case "dashboard":
+      case "key_management":
         return (
+          <KeyManagementView
+            onBack={() => navigateTo(defaultHome)}
+            forceEmployeeView={isPreviewAsEmployee}
+          />
+        );
+      case "maintenance":
+        return (
+          <MaintenanceView
+            onBack={() => navigateTo(defaultHome)}
+            isEmployeeMobile={isEmployeeAppExperience}
+          />
+        );
+      case "employee_reports":
+        return <EmployeeReportsScreen onNavigate={navigateTo} />;
+      case "employee_notifications":
+        return <EmployeeNotificationsScreen onNavigate={navigateTo} />;
+      case "employee_settings":
+        return <EmployeeSettingsSupportScreen onNavigate={navigateTo} />;
+      case "employee_directory":
+        return <EmployeeDirectoryScreen onNavigate={navigateTo} />;
+      case "dashboard":
+        return isEmployeeAppExperience ? (
+          <EmployeeHomeScreen onNavigate={navigateTo} dynamicModules={dynamicModules} />
+        ) : (
           <CommandCenterDashboard
             onNavigate={navigateTo}
             onOpenAlertDetails={() => navigateTo("incidents")}
@@ -836,7 +1143,11 @@ function MainDashboard() {
           />
         );
       case "violations":
-        return <ViolationsView onBack={() => navigateTo(defaultHome)} />;
+        return isEmployeeAppExperience ? (
+          <EmployeeViolationsScreen />
+        ) : (
+          <ViolationsView onBack={() => navigateTo(defaultHome)} />
+        );
       case "violation_monitoring":
         return (
           <ViolationMonitoringView
@@ -855,7 +1166,11 @@ function MainDashboard() {
           />
         );
       case "equipment":
-        return <EquipmentView onBack={() => navigateTo(defaultHome)} />;
+        return isEmployeeAppExperience ? (
+          <EmployeeSafetyEquipmentScreen onNavigate={navigateTo} />
+        ) : (
+          <EquipmentView onBack={() => navigateTo(defaultHome)} />
+        );
       case "site_handover":
         return (
           <SiteHandoverView
@@ -881,7 +1196,11 @@ function MainDashboard() {
           />
         );
       case "support":
-        return <SupportView onBack={() => navigateTo(defaultHome)} />;
+        return isEmployeeAppExperience ? (
+          <EmployeeSupportHelpScreen />
+        ) : (
+          <SupportView onBack={() => navigateTo(defaultHome)} />
+        );
       case "warnings":
         return <WarningsView />;
       case "evaluations":
@@ -1060,6 +1379,44 @@ function MainDashboard() {
       }
     : undefined;
 
+  if (isIsolatedMaintenanceOfficer) {
+    return <IsolatedMaintenanceOfficerShell />;
+  }
+
+  if (isEmployeeAppExperience) {
+    return (
+      <EmployeeChatProvider activeTab={activeTab}>
+        <ChatToastNotificationBanner
+          onOpenChat={(dmPeerId) => {
+            if (dmPeerId) setFocusedDmPeerId(dmPeerId);
+            navigateTo("employee_chat");
+          }}
+        />
+        <Suspense fallback={<TabLoadingFallback />}>
+          <EmployeeMobileShell
+            activeTab={activeTab}
+            onNavigate={navigateTo}
+            dynamicModules={dynamicModules}
+            isPreviewAsEmployee={isPreviewAsEmployee}
+            onExitEmployeePreview={
+              isPreviewAsEmployee
+                ? () => {
+                    setStagingPreviewActive(false);
+                    setPreviewPerspective("manager");
+                    setActiveTab("manager_review");
+                  }
+                : undefined
+            }
+          >
+            {renderAppAnnouncementBanner()}
+            {renderExitMonitorBanner()}
+            <Suspense fallback={<TabLoadingFallback />}>{renderActiveView()}</Suspense>
+          </EmployeeMobileShell>
+        </Suspense>
+      </EmployeeChatProvider>
+    );
+  }
+
   return (
     <EmployeeChatProvider activeTab={activeTab}>
     <div
@@ -1072,6 +1429,9 @@ function MainDashboard() {
           if (dmPeerId) setFocusedDmPeerId(dmPeerId);
           navigateTo("employee_chat");
         }}
+      />
+      <ManagerKeyNotificationToast
+        onOpenKeyManagement={() => navigateTo("key_management")}
       />
       {/* Executive Header with Brand Emblem, Live Clock & Mobile Switcher */}
       <ExecutiveHeader
@@ -1097,6 +1457,7 @@ function MainDashboard() {
         isMobilePreview={deviceFrameMode === "phone"}
         onOpenMobileMenu={() => setShowMobileMenu(true)}
         onOpenEmployees={() => navigateTo("employees")}
+        onOpenKeyManagement={() => navigateTo("key_management")}
       />
 
       {/* VIEW MODE 1: IPHONE PHONE FRAME MOCKUP */}

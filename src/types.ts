@@ -45,6 +45,12 @@ export interface AuthUser {
   biometricCredentialsSummary?: BiometricCredentialSummary[];
   biometricDevicesCount?: number;
   registrationSource?: "manager_created" | "self_registration";
+  organizationId?: string;
+  organizationName?: string;
+  organizationSlug?: string;
+  organizationStatus?: "active" | "suspended";
+  isMaintenanceOfficer?: boolean;
+  maintenanceOnlyAccess?: boolean;
 }
 
 export type ShiftType = "morning" | "evening" | "night" | "custom" | "off";
@@ -333,7 +339,13 @@ export interface RadarNotification {
     | "handover_delayed"
     | "ministry_geofence_exit"
     | "ministry_geofence_return"
-    | "account_activation_request";
+    | "account_activation_request"
+    | "key_handover_complete"
+    | "key_handover_missing"
+    | "maintenance_created"
+    | "maintenance_updated"
+    | "maintenance_project"
+    | "maintenance_closed";
   timestamp: string;
   employeeName: string;
   branchName: string;
@@ -345,6 +357,16 @@ export interface RadarNotification {
   amountSar?: number;
   violationType?: string;
   requestId?: string;
+  keyHandoverId?: string;
+  maintenanceTicketId?: string;
+  severity?: "success" | "danger" | "warning" | "info";
+  shiftLabel?: string;
+  missingKeyNames?: string[];
+  presentCount?: number;
+  totalKeys?: number;
+  handoverName?: string;
+  receiverName?: string;
+  notes?: string;
 }
 
 export type ViolationType =
@@ -1390,6 +1412,14 @@ export interface OrganizationBranding {
   primaryColor: string;
   secondaryColor: string;
   isDefaultRaseen?: boolean;
+  organizationSlug?: string;
+  organizationStatus?: "active" | "suspended";
+  accentColor?: string;
+  loginBgImageUrl?: string | null;
+  loginWelcomeTitle?: string;
+  loginWelcomeSubtitle?: string;
+  loginOverlayOpacity?: number;
+  allowSelfRegistration?: boolean;
   updatedAt?: string;
   updatedBy?: string;
   updatedByUserId?: string;
@@ -1824,6 +1854,8 @@ export interface DynamicModuleDefinition {
   enableStatusWorkflow?: boolean;
   requestTypes?: DynamicRequestTemplate[];
   permissions: DynamicModulePermissions;
+  organizationId?: string | null;
+  targetApps?: "both" | "manager" | "employee";
   recordsCount?: number;
   createdAt: string;
   updatedAt?: string;
@@ -1833,6 +1865,7 @@ export interface DynamicModuleDefinition {
 export interface DynamicModuleRecord {
   id: string;
   moduleId: string;
+  organizationId?: string;
   code: string;
   requestTypeId?: string | null;
   requestTypeTitle?: string | null;
@@ -2629,3 +2662,467 @@ export interface EmployeePrivateMessagesResponse {
   messages: EmployeePrivateMessage[];
   config: EmployeeChatSettings;
 }
+
+// ============================================================
+// نظام متعدد الجهات والشركات في مركز المالك الرئيسي (Multi-Tenant Organizations)
+// ============================================================
+
+export type OrganizationCategory = "government" | "company" | "authority" | "institution";
+export type OrganizationStatus = "active" | "suspended";
+export type OrganizationSubscriptionPlan = "trial" | "standard" | "enterprise" | "government" | "custom";
+export type OrganizationSubscriptionStatus = "active" | "expiring_soon" | "expired" | "suspended";
+export type OrganizationTargetApps = "both" | "manager" | "employee";
+
+export interface OrganizationIdentityConfig {
+  organizationName: string;
+  englishName: string;
+  organizationSubtitle: string;
+  departmentName: string;
+  systemName: string;
+  slogan: string;
+  logoDataUrl: string | null;
+  headerBannerUrl?: string | null;
+  allowSelfRegistration: boolean;
+}
+
+export interface OrganizationLoginDesignConfig {
+  loginBgImageUrl: string | null;
+  loginWelcomeTitle: string;
+  loginWelcomeSubtitle: string;
+  loginOverlayOpacity: number; // 20..90
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  cardStyle: "glass" | "solid" | "executive_border";
+}
+
+export interface OrganizationSectionRule {
+  tabId: string;
+  label: string;
+  enabled: boolean;
+  targetApps: OrganizationTargetApps;
+  customLabel?: string;
+}
+
+export interface OrganizationSubscriptionConfig {
+  plan: OrganizationSubscriptionPlan;
+  status: OrganizationSubscriptionStatus;
+  startDate: string; // YYYY-MM-DD
+  endDate: string;   // YYYY-MM-DD
+  maxUsers: number;
+  priceLabel?: string;
+  notes?: string;
+}
+
+export interface OrganizationConfigPayload {
+  identity: OrganizationIdentityConfig;
+  loginDesign: OrganizationLoginDesignConfig;
+  managerDesign: AppDesignConfig;
+  employeeDesign: AppDesignConfig;
+  sectionRules: OrganizationSectionRule[];
+  defaultManagerPermissions: ManagerPermissionKey[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface OrganizationConfigHistorySnapshot {
+  id: string;
+  version: number;
+  label: string;
+  note?: string;
+  config: OrganizationConfigPayload;
+  publishedAt: string;
+  publishedByUserId: string;
+  publishedByName: string;
+  isRollbackSnapshot?: boolean;
+}
+
+export interface OrganizationConfigState {
+  draft: OrganizationConfigPayload;
+  published: OrganizationConfigPayload;
+  hasUnpublishedDraft: boolean;
+  publishedVersion: number;
+  lastSavedAt?: string | null;
+  lastPublishedAt?: string | null;
+  lastPublishedBy?: string | null;
+  history: OrganizationConfigHistorySnapshot[];
+}
+
+export interface OrganizationLiveStats {
+  totalUsers: number;
+  managersCount: number;
+  employeesCount: number;
+  activeUsersCount: number;
+  pendingUsersCount: number;
+  suspendedUsersCount: number;
+  seatUsagePercent: number;
+  recordsCount: number;
+  chatMessagesCount: number;
+  customSectionsCount: number;
+  computedSubscriptionStatus: OrganizationSubscriptionStatus;
+  daysRemaining: number | null;
+}
+
+export interface OrganizationRecord {
+  id: string;
+  code: string;
+  slug: string;
+  name: string;
+  englishName?: string;
+  category: OrganizationCategory;
+  status: OrganizationStatus;
+  isDefaultRaseen?: boolean;
+  contactName?: string;
+  contactPhone?: string;
+  contactEmail?: string;
+  subscription: OrganizationSubscriptionConfig;
+  configState: OrganizationConfigState;
+  lastActivityAt?: string | null;
+  lastActivitySummary?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  createdBy?: string;
+  stats?: OrganizationLiveStats;
+}
+
+export interface PublicOrganizationInfo {
+  id: string;
+  code: string;
+  slug: string;
+  name: string;
+  englishName?: string;
+  category: OrganizationCategory;
+  status: OrganizationStatus;
+  isDefaultRaseen?: boolean;
+  identity: OrganizationIdentityConfig;
+  loginDesign: OrganizationLoginDesignConfig;
+  publishedVersion: number;
+  lastPublishedAt?: string | null;
+}
+
+export interface OrganizationActivityEvent {
+  id: string;
+  organizationId: string;
+  organizationName: string;
+  actorUserId: string;
+  actorName: string;
+  actorRole: "owner" | "manager" | "employee";
+  action: string;
+  moduleKey: string;
+  timestamp: string;
+  date: string; // YYYY-MM-DD
+}
+
+export type OrganizationReportPeriod = "daily" | "monthly" | "yearly";
+
+export interface OrganizationAnalyticsRow {
+  organizationId: string;
+  code: string;
+  slug: string;
+  name: string;
+  category: OrganizationCategory;
+  status: OrganizationStatus;
+  subscriptionPlan: OrganizationSubscriptionPlan;
+  subscriptionStatus: OrganizationSubscriptionStatus;
+  endDate: string;
+  totalUsers: number;
+  managersCount: number;
+  employeesCount: number;
+  activeUsersCount: number;
+  maxUsers: number;
+  seatUsagePercent: number;
+  periodEventsCount: number;
+  recordsCount: number;
+  customSectionsCount: number;
+  lastActivityAt: string | null;
+  topSections: Array<{ moduleKey: string; label: string; count: number }>;
+}
+
+export interface OrganizationSectionUsageStat {
+  moduleKey: string;
+  label: string;
+  count: number;
+  sharePercent: number;
+}
+
+export interface OrganizationAnalyticsReport {
+  period: OrganizationReportPeriod;
+  referenceDate: string;
+  periodLabel: string;
+  generatedAt: string;
+  summary: {
+    totalOrganizations: number;
+    activeOrganizations: number;
+    suspendedOrganizations: number;
+    expiringSoonCount: number;
+    expiredCount: number;
+    totalUsers: number;
+    totalManagers: number;
+    totalEmployees: number;
+    totalPeriodActions: number;
+    totalOperationalRecords: number;
+  };
+  organizations: OrganizationAnalyticsRow[];
+  sectionUsage: OrganizationSectionUsageStat[];
+}
+
+export interface SavedOrganizationReportRecord {
+  id: string;
+  period: OrganizationReportPeriod;
+  periodLabel: string;
+  referenceDate: string;
+  generatedAt: string;
+  generatedByUserId: string;
+  generatedByName: string;
+  report: OrganizationAnalyticsReport;
+}
+
+// ===== Key Management & Shift Handover System (Employee & Manager Apps Only) =====
+export type ManagedKeyCategory = "main" | "emergency_floor";
+export type KeyShiftId = "shift_1" | "shift_2" | "shift_3";
+export type KeyCheckStatus = "present" | "missing";
+
+export interface ManagedKeyItem {
+  id: string;
+  organizationId?: string;
+  order: number;
+  name: string;
+  category: ManagedKeyCategory;
+  floorLabel?: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt?: string;
+  createdByName?: string;
+  updatedByName?: string;
+}
+
+export interface KeyHandoverCheckItem {
+  keyId: string;
+  keyName: string;
+  category: ManagedKeyCategory;
+  status: KeyCheckStatus;
+  note?: string;
+}
+
+export interface KeyHandoverRecord {
+  id: string;
+  organizationId?: string;
+  code: string;
+  date: string;
+  dayName: string;
+  time: string;
+  shiftId: KeyShiftId;
+  shiftLabel: string;
+  shiftHours: string;
+  receiverUserId: string;
+  receiverName: string;
+  receiverEmployeeId: string;
+  handoverUserId?: string | null;
+  handoverName: string;
+  receiverSignature: string;
+  handoverSignature: string;
+  items: KeyHandoverCheckItem[];
+  totalKeys: number;
+  presentCount: number;
+  missingCount: number;
+  missingKeyNames: string[];
+  allPresent: boolean;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface KeyShiftStatusSummary {
+  shiftId: KeyShiftId;
+  shiftLabel: string;
+  shiftHours: string;
+  status: "complete" | "missing" | "pending";
+  latestHandover: KeyHandoverRecord | null;
+}
+
+export interface KeyManagementSummaryPayload {
+  keys: ManagedKeyItem[];
+  handovers: KeyHandoverRecord[];
+  shiftStatuses: KeyShiftStatusSummary[];
+  stats: {
+    totalApprovedKeys: number;
+    latestPresentCount: number;
+    latestMissingCount: number;
+    latestHandover: KeyHandoverRecord | null;
+    totalHandoversCount: number;
+    todayHandoversCount: number;
+    missingAlertsCount: number;
+  };
+  employees: Array<{ id: string; name: string; employeeId: string; title?: string }>;
+}
+
+// ===== Maintenance Management System (Owner-Controlled with Isolated Officer & Long-Term Projects) =====
+export type MaintenanceTicketStatus =
+  | "new"
+  | "in_progress"
+  | "project"
+  | "completed_pending_approval"
+  | "closed";
+
+export type MaintenancePriority = "low" | "medium" | "high" | "urgent";
+
+export type MaintenanceProjectExecutionStatus =
+  | "planned"
+  | "in_progress"
+  | "on_hold"
+  | "completed";
+
+export interface MaintenanceUserPermissions {
+  canViewOwnTickets: boolean;
+  canViewAllTickets: boolean;
+  canSubmitTickets: boolean;
+  canEditTickets: boolean;
+  canConvertToProject: boolean;
+  canAddProjectUpdates: boolean;
+  canCloseTickets: boolean;
+  canApproveCompletion: boolean;
+}
+
+export interface MaintenanceSystemConfig {
+  organizationId: string;
+  enabled: boolean;
+  publishedToEmployees: boolean;
+  publishedToManagers: boolean;
+  sectionTitle: string;
+  sectionDescription: string;
+  requireClosingPhotos: boolean;
+  categories: string[];
+  officerUserIds: string[];
+  isolatedOfficerUserIds: string[];
+  defaultEmployeePermissions: MaintenanceUserPermissions;
+  defaultOfficerPermissions: MaintenanceUserPermissions;
+  userPermissions: Record<string, MaintenanceUserPermissions>;
+  updatedAt: string;
+  updatedByName?: string;
+}
+
+export interface MaintenanceAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  kind: "image" | "file";
+  uploadedByUserId: string;
+  uploadedByName: string;
+  uploadedAt: string;
+  stage: "report" | "progress" | "project_update" | "closing";
+}
+
+export interface MaintenanceStageLog {
+  id: string;
+  timestamp: string;
+  action:
+    | "created"
+    | "status_updated"
+    | "edited"
+    | "converted_to_project"
+    | "project_update_added"
+    | "closed"
+    | "approved"
+    | "reopened";
+  fromStatus?: MaintenanceTicketStatus;
+  toStatus?: MaintenanceTicketStatus;
+  actorUserId: string;
+  actorName: string;
+  actorRole: string;
+  note: string;
+  attachmentsCount?: number;
+}
+
+export interface MaintenanceProjectUpdate {
+  id: string;
+  date: string;
+  createdAt: string;
+  authorUserId: string;
+  authorName: string;
+  title: string;
+  reportText: string;
+  progressPercent: number;
+  statusSnapshot: MaintenanceProjectExecutionStatus;
+  attachments: MaintenanceAttachment[];
+}
+
+export interface MaintenanceProjectDetails {
+  title: string;
+  startDate: string;
+  endDate: string;
+  executionStatus: MaintenanceProjectExecutionStatus;
+  progressPercent: number;
+  contractorOrTeam?: string;
+  convertedAt: string;
+  convertedByUserId: string;
+  convertedByName: string;
+  updates: MaintenanceProjectUpdate[];
+}
+
+export interface MaintenanceClosingDetails {
+  closedAt: string;
+  closedByUserId: string;
+  closedByName: string;
+  completionReport: string;
+  finalPhotos: MaintenanceAttachment[];
+  approvedAt?: string | null;
+  approvedByUserId?: string | null;
+  approvedByName?: string | null;
+}
+
+export interface MaintenanceTicket {
+  id: string;
+  organizationId: string;
+  code: string;
+  title: string;
+  category: string;
+  location: string;
+  description: string;
+  priority: MaintenancePriority;
+  status: MaintenanceTicketStatus;
+  reporterUserId: string;
+  reporterName: string;
+  reporterEmployeeId: string;
+  assignedOfficerId?: string | null;
+  assignedOfficerName?: string | null;
+  reportAttachments: MaintenanceAttachment[];
+  isProject: boolean;
+  project?: MaintenanceProjectDetails | null;
+  closing?: MaintenanceClosingDetails | null;
+  timeline: MaintenanceStageLog[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MaintenanceReportPeriod = "daily" | "monthly" | "semiannual" | "annual";
+
+export interface MaintenanceSummaryPayload {
+  config: MaintenanceSystemConfig;
+  effectivePermissions: MaintenanceUserPermissions;
+  isMaintenanceOnly: boolean;
+  isOfficer: boolean;
+  canAccessSection: boolean;
+  tickets: MaintenanceTicket[];
+  stats: {
+    total: number;
+    newCount: number;
+    inProgressCount: number;
+    projectsCount: number;
+    pendingApprovalCount: number;
+    closedCount: number;
+  };
+  users?: Array<{
+    id: string;
+    name: string;
+    username?: string | null;
+    employeeId: string;
+    phone?: string;
+    role: "owner" | "manager" | "employee";
+    title?: string;
+    isMaintenanceOfficer?: boolean;
+    maintenanceOnlyAccess?: boolean;
+  }>;
+}
+
+
+

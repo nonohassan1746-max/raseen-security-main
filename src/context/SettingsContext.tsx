@@ -4,6 +4,7 @@ import {
   AppSettings,
   BrandingAuditLogRecord,
   OrganizationBranding,
+  PublicOrganizationInfo,
   SharedAppSettingsConfig,
   AuthUser as User,
 } from "../types";
@@ -159,12 +160,34 @@ function buildAuthHeaders(actor?: Partial<User> | null): Record<string, string> 
   return headers;
 }
 
-function getScopedTenantParam(): string {
+export const SCOPED_ORG_STORAGE_KEY = "raseen_scoped_org_slug";
+
+export function getScopedTenantParam(): string {
   try {
     const params = new URLSearchParams(window.location.search);
-    const fromUrl = params.get("tenant");
-    if (fromUrl && fromUrl.trim()) {
-      return fromUrl.trim();
+    const fromOrg = params.get("org");
+    if (fromOrg && fromOrg.trim()) {
+      const clean = fromOrg.trim();
+      try {
+        sessionStorage.setItem(SCOPED_ORG_STORAGE_KEY, clean);
+      } catch {
+        // ignore storage errors
+      }
+      return clean;
+    }
+    const fromTenant = params.get("tenant");
+    if (fromTenant && fromTenant.trim()) {
+      const clean = fromTenant.trim();
+      try {
+        sessionStorage.setItem(SCOPED_ORG_STORAGE_KEY, clean);
+      } catch {
+        // ignore storage errors
+      }
+      return clean;
+    }
+    const stored = sessionStorage.getItem(SCOPED_ORG_STORAGE_KEY);
+    if (stored && stored.trim()) {
+      return stored.trim();
     }
     return "";
   } catch {
@@ -370,6 +393,8 @@ interface SettingsContextType {
   fetchBrandingAuditLogs: (actor: Partial<User> | null) => Promise<BrandingAuditLogRecord[]>;
   activeAppDesign: AppDesignConfig | null;
   sharedSettings: SharedAppSettingsConfig | null;
+  scopedOrgSlug: string;
+  activeOrganization: PublicOrganizationInfo | null;
   refreshAppDesign: (actor?: Partial<User> | null) => Promise<void>;
   unifiedRealtimeSync: (options?: {
     resources?: SyncResource[];
@@ -417,6 +442,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [brandingLoading, setBrandingLoading] = useState<boolean>(true);
   const [activeAppDesign, setActiveAppDesign] = useState<AppDesignConfig | null>(null);
   const [sharedSettings, setSharedSettings] = useState<SharedAppSettingsConfig | null>(null);
+  const [scopedOrgSlug, setScopedOrgSlug] = useState<string>(() => getScopedTenantParam());
+  const [activeOrganization, setActiveOrganization] = useState<PublicOrganizationInfo | null>(null);
   const lastActorRef = useRef<Partial<User> | null>(null);
   const unifiedSyncRef = useRef<UnifiedRealtimeSyncController | null>(null);
   const [realtimeSyncStatus, setRealtimeSyncStatus] = useState<UnifiedRealtimeSyncStatus>(() => {
@@ -473,23 +500,34 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const refreshBranding = useCallback(
     async (actor?: Partial<User> | null) => {
+      if (actor !== undefined) {
+        lastActorRef.current = actor;
+      }
+      const targetActor = actor !== undefined ? actor : lastActorRef.current;
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         setBrandingLoading(false);
         return;
       }
       try {
         const scopedTenant = getScopedTenantParam();
-        const url = scopedTenant
-          ? `/api/branding?tenant=${encodeURIComponent(scopedTenant)}`
-          : "/api/branding";
+        if (scopedTenant !== scopedOrgSlug) {
+          setScopedOrgSlug(scopedTenant);
+        }
+        const url =
+          scopedTenant && (!targetActor?.id || targetActor.role === "owner")
+            ? `/api/branding?org=${encodeURIComponent(scopedTenant)}`
+            : "/api/branding";
         const res = await fetch(url, {
           cache: "no-store",
-          headers: buildAuthHeaders(actor),
+          headers: buildAuthHeaders(targetActor),
         });
         if (res.ok) {
           const data = await res.json();
           if (data?.branding) {
             commitBrandingState(data.branding, data.tenants, data.activeTenantId);
+          }
+          if (data?.organization && typeof data.organization === "object") {
+            setActiveOrganization(data.organization as PublicOrganizationInfo);
           }
         }
       } catch (e: any) {
@@ -503,7 +541,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setBrandingLoading(false);
       }
     },
-    [commitBrandingState]
+    [commitBrandingState, scopedOrgSlug]
   );
 
   const refreshAppDesign = useCallback(async (actor?: Partial<User> | null) => {
@@ -918,6 +956,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         fetchBrandingAuditLogs,
         activeAppDesign,
         sharedSettings,
+        scopedOrgSlug,
+        activeOrganization,
         refreshAppDesign,
         unifiedRealtimeSync,
         realtimeSyncStatus,

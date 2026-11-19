@@ -37,6 +37,8 @@ import {
   LogIn,
   FolderPlus,
   MessageSquare,
+  KeyRound,
+  Wrench,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
@@ -79,6 +81,12 @@ export type ExecutiveTab =
   | "manager_review"
   | "owner_center"
   | "employee_chat"
+  | "key_management"
+  | "employee_reports"
+  | "employee_notifications"
+  | "employee_settings"
+  | "employee_directory"
+  | "maintenance"
   | "support"
   | `dynamic:${string}`;
 
@@ -179,6 +187,10 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
   const effectiveDesign = isOwner ? null : activeAppDesign;
 
   const [isMinistryTrialOnly, setIsMinistryTrialOnly] = useState<boolean>(true);
+  const [maintenanceAccess, setMaintenanceAccess] = useState<{
+    visible: boolean;
+    title: string;
+  }>({ visible: false, title: "إدارة الصيانة" });
 
   const fetchMinistryTrialStatus = React.useCallback(async () => {
     try {
@@ -192,14 +204,35 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
     }
   }, []);
 
+  const fetchMaintenanceAccess = React.useCallback(async () => {
+    if (!isApprovedActiveUser || isOwner) {
+      setMaintenanceAccess({ visible: false, title: "إدارة الصيانة" });
+      return;
+    }
+    try {
+      const res = await fetch("/api/maintenance/summary", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        setMaintenanceAccess({
+          visible: Boolean(data?.canAccessSection),
+          title: data?.config?.sectionTitle || "إدارة الصيانة",
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }, [isApprovedActiveUser, isOwner]);
+
   useEffect(() => {
     void fetchMinistryTrialStatus();
-  }, [fetchMinistryTrialStatus]);
+    void fetchMaintenanceAccess();
+  }, [fetchMinistryTrialStatus, fetchMaintenanceAccess]);
 
   useSyncRefresh(
-    ["ministry_geofence", "settings"],
+    ["ministry_geofence", "maintenance", "settings"],
     () => {
       void fetchMinistryTrialStatus();
+      void fetchMaintenanceAccess();
     },
     isApprovedActiveUser
   );
@@ -262,13 +295,13 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
       ? "manager"
       : "employee";
     [...(dynamicModules || [])]
-      .filter(
-        (mod) =>
-          mod.enabled &&
-          mod.published !== false &&
-          !mod.hiddenFromMenu &&
-          (mod.permissions?.visibleToRoles || []).includes(effectiveRole)
-      )
+      .filter((mod) => {
+        if (!mod.enabled || mod.published === false || mod.hiddenFromMenu) return false;
+        if (!(mod.permissions?.visibleToRoles || []).includes(effectiveRole)) return false;
+        if (effectiveRole === "employee" && mod.targetApps === "manager") return false;
+        if (effectiveRole === "manager" && mod.targetApps === "employee") return false;
+        return true;
+      })
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       .forEach((mod) => {
         const placement = map[mod.sidebarPlacement] ? mod.sidebarPlacement : "custom";
@@ -390,6 +423,16 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
             icon: ArrowRightLeft,
           },
           {
+            id: "key_management",
+            label: "إدارة المفاتيح",
+            icon: KeyRound,
+          },
+          {
+            id: "maintenance",
+            label: maintenanceAccess.title,
+            icon: Wrench,
+          },
+          {
             id: "ministry_geofence",
             label: isMinistryTrialOnly
               ? "نطاق المنشأة التجريبي"
@@ -490,7 +533,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
         ],
       },
     ],
-    [isManager, isMinistryTrialOnly, visibleDynamicByPlacement, chatSummary?.chatTitle]
+    [isManager, isMinistryTrialOnly, visibleDynamicByPlacement, chatSummary?.chatTitle, maintenanceAccess.title]
   );
 
   const systemItems: SidebarNavItem[] = useMemo(
@@ -530,6 +573,9 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
     }
     if (item.id === "employee_chat") {
       return isApprovedActiveUser && !isOwner && chatEnabled && canAccessTab(user, "employee_chat");
+    }
+    if (item.id === "maintenance") {
+      return isApprovedActiveUser && !isOwner && maintenanceAccess.visible && canAccessTab(user, "maintenance");
     }
     if (typeof item.id === "string" && item.id.startsWith("dynamic:")) {
       return isApprovedActiveUser;

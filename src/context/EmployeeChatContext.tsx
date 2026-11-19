@@ -322,7 +322,7 @@ export const EmployeeChatProvider: React.FC<EmployeeChatProviderProps> = ({
     };
 
     const connect = () => {
-      if (disposed) return;
+      if (disposed || navigator.onLine === false) return;
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
         return;
       }
@@ -335,6 +335,14 @@ export const EmployeeChatProvider: React.FC<EmployeeChatProviderProps> = ({
         ws = socket;
 
         socket.onopen = () => {
+          if (disposed) {
+            try {
+              socket.close(1000, "disposed");
+            } catch {
+              // ignore
+            }
+            return;
+          }
           retryAttempt = 0;
           setWsConnected(true);
           if (hadDisconnected) {
@@ -344,7 +352,11 @@ export const EmployeeChatProvider: React.FC<EmployeeChatProviderProps> = ({
           if (pingTimer) window.clearInterval(pingTimer);
           pingTimer = window.setInterval(() => {
             if (socket.readyState === WebSocket.OPEN) {
-              socket.send(JSON.stringify({ type: "chat:ping" }));
+              try {
+                socket.send(JSON.stringify({ type: "chat:ping" }));
+              } catch {
+                // ignore transient send errors
+              }
             }
           }, 25000);
         };
@@ -590,7 +602,7 @@ export const EmployeeChatProvider: React.FC<EmployeeChatProviderProps> = ({
             window.clearInterval(pingTimer);
             pingTimer = null;
           }
-          if (!disposed) {
+          if (!disposed && navigator.onLine !== false) {
             const delay = Math.min(10000, 800 * Math.pow(1.5, retryAttempt));
             retryAttempt += 1;
             reconnectTimer = window.setTimeout(connect, delay);
@@ -598,10 +610,12 @@ export const EmployeeChatProvider: React.FC<EmployeeChatProviderProps> = ({
         };
 
         socket.onerror = () => {
-          try {
-            socket.close();
-          } catch {
-            // ignore
+          if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+            try {
+              socket.close();
+            } catch {
+              // ignore
+            }
           }
         };
       } catch {
@@ -626,9 +640,27 @@ export const EmployeeChatProvider: React.FC<EmployeeChatProviderProps> = ({
       }
     };
 
+    const handleBeforeUnload = () => {
+      disposed = true;
+      if (reconnectTimer) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (pingTimer) {
+        window.clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      try {
+        ws?.close(1000, "page unload");
+      } catch {
+        // ignore
+      }
+    };
+
     connect();
     window.addEventListener("online", handleWakeReconnect);
     window.addEventListener("focus", handleWakeReconnect);
+    window.addEventListener("beforeunload", handleBeforeUnload);
     document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
@@ -636,11 +668,12 @@ export const EmployeeChatProvider: React.FC<EmployeeChatProviderProps> = ({
       setWsConnected(false);
       window.removeEventListener("online", handleWakeReconnect);
       window.removeEventListener("focus", handleWakeReconnect);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
       document.removeEventListener("visibilitychange", handleVisibility);
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       if (pingTimer) window.clearInterval(pingTimer);
       try {
-        ws?.close();
+        ws?.close(1000, "cleanup");
       } catch {
         // ignore
       }

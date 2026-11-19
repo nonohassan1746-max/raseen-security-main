@@ -9,7 +9,14 @@ import {
 import { syncBus, useSyncRefresh } from "../utils/syncBus";
 import { authenticateWithDeviceBiometric } from "../utils/webauthnBiometrics";
 
-export type AuthModalMode = "login" | "register" | "activate" | "request_reset" | "confirm_reset" | "owner_setup";
+export type AuthModalMode =
+  | "login"
+  | "owner_login"
+  | "register"
+  | "activate"
+  | "request_reset"
+  | "confirm_reset"
+  | "owner_setup";
 
 export interface PendingRegistrationInfo {
   userId: string;
@@ -35,6 +42,14 @@ interface AuthContextType {
     error?: string;
     needsActivation?: boolean;
     pendingSupervisorApproval?: boolean;
+  }>;
+  loginOwner: (
+    identity: string,
+    pass: string
+  ) => Promise<{
+    success: boolean;
+    error?: string;
+    nonOwnerRejected?: boolean;
   }>;
   register: (data: {
     username: string;
@@ -225,6 +240,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const loginOwner = async (identity: string, pass: string) => {
+    setIsLoading(true);
+    try {
+      const res = await fetch("/api/auth/owner-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identity, phone: identity, username: identity, password: pass }),
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        return {
+          success: false,
+          error: extractApiErrorMessage(res, data, "بيانات دخول المالك غير صحيحة."),
+          nonOwnerRejected: Boolean(data.nonOwnerRejected),
+        };
+      }
+      if (data.user?.role !== "owner" || !data.ownerToken) {
+        return {
+          success: false,
+          error: "هذه البوابة مخصصة لحساب المالك فقط.",
+          nonOwnerRejected: true,
+        };
+      }
+      localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, String(data.ownerToken));
+      setUser(data.user);
+      clearPendingRegistration();
+      setAuthModalOpen(false);
+      syncBus.reconcileWithServer(true);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || "فشل الاتصال بالخادم." };
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const register = async (data: {
     username: string;
     password: string;
@@ -233,10 +284,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }) => {
     setIsLoading(true);
     try {
+      let organizationSlug = "";
+      try {
+        const params = new URLSearchParams(window.location.search);
+        organizationSlug = (
+          params.get("org") ||
+          params.get("tenant") ||
+          sessionStorage.getItem("raseen_scoped_org_slug") ||
+          ""
+        ).trim();
+      } catch {
+        organizationSlug = "";
+      }
       const res = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: JSON.stringify({
+          ...data,
+          ...(organizationSlug ? { organizationSlug } : {}),
+        }),
       });
       const resData = await safeReadJson<any>(res, {});
       if (!res.ok) {
@@ -694,6 +760,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         openAuthModal,
         closeAuthModal,
         login,
+        loginOwner,
         register,
         checkPendingRegistrationStatus,
         clearPendingRegistration,

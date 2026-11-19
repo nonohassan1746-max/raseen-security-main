@@ -13,6 +13,10 @@ import {
   Clock,
   RefreshCw,
   X,
+  Crown,
+  Building2,
+  ArrowRight,
+  KeyRound,
 } from "lucide-react";
 import { AuthModalMode, useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
@@ -23,6 +27,7 @@ import {
   getLocalBiometricBinding,
   inspectBiometricDeviceSupport,
 } from "../utils/webauthnBiometrics";
+import { EmployeeSplashLoginPreview } from "./employee/EmployeeSplashLoginPreview";
 
 interface AuthScreenProps {
   isModal?: boolean;
@@ -51,6 +56,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 }) => {
   const {
     login,
+    loginOwner,
     register,
     pendingRegistration,
     checkPendingRegistrationStatus,
@@ -62,19 +68,52 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     resetPassword,
     isLoading,
   } = useAuth();
-  const { branding, sharedSettings } = useSettings();
-  const allowSelfRegistration = sharedSettings?.allowSelfRegistration !== false;
+  const { branding, sharedSettings, activeOrganization } = useSettings();
+  const allowSelfRegistration =
+    sharedSettings?.allowSelfRegistration !== false &&
+    branding.allowSelfRegistration !== false &&
+    activeOrganization?.identity?.allowSelfRegistration !== false;
   const biometricPolicyEnabled = sharedSettings?.biometricPolicyEnabled !== false;
+  const isOrgSuspended =
+    branding.organizationStatus === "suspended" || activeOrganization?.status === "suspended";
+  const loginBgUrl =
+    branding.loginBgImageUrl || activeOrganization?.loginDesign?.loginBgImageUrl || null;
+  const loginOverlayOpacity = Math.min(
+    90,
+    Math.max(15, Number(branding.loginOverlayOpacity ?? activeOrganization?.loginDesign?.loginOverlayOpacity ?? 62))
+  );
+  const loginWelcomeTitle =
+    branding.loginWelcomeTitle || activeOrganization?.loginDesign?.loginWelcomeTitle || "";
+  const loginWelcomeSubtitle =
+    branding.loginWelcomeSubtitle || activeOrganization?.loginDesign?.loginWelcomeSubtitle || "";
 
   const localBinding = getLocalBiometricBinding();
 
-  const [mode, setMode] = useState<AuthModalMode>(() =>
-    initialMode === "register" && sharedSettings?.allowSelfRegistration === false ? "login" : initialMode
-  );
+  const [mode, setMode] = useState<AuthModalMode>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("portal") === "owner" || window.location.hash === "#owner") {
+        return "owner_login";
+      }
+    } catch {
+      // ignore URL parse error
+    }
+    return initialMode === "register" && !allowSelfRegistration ? "login" : initialMode;
+  });
+  const [employeePortalView, setEmployeePortalView] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get("portal") === "employee";
+    } catch {
+      return false;
+    }
+  });
   const [phoneOrUsername, setPhoneOrUsername] = useState(
     () => localStorage.getItem("saved_phone") || localBinding?.identity || ""
   );
   const [password, setPassword] = useState("");
+  const [ownerIdentityInput, setOwnerIdentityInput] = useState("");
+  const [ownerPasswordInput, setOwnerPasswordInput] = useState("");
   const [rememberMe] = useState(() => localStorage.getItem("remember_me") === "true");
   const [biometricScanningModality, setBiometricScanningModality] =
     useState<BiometricModality | null>(null);
@@ -200,6 +239,29 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       }
       onClose?.();
     }
+  };
+
+  const handleOwnerLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccessMessage(null);
+
+    const cleanId = ownerIdentityInput.trim();
+    if (!cleanId || !ownerPasswordInput.trim()) {
+      setError("يرجى إدخال معرّف المالك وكلمة المرور.");
+      return;
+    }
+
+    const result = await loginOwner(cleanId, ownerPasswordInput);
+    if (!result.success) {
+      setError(
+        result.error ||
+          "تعذر الدخول إلى مركز المالك. يرجى التحقق من بيانات حساب المالك."
+      );
+      return;
+    }
+    setOwnerPasswordInput("");
+    onClose?.();
   };
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
@@ -388,14 +450,62 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <BrandEmblem className="w-full h-full" sizeClass="w-14 h-14" />
         </div>
         <h2 className="text-lg sm:text-xl font-black text-[#0a2540] dark:text-white tracking-tight">
-          {branding.systemName || "منظومة رَصِين للأمن والسلامة"}
+          {loginWelcomeTitle || branding.systemName || "منظومة رَصِين للأمن والسلامة"}
         </h2>
         {branding.organizationName && (
-          <span className="text-xs font-bold text-[#0891b2] dark:text-cyan-300 mt-0.5">
+          <span
+            className="text-xs font-bold mt-0.5"
+            style={{ color: branding.secondaryColor || "#0891b2" }}
+          >
             {branding.organizationName}
           </span>
         )}
+        {loginWelcomeSubtitle && (
+          <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 max-w-xs leading-relaxed">
+            {loginWelcomeSubtitle}
+          </p>
+        )}
       </div>
+
+      {isOrgSuspended && (
+        <div className="mb-3 p-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-500/40 rounded-xl text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <span className="leading-relaxed font-semibold">
+            تم إيقاف هذه الجهة مؤقتاً من قبل المالك الرئيسي للمنظومة. لا يمكن تسجيل الدخول لحسابات الجهة حتى إعادة التفعيل.
+          </span>
+        </div>
+      )}
+
+      {/* Pre-Login Portal Entry Bar: Standalone Owner Center BEFORE Employee & Manager Login */}
+      {(mode === "login" || mode === "register") && (
+        <div className="mb-3.5 p-2 rounded-2xl bg-gradient-to-l from-[#0a2540] to-[#06182c] border border-amber-400/40 flex items-center justify-between gap-2 shadow-sm">
+          <div className="flex items-center gap-2 min-w-0 text-right">
+            <div className="w-8 h-8 rounded-xl bg-amber-400/15 border border-amber-300/40 text-amber-300 flex items-center justify-center shrink-0">
+              <Crown className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11.5px] font-black text-white truncate">
+                بوابة مركز المالك المستقلة
+              </div>
+              <div className="text-[10px] text-amber-200/90 truncate">
+                دخول حصري لحساب المالك وإدارة الجهات والشركات
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              setSuccessMessage(null);
+              setOwnerPasswordInput("");
+              setMode("owner_login");
+            }}
+            className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black shrink-0 cursor-pointer transition-colors"
+          >
+            دخول المالك
+          </button>
+        </div>
+      )}
 
       {/* Mode Switch Tabs for Login vs Register */}
       {(mode === "login" || mode === "register") && allowSelfRegistration && (
@@ -1015,8 +1125,253 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         </form>
       )}
+
+      {mode === "login" && (
+        <div className="mt-4 pt-3 border-t border-[#d8e7f2] dark:border-[#184468]/60 text-center">
+          <button
+            type="button"
+            onClick={() => setEmployeePortalView(true)}
+            className="w-full py-2.5 px-3 rounded-xl bg-[#08453a]/10 hover:bg-[#08453a]/15 border border-[#08453a]/25 text-[#08453a] dark:text-emerald-300 text-xs font-black flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <Smartphone className="w-4 h-4" />
+            <span>بوابة دخول تطبيق الموظفين (شاشة الجوال)</span>
+          </button>
+        </div>
+      )}
     </div>
   );
+
+  if (employeePortalView) {
+    if (isModal) {
+      return (
+        <div
+          dir="rtl"
+          role="dialog"
+          aria-modal="true"
+          aria-label="بوابة دخول تطبيق الموظفين"
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 overflow-y-auto"
+          onClick={onClose}
+        >
+          <div
+            className="w-full max-w-[400px] rounded-[34px] overflow-hidden shadow-2xl border-[5px] border-[#0a2a23] bg-white my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <EmployeeSplashLoginPreview
+              mode="live"
+              initialScreen="splash"
+              backLabel="بوابة الإدارة"
+              onClose={() => setEmployeePortalView(false)}
+              onForgotPassword={() => {
+                setEmployeePortalView(false);
+                setMode("request_reset");
+              }}
+            />
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="min-h-screen w-full bg-[#e6f0ed] flex items-center justify-center sm:p-4">
+        <div className="w-full sm:max-w-[410px] min-h-screen sm:min-h-[720px] sm:rounded-[34px] overflow-hidden sm:shadow-2xl sm:border-[5px] sm:border-[#0a2a23] bg-white">
+          <EmployeeSplashLoginPreview
+            mode="live"
+            initialScreen="splash"
+            backLabel="دخول الإدارة"
+            onClose={() => setEmployeePortalView(false)}
+            onForgotPassword={() => {
+              setEmployeePortalView(false);
+              setMode("request_reset");
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  // Dedicated Standalone Owner Center Login Portal (Strictly Owner Account Only)
+  if (mode === "owner_login") {
+    const ownerPortalCard = (
+      <div
+        dir="rtl"
+        className="relative w-full max-w-md mx-auto bg-gradient-to-b from-[#061a30] via-[#071f38] to-[#04101f] border border-amber-400/40 rounded-3xl shadow-2xl p-5 sm:p-6 text-white overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          aria-hidden="true"
+          className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-l from-amber-400 via-cyan-400 to-amber-400"
+        />
+        {isModal && onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="إغلاق نافذة مركز المالك"
+            className="absolute top-4 left-4 w-8 h-8 rounded-full bg-white/10 hover:bg-rose-500/30 border border-white/15 text-slate-200 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
+
+        {/* Executive Owner Identity Header */}
+        <div className="flex flex-col items-center text-center mb-5 pt-1">
+          <div className="relative w-16 h-16 mb-2.5 flex items-center justify-center rounded-2xl bg-[#0a2540] border-2 border-amber-400/55 shadow-lg p-2">
+            <BrandEmblem className="w-full h-full" sizeClass="w-12 h-12" />
+            <span className="absolute -bottom-1.5 -left-1.5 w-6 h-6 rounded-lg bg-amber-400 text-slate-950 flex items-center justify-center shadow">
+              <Crown className="w-3.5 h-3.5" />
+            </span>
+          </div>
+
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/15 border border-amber-300/40 text-amber-200 text-[10.5px] font-black mb-2">
+            <Lock className="w-3 h-3 text-amber-300" />
+            <span>بوابة دخول المالك المستقلة — محمية ومشفّرة</span>
+          </div>
+
+          <h2 className="text-lg sm:text-xl font-black text-white tracking-tight">
+            مركز المالك الرئيسي — منظومة رَصِين
+          </h2>
+          <p className="text-[11px] text-cyan-100/85 mt-1 max-w-xs leading-relaxed">
+            واجهة دخول معزولة لحساب المالك فقط للتحكم الكامل بالجهات والشركات والأقسام والصلاحيات والتحديثات.
+          </p>
+        </div>
+
+        {/* Owner Capabilities Strip */}
+        <div className="grid grid-cols-2 gap-2 mb-4 text-[10.5px]">
+          <div className="p-2.5 rounded-xl bg-white/5 border border-cyan-400/20 flex items-center gap-2">
+            <Building2 className="w-4 h-4 text-amber-300 shrink-0" />
+            <span className="font-bold text-slate-100">إدارة الجهات والشركات</span>
+          </div>
+          <div className="p-2.5 rounded-xl bg-white/5 border border-cyan-400/20 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-cyan-300 shrink-0" />
+            <span className="font-bold text-slate-100">صلاحيات وتحديثات فورية</span>
+          </div>
+        </div>
+
+        {error && (
+          <div className="mb-3.5 p-3 bg-rose-500/15 border border-rose-400/40 rounded-xl text-xs text-rose-200 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <span className="leading-relaxed font-semibold">{error}</span>
+          </div>
+        )}
+
+        {successMessage && (
+          <div className="mb-3.5 p-3 bg-emerald-500/15 border border-emerald-400/40 rounded-xl text-xs text-emerald-200 flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <span className="leading-relaxed font-semibold">{successMessage}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleOwnerLoginSubmit} className="space-y-3.5">
+          <div>
+            <label className="block text-[11px] font-bold text-amber-200/95 mb-1.5">
+              معرّف المالك (رقم الجوال أو المعرف الوظيفي أو البريد)
+            </label>
+            <div className="relative">
+              <input
+                type="text"
+                required
+                autoComplete="username"
+                value={ownerIdentityInput}
+                onChange={(e) => setOwnerIdentityInput(e.target.value)}
+                placeholder="مثال: 05XXXXXXXX أو OWN-001"
+                className="w-full h-12 bg-[#041222] border border-cyan-500/35 rounded-xl px-4 pl-11 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400 text-right font-medium"
+              />
+              <div className="absolute left-3.5 top-3.5 text-amber-300/80">
+                <KeyRound className="w-4 h-4" />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-amber-200/95 mb-1.5">
+              كلمة مرور المالك
+            </label>
+            <div className="relative">
+              <input
+                type="password"
+                required
+                autoComplete="current-password"
+                value={ownerPasswordInput}
+                onChange={(e) => setOwnerPasswordInput(e.target.value)}
+                placeholder="أدخل كلمة مرور حساب المالك"
+                className="w-full h-12 bg-[#041222] border border-cyan-500/35 rounded-xl px-4 pl-11 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400 text-right font-medium"
+              />
+              <div className="absolute left-3.5 top-3.5 text-amber-300/80">
+                <Lock className="w-4 h-4" />
+              </div>
+            </div>
+          </div>
+
+          <div className="p-2.5 rounded-xl bg-amber-400/10 border border-amber-400/25 text-[10.5px] text-amber-100/90 leading-relaxed flex items-start gap-2">
+            <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+            <span>
+              الدخول عبر هذه الواجهة متاح <strong>لحساب المالك فقط</strong>. يتم رفض أي محاولة دخول بحسابات الموظفين أو المدراء وتسجيلها في سجل الأمان.
+            </span>
+          </div>
+
+          <button
+            type="submit"
+            disabled={isLoading}
+            className="w-full h-12 rounded-xl bg-gradient-to-l from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-300 active:scale-[0.99] text-slate-950 text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer disabled:opacity-60"
+          >
+            <Crown className="w-4 h-4" />
+            <span>{isLoading ? "جارٍ التحقق من حساب المالك..." : "الدخول إلى مركز المالك"}</span>
+          </button>
+
+          {ownerSetupAvailable && (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setSuccessMessage(null);
+                setNewPassword("");
+                setConfirmPassword("");
+                setMode("owner_setup");
+              }}
+              className="w-full h-10 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>تهيئة حساب المالك لأول مرة</span>
+            </button>
+          )}
+        </form>
+
+        <div className="mt-4 pt-3.5 border-t border-white/10 flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              setSuccessMessage(null);
+              setMode("login");
+            }}
+            className="w-full py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-cyan-400/25 text-cyan-100 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <ArrowRight className="w-4 h-4" />
+            <span>الانتقال إلى بوابة دخول الموظفين والمدراء</span>
+          </button>
+        </div>
+      </div>
+    );
+
+    if (isModal) {
+      return (
+        <div
+          dir="rtl"
+          role="dialog"
+          aria-modal="true"
+          aria-label="واجهة تسجيل دخول المالك المستقلة"
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          onClick={onClose}
+        >
+          {ownerPortalCard}
+        </div>
+      );
+    }
+
+    return (
+      <div className="relative w-full min-h-screen bg-gradient-to-b from-[#020b17] via-[#041428] to-[#08223d] flex items-center justify-center p-4 overflow-y-auto font-sans select-none">
+        {ownerPortalCard}
+      </div>
+    );
+  }
 
   if (isModal) {
     return (
@@ -1028,8 +1383,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
         onClick={onClose}
       >
+        {loginBgUrl && (
+          <>
+            <img
+              src={loginBgUrl}
+              alt=""
+              aria-hidden="true"
+              className="fixed inset-0 w-full h-full object-cover pointer-events-none"
+            />
+            <div
+              className="fixed inset-0 pointer-events-none"
+              style={{
+                background: `linear-gradient(180deg, rgba(4,16,31,${(loginOverlayOpacity / 100).toFixed(2)}), rgba(6,24,44,${Math.min(0.95, (loginOverlayOpacity + 12) / 100).toFixed(2)}))`,
+              }}
+            />
+          </>
+        )}
         <div
-          className="relative w-full max-w-md bg-[#f4f9fd] dark:bg-[#071a2e] border border-[#cadce9] dark:border-cyan-500/35 rounded-3xl shadow-2xl p-5 sm:p-6 my-auto max-h-[92vh] overflow-y-auto"
+          className="relative z-10 w-full max-w-md bg-[#f4f9fd] dark:bg-[#071a2e] border border-[#cadce9] dark:border-cyan-500/35 rounded-3xl shadow-2xl p-5 sm:p-6 my-auto max-h-[92vh] overflow-y-auto"
           onClick={(e) => e.stopPropagation()}
         >
           {onClose && (
@@ -1050,7 +1421,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   return (
     <div className="relative w-full h-full min-h-screen bg-gradient-to-b from-[#d8edf8] via-[#eef5fa] to-[#ffffff] dark:from-[#04101f] dark:via-[#061a30] dark:to-[#0a2540] text-slate-900 dark:text-slate-100 flex flex-col justify-between items-center overflow-y-auto font-sans select-none px-4 py-6 transition-colors">
-      <div className="w-full max-w-md my-auto z-10 py-4 bg-white/80 dark:bg-[#071a2e]/90 border border-[#cadce9] dark:border-cyan-500/30 rounded-3xl p-5 sm:p-6 shadow-xl">
+      {loginBgUrl && (
+        <>
+          <img
+            src={loginBgUrl}
+            alt=""
+            aria-hidden="true"
+            className="fixed inset-0 w-full h-full object-cover pointer-events-none"
+          />
+          <div
+            className="fixed inset-0 pointer-events-none"
+            style={{
+              background: `linear-gradient(180deg, rgba(4,16,31,${(loginOverlayOpacity / 100).toFixed(2)}), rgba(6,24,44,${Math.min(0.95, (loginOverlayOpacity + 10) / 100).toFixed(2)}))`,
+            }}
+          />
+        </>
+      )}
+      <div className="w-full max-w-md my-auto z-10 py-4 bg-white/90 dark:bg-[#071a2e]/92 backdrop-blur-sm border border-[#cadce9] dark:border-cyan-500/30 rounded-3xl p-5 sm:p-6 shadow-xl">
         {authCardContent}
       </div>
     </div>

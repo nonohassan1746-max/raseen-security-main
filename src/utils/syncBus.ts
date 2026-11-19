@@ -34,6 +34,8 @@ export type SyncResource =
   | "app_design"
   | "dynamic_modules"
   | "employee_chat"
+  | "key_management"
+  | "maintenance"
   | "notifications";
 
 export type SyncTransportMode = "websocket" | "sse" | "polling";
@@ -65,7 +67,9 @@ class CentralSyncBus {
   private reconnectTimer: number | null = null;
   private sseFallbackTimer: number | null = null;
   private versionPollTimer: number | null = null;
+  private wsPingTimer: number | null = null;
   private started = false;
+  private unloading = false;
   private lastKnownVersion = 0;
   private initialBuildId: string | null = null;
   private wsConnected = false;
@@ -122,6 +126,7 @@ class CentralSyncBus {
 
     window.addEventListener("focus", this.handleWindowWake);
     window.addEventListener("online", this.handleWindowWake);
+    window.addEventListener("beforeunload", this.handleBeforeUnload);
     document.addEventListener("visibilitychange", this.handleVisibilityChange);
 
     // Lightweight fallback reconciliation check: only poll frequently when neither WS nor SSE is active
@@ -136,8 +141,42 @@ class CentralSyncBus {
     }, 20000);
   }
 
+  private handleBeforeUnload = () => {
+    this.unloading = true;
+    this.stopWsPing();
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.sseFallbackTimer !== null) {
+      window.clearTimeout(this.sseFallbackTimer);
+      this.sseFallbackTimer = null;
+    }
+    if (this.versionPollTimer !== null) {
+      window.clearInterval(this.versionPollTimer);
+      this.versionPollTimer = null;
+    }
+    try {
+      this.ws?.close(1000, "page unload");
+    } catch {
+      // ignore
+    }
+    try {
+      this.sse?.close();
+    } catch {
+      // ignore
+    }
+  };
+
+  private stopWsPing() {
+    if (this.wsPingTimer !== null) {
+      window.clearInterval(this.wsPingTimer);
+      this.wsPingTimer = null;
+    }
+  }
+
   private handleWindowWake = () => {
-    if (navigator.onLine === false) return;
+    if (this.unloading || navigator.onLine === false) return;
     if (!this.wsConnected && (!this.ws || this.ws.readyState === WebSocket.CLOSED)) {
       this.connectWebSocket();
     }
@@ -156,17 +195,18 @@ class CentralSyncBus {
   };
 
   private connectSseFallbackSoon() {
-    if (this.sseFallbackTimer !== null) return;
+    if (this.sseFallbackTimer !== null || this.unloading) return;
     this.sseFallbackTimer = window.setTimeout(() => {
       this.sseFallbackTimer = null;
-      if (!this.wsConnected) {
+      if (!this.wsConnected && !this.unloading) {
         this.connectSse();
       }
     }, 2500);
   }
 
   private connectWebSocket() {
-    if (typeof window === "undefined" || typeof WebSocket === "undefined") return;
+    if (this.unloading || typeof window === "undefined" || typeof WebSocket === "undefined") return;
+    if (navigator.onLine === false) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -177,6 +217,14 @@ class CentralSyncBus {
       this.ws = socket;
 
       socket.onopen = () => {
+        if (this.unloading) {
+          try {
+            socket.close(1000, "page unload");
+          } catch {
+            // ignore
+          }
+          return;
+        }
         this.wsConnected = true;
         this.reconnectAttempt = 0;
         if (this.sse) {
@@ -184,13 +232,31 @@ class CentralSyncBus {
           this.sse = null;
           this.sseConnected = false;
         }
+        this.stopWsPing();
+        this.wsPingTimer = window.setInterval(() => {
+          if (socket.readyState === WebSocket.OPEN) {
+            try {
+              socket.send(JSON.stringify({ type: "sync:ping" }));
+            } catch {
+              // ignore transient send error
+            }
+          }
+        }, 25000);
         this.notifyStatus();
       };
 
       socket.onmessage = (evt) => {
         try {
-          const payload = JSON.parse(String(evt.data || "{}")) as SyncEventPayload;
-          this.handleIncomingPayload(payload);
+          const payload = JSON.parse(String(evt.data || "{}")) as Omit<SyncEventPayload, "type"> & {
+            type?: SyncEventPayload["type"] | "sync:pong";
+          };
+          if (payload?.type === "sync:pong") {
+            if (typeof payload.buildId === "string") {
+              this.checkBuildUpdate(payload.buildId);
+            }
+            return;
+          }
+          this.handleIncomingPayload(payload as SyncEventPayload);
         } catch {
           // ignore malformed messages
         }
@@ -198,25 +264,33 @@ class CentralSyncBus {
 
       socket.onclose = () => {
         this.wsConnected = false;
+        this.stopWsPing();
         if (this.ws === socket) this.ws = null;
         this.notifyStatus();
-        this.connectSse();
-        this.scheduleReconnect();
+        if (!this.unloading) {
+          this.connectSse();
+          this.scheduleReconnect();
+        }
       };
 
       socket.onerror = () => {
         this.wsConnected = false;
         this.notifyStatus();
-        this.connectSse();
+        if (!this.unloading) {
+          this.connectSse();
+        }
       };
     } catch {
-      this.connectSse();
-      this.scheduleReconnect();
+      if (!this.unloading) {
+        this.connectSse();
+        this.scheduleReconnect();
+      }
     }
   }
 
   private connectSse() {
-    if (typeof window === "undefined" || typeof EventSource === "undefined") return;
+    if (this.unloading || typeof window === "undefined" || typeof EventSource === "undefined") return;
+    if (navigator.onLine === false) return;
     if (this.sse || this.wsConnected) return;
     try {
       const es = new EventSource("/api/sync/stream");
@@ -248,11 +322,12 @@ class CentralSyncBus {
   }
 
   private scheduleReconnect() {
-    if (this.reconnectTimer !== null) return;
+    if (this.unloading || this.reconnectTimer !== null) return;
     const delay = Math.min(20000, 2000 * Math.pow(1.6, Math.min(this.reconnectAttempt, 5)));
     this.reconnectAttempt += 1;
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
+      if (this.unloading || navigator.onLine === false) return;
       this.connectWebSocket();
       if (!isApiRateLimited() && Date.now() - this.lastReconcileAt >= 5000) {
         void this.reconcileWithServer(false);

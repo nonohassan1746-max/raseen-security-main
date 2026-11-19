@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowUp,
   Briefcase,
+  Building2,
   CalendarClock,
   Camera,
   CheckCircle2,
@@ -86,12 +87,16 @@ import { extractApiErrorMessage, safeReadJson } from "../utils/fetchSessionInter
 import { useSyncRefresh } from "../utils/syncBus";
 import { OwnerAppDesignStudio } from "./OwnerAppDesignStudio";
 import { OwnerEmployeeChatPanel } from "./OwnerEmployeeChatPanel";
+import { OwnerMaintenancePanel } from "./OwnerMaintenancePanel";
+import { OwnerOrganizationsHub } from "./OwnerOrganizationsHub";
 
 type OwnerSubTab =
   | "overview"
+  | "organizations"
   | "builder"
   | "apps_management"
   | "employee_chat_mgmt"
+  | "maintenance_mgmt"
   | "changelogs"
   | "versions"
   | "backups"
@@ -2180,9 +2185,11 @@ export const OwnerCenterView: React.FC = () => {
 
   const navTabs: { id: OwnerSubTab; label: string; icon: React.ElementType; badge?: number }[] = [
     { id: "overview", label: "لوحة المالك", icon: ShieldCheck },
+    { id: "organizations", label: "الجهات والشركات", icon: Building2 },
     { id: "builder", label: "منشئ الأقسام والخانات الديناميكي", icon: FolderPlus, badge: dynamicModules.length },
     { id: "apps_management", label: "إدارة التطبيقات", icon: Palette },
     { id: "employee_chat_mgmt", label: "إدارة شات الموظفين", icon: MessageSquare },
+    { id: "maintenance_mgmt", label: "إدارة الصيانة", icon: Wrench },
     { id: "versions", label: "التحديث والاستعادة", icon: GitBranch, badge: versions.length },
     { id: "backups", label: "النسخ الاحتياطي التلقائي", icon: Database, badge: backups.length },
     { id: "changelogs", label: "التعديلات البرمجية", icon: Code2, badge: changelogs.length },
@@ -2261,6 +2268,19 @@ export const OwnerCenterView: React.FC = () => {
               </span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setActiveSubTab("organizations")}
+            className={`h-9 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              activeSubTab === "organizations"
+                ? "bg-amber-500 text-slate-950 border border-amber-300"
+                : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-900 dark:text-amber-200 border border-amber-400/50"
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            <span>إدارة الجهات والشركات</span>
+          </button>
 
           <button
             type="button"
@@ -4186,10 +4206,34 @@ export const OwnerCenterView: React.FC = () => {
       )}
 
       {/* ================================================================= */}
+      {/* TAB 1B-MT: MULTI-TENANT ORGANIZATIONS & COMPANIES HUB             */}
+      {/* ================================================================= */}
+      {activeSubTab === "organizations" && (
+        <OwnerOrganizationsHub
+          onNotify={showToast}
+          onChanged={() => {
+            void loadAllOwnerData(true);
+          }}
+        />
+      )}
+
+      {/* ================================================================= */}
       {/* TAB 1D: OWNER-EXCLUSIVE EMPLOYEE CHAT MANAGEMENT                  */}
       {/* ================================================================= */}
       {activeSubTab === "employee_chat_mgmt" && (
         <OwnerEmployeeChatPanel
+          onNotify={showToast}
+          onChanged={() => {
+            void loadAllOwnerData(true);
+          }}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1E: OWNER-CONTROLLED MAINTENANCE & PROJECTS MANAGEMENT        */}
+      {/* ================================================================= */}
+      {activeSubTab === "maintenance_mgmt" && (
+        <OwnerMaintenancePanel
           onNotify={showToast}
           onChanged={() => {
             void loadAllOwnerData(true);

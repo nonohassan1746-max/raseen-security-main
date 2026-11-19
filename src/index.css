@@ -174,3 +174,19 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(156, 163, 175, 0.7);
 }
+
+/* Scoped Employee App Theme Tokens (Matching Ministry Reference Images — Employee App ONLY) */
+[data-employee-theme="ministry-green"] {
+  --brand-primary: #08453a;
+  --brand-primary-mid: #0a5446;
+  --brand-primary-dark: #06352c;
+  --brand-secondary: #0e7c51;
+  --brand-secondary-light: #e5a93c;
+  --app-accent: #e5a93c;
+  --app-canvas-light: #f4f8f7;
+  --app-surface-light: #ffffff;
+  --app-btn-bg: #08453a;
+  --app-btn-text: #ffffff;
+  --app-icon-color: #08453a;
+}
+
