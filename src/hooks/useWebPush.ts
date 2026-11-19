@@ -25,35 +25,62 @@ export function useWebPush() {
   const checkExistingSubscription = useCallback(async () => {
     try {
       if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
-      const reg = await navigator.serviceWorker.getRegistration();
-      if (reg) {
-        const sub = await reg.pushManager.getSubscription();
-        setIsSubscribed(Boolean(sub));
+      let reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) {
+        reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => undefined);
+      }
+      if (!reg) return;
 
-        if (sub && user && user.status === "active" && !user.isArchived && user.role !== "owner") {
-          const subJson = sub.toJSON();
-          fetch("/api/notifications/subscribe", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-user-id": user.id,
-              "x-user-role": user.role,
-            },
-            body: JSON.stringify({
-              userId: user.id,
-              userName: user.name,
-              role: user.role,
-              subscription: {
-                endpoint: sub.endpoint,
-                keys: {
-                  p256dh: subJson.keys?.p256dh || "",
-                  auth: subJson.keys?.auth || "",
-                },
-              },
-              deviceInfo: navigator.userAgent.slice(0, 100),
-            }),
-          }).catch((err) => console.warn("Auto-sync push subscription warning:", err));
+      let sub = await reg.pushManager.getSubscription();
+      if (
+        !sub &&
+        "Notification" in window &&
+        Notification.permission === "granted" &&
+        user &&
+        user.status === "active" &&
+        !user.isArchived &&
+        user.role !== "owner"
+      ) {
+        try {
+          const vapidRes = await fetch("/api/notifications/vapid-public-key");
+          const { publicKey } = await vapidRes.json();
+          if (publicKey) {
+            const applicationServerKey = urlBase64ToUint8Array(publicKey);
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: applicationServerKey as unknown as BufferSource,
+            });
+          }
+        } catch (autoSubErr) {
+          console.warn("Silent push auto-subscribe skipped:", autoSubErr);
         }
+      }
+
+      setIsSubscribed(Boolean(sub));
+
+      if (sub && user && user.status === "active" && !user.isArchived && user.role !== "owner") {
+        const subJson = sub.toJSON();
+        fetch("/api/notifications/subscribe", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-user-id": user.id,
+            "x-user-role": user.role,
+          },
+          body: JSON.stringify({
+            userId: user.id,
+            userName: user.name,
+            role: user.role,
+            subscription: {
+              endpoint: sub.endpoint,
+              keys: {
+                p256dh: subJson.keys?.p256dh || "",
+                auth: subJson.keys?.auth || "",
+              },
+            },
+            deviceInfo: navigator.userAgent.slice(0, 100),
+          }),
+        }).catch((err) => console.warn("Auto-sync push subscription warning:", err));
       }
     } catch (err) {
       console.warn("Could not check push subscription:", err);

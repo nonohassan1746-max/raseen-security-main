@@ -62,11 +62,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     resetPassword,
     isLoading,
   } = useAuth();
-  const { branding } = useSettings();
+  const { branding, sharedSettings } = useSettings();
+  const allowSelfRegistration = sharedSettings?.allowSelfRegistration !== false;
+  const biometricPolicyEnabled = sharedSettings?.biometricPolicyEnabled !== false;
 
   const localBinding = getLocalBiometricBinding();
 
-  const [mode, setMode] = useState<AuthModalMode>(initialMode);
+  const [mode, setMode] = useState<AuthModalMode>(() =>
+    initialMode === "register" && sharedSettings?.allowSelfRegistration === false ? "login" : initialMode
+  );
   const [phoneOrUsername, setPhoneOrUsername] = useState(
     () => localStorage.getItem("saved_phone") || localBinding?.identity || ""
   );
@@ -111,11 +115,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    setMode(initialMode);
+    setMode(initialMode === "register" && !allowSelfRegistration ? "login" : initialMode);
     setError(null);
     setSuccessMessage(null);
     setRegCompletedInfo(null);
-  }, [initialMode]);
+  }, [initialMode, allowSelfRegistration]);
 
   useEffect(() => {
     fetch("/api/auth/owner-setup-status")
@@ -354,7 +358,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   const isBiometricReadyOnServer = Boolean(
-    biometricAvailability?.accountFound &&
+    biometricPolicyEnabled &&
+      biometricAvailability?.accountFound &&
       biometricAvailability?.supervisorApproved &&
       biometricAvailability?.hasPasswordLoginCompleted &&
       biometricAvailability?.biometricEnabled &&
@@ -393,7 +398,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       </div>
 
       {/* Mode Switch Tabs for Login vs Register */}
-      {(mode === "login" || mode === "register") && (
+      {(mode === "login" || mode === "register") && allowSelfRegistration && (
         <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#e4f3fa] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] rounded-2xl mb-4">
           <button
             type="button"
@@ -428,6 +433,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <UserPlus className="w-3.5 h-3.5" />
             <span>إنشاء حساب جديد</span>
           </button>
+        </div>
+      )}
+
+      {!allowSelfRegistration && mode === "login" && (
+        <div className="mb-3 p-2.5 rounded-xl bg-slate-100 dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-[11px] text-slate-600 dark:text-slate-300 text-center">
+          إنشاء الحسابات الجديدة من الزوار معطل حالياً حسب الإعدادات المشتركة للمنظومة.
         </div>
       )}
 

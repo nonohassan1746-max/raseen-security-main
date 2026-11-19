@@ -36,9 +36,11 @@ import {
   UserPlus,
   LogIn,
   FolderPlus,
+  MessageSquare,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
+import { useEmployeeChat } from "../context/EmployeeChatContext";
 import { canAccessTab, isPrimaryManagerUser } from "../utils/permissions";
 import { BrandEmblem } from "./MinistryEmblem";
 import { useSyncRefresh } from "../utils/syncBus";
@@ -76,6 +78,7 @@ export type ExecutiveTab =
   | "managers_permissions"
   | "manager_review"
   | "owner_center"
+  | "employee_chat"
   | "support"
   | `dynamic:${string}`;
 
@@ -166,12 +169,14 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
   dynamicModules = [],
 }) => {
   const { logout, user, openAuthModal } = useAuth();
-  const { settings, updateSettings, branding } = useSettings();
+  const { settings, updateSettings, branding, activeAppDesign, sharedSettings } = useSettings();
+  const { summary: chatSummary, chatEnabled, unreadCount: chatUnreadCount } = useEmployeeChat();
   const isDark = settings.theme === "dark";
   const isApprovedActiveUser = Boolean(user && user.status === "active" && !user.isArchived);
   const isManager = isApprovedActiveUser && !forceEmployeePreview && user?.role === "manager";
   const isPrimaryManager = isApprovedActiveUser && !forceEmployeePreview && isPrimaryManagerUser(user);
   const isOwner = isApprovedActiveUser && user?.role === "owner";
+  const effectiveDesign = isOwner ? null : activeAppDesign;
 
   const [isMinistryTrialOnly, setIsMinistryTrialOnly] = useState<boolean>(true);
 
@@ -212,7 +217,10 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
     try {
       const saved = localStorage.getItem(GROUPS_STORAGE_KEY);
       if (saved) {
-        return { ...DEFAULT_OPEN_GROUPS, ...JSON.parse(saved) };
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return { ...DEFAULT_OPEN_GROUPS, ...parsed };
+        }
       }
     } catch {
       //
@@ -246,20 +254,32 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
       intelligence: [],
     };
     if (!isApprovedActiveUser) return map;
-    (dynamicModules || []).forEach((mod) => {
-      if (!mod.enabled) return;
-      if (forceEmployeePreview && !(mod.permissions?.visibleToRoles || []).includes("employee")) {
-        return;
-      }
-      const placement = map[mod.sidebarPlacement] ? mod.sidebarPlacement : "custom";
-      map[placement].push({
-        id: `dynamic:${mod.id}`,
-        label: mod.title,
-        icon: getDynamicModuleLucideIcon(mod.icon),
+    const effectiveRole = forceEmployeePreview
+      ? "employee"
+      : isOwner
+      ? "owner"
+      : isManager
+      ? "manager"
+      : "employee";
+    [...(dynamicModules || [])]
+      .filter(
+        (mod) =>
+          mod.enabled &&
+          mod.published !== false &&
+          !mod.hiddenFromMenu &&
+          (mod.permissions?.visibleToRoles || []).includes(effectiveRole)
+      )
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+      .forEach((mod) => {
+        const placement = map[mod.sidebarPlacement] ? mod.sidebarPlacement : "custom";
+        map[placement].push({
+          id: `dynamic:${mod.id}`,
+          label: mod.title,
+          icon: getDynamicModuleLucideIcon(mod.icon),
+        });
       });
-    });
     return map;
-  }, [dynamicModules, isApprovedActiveUser, forceEmployeePreview]);
+  }, [dynamicModules, isApprovedActiveUser, forceEmployeePreview, isOwner, isManager]);
 
   const groups: SidebarGroupConfig[] = useMemo(
     () => [
@@ -338,6 +358,11 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
         iconClasses: "text-[#0d9488] dark:text-teal-300",
         borderClasses: "border-teal-200/80 dark:border-[#154d4a]",
         items: [
+          {
+            id: "employee_chat",
+            label: chatSummary?.chatTitle || "شات الموظفين",
+            icon: MessageSquare,
+          },
           {
             id: "employees",
             label: "إدارة الموظفين",
@@ -465,7 +490,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
         ],
       },
     ],
-    [isManager, isMinistryTrialOnly, visibleDynamicByPlacement]
+    [isManager, isMinistryTrialOnly, visibleDynamicByPlacement, chatSummary?.chatTitle]
   );
 
   const systemItems: SidebarNavItem[] = useMemo(
@@ -487,10 +512,28 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
 
   const isItemVisible = (item: SidebarNavItem): boolean => {
     if (item.ownerOnly) return isOwner;
+    if (isOwner) {
+      if (typeof item.id === "string" && item.id.startsWith("dynamic:")) {
+        return true;
+      }
+      return item.id === "support";
+    }
+    const hiddenSet = new Set(effectiveDesign?.hiddenTabs || []);
+    if (item.id !== "owner_center" && item.id !== "support" && hiddenSet.has(item.id)) {
+      return false;
+    }
+    if (
+      effectiveDesign?.features?.enableAiAssistant === false &&
+      (item.id === "ai_intelligence_center" || item.id === "ai_assistant")
+    ) {
+      return false;
+    }
+    if (item.id === "employee_chat") {
+      return isApprovedActiveUser && !isOwner && chatEnabled && canAccessTab(user, "employee_chat");
+    }
     if (typeof item.id === "string" && item.id.startsWith("dynamic:")) {
       return isApprovedActiveUser;
     }
-    if (isOwner) return item.id === "support";
     if (item.primaryManagerOnly && !isPrimaryManager) return false;
     if (item.managerOnly && !isManager) return false;
     if (item.id === "ministry_geofence" && !isManager && isMinistryTrialOnly) {
@@ -531,7 +574,70 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
   };
 
   const compactMode = !isMobileDrawer && isCollapsed;
-  const visibleSystemItems = systemItems.filter(isItemVisible);
+  const customTabLabels = effectiveDesign?.tabLabels || {};
+  const visibleSystemItems = systemItems
+    .filter(isItemVisible)
+    .map((item) => ({
+      ...item,
+      label: customTabLabels[item.id]?.trim() ? customTabLabels[item.id] : item.label,
+    }));
+
+  const orderedGroups = useMemo(() => {
+    const viewOrderList = effectiveDesign?.viewOrder || [];
+    const viewRank = new Map<string, number>();
+    viewOrderList.forEach((v, idx) => viewRank.set(v, idx));
+
+    const sortItems = (items: SidebarNavItem[]) => {
+      if (viewRank.size === 0) return items;
+      return [...items].sort((a, b) => {
+        const ra = viewRank.has(a.id) ? viewRank.get(a.id)! : 9999;
+        const rb = viewRank.has(b.id) ? viewRank.get(b.id)! : 9999;
+        return ra - rb;
+      });
+    };
+
+    const groupOrderList = effectiveDesign?.groupOrder || [];
+    const groupRank = new Map<string, number>();
+    groupOrderList.forEach((g, idx) => groupRank.set(g, idx));
+
+    const customTitles = effectiveDesign?.groupTitles || {};
+    const tabLabelsMap = effectiveDesign?.tabLabels || {};
+
+    return [...groups]
+      .sort((a, b) => {
+        if (a.id === "owner") return -1;
+        if (b.id === "owner") return 1;
+        const ra = groupRank.has(a.id) ? groupRank.get(a.id)! : 9999;
+        const rb = groupRank.has(b.id) ? groupRank.get(b.id)! : 9999;
+        return ra - rb;
+      })
+      .map((g) => ({
+        ...g,
+        title: customTitles[g.id]?.trim() ? customTitles[g.id] : g.title,
+        items: sortItems(g.items).map((item) => ({
+          ...item,
+          label: tabLabelsMap[item.id]?.trim() ? tabLabelsMap[item.id] : item.label,
+        })),
+      }));
+  }, [
+    groups,
+    effectiveDesign?.groupOrder,
+    effectiveDesign?.groupTitles,
+    effectiveDesign?.viewOrder,
+    effectiveDesign?.tabLabels,
+  ]);
+
+  const sidebarStyleMode = effectiveDesign?.sidebarStyle || "grouped";
+  const iconStyleMode = effectiveDesign?.iconStyle || "duotone";
+  const customIconColor = effectiveDesign?.iconColor;
+  const navBtnRadiusClass =
+    effectiveDesign?.buttonRadius === "sm"
+      ? "rounded-md"
+      : effectiveDesign?.buttonRadius === "md"
+      ? "rounded-lg"
+      : effectiveDesign?.buttonRadius === "full"
+      ? "rounded-full"
+      : "rounded-xl";
 
   return (
     <aside
@@ -543,7 +649,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
           : `${
               compactMode ? "w-[78px]" : "w-72"
             } shrink-0 sticky top-0 h-[calc(100vh-65px)] flex flex-col transition-all duration-200`
-      } bg-[#eef5fa] dark:bg-[#06182c] text-[#0b2545] dark:text-slate-100 border-l border-[#cadce9] dark:border-[#143554] shadow-xl select-none overflow-hidden`}
+      } app-sidebar-bg text-[#0b2545] dark:text-slate-100 border-l border-[#cadce9] dark:border-[#143554] shadow-xl select-none overflow-hidden`}
     >
       {/* Top Brand Header + Desktop Collapse Toggle + Theme Switcher */}
       <div
@@ -559,10 +665,20 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
           {!compactMode && (
             <div className="min-w-0 text-right">
               <div className="text-[13px] font-black text-white leading-tight truncate">
-                {branding.systemName || "منظومة رَصِين للأمن والسلامة"}
+                {(effectiveDesign?.appName && effectiveDesign.appName !== "منظومة رَصِين للأمن والسلامة"
+                  ? effectiveDesign.appName
+                  : undefined) ||
+                  sharedSettings?.systemName ||
+                  branding.systemName ||
+                  "منظومة رَصِين للأمن والسلامة"}
               </div>
               <div className="text-[10.5px] font-semibold text-cyan-300 truncate mt-0.5">
-                {branding.organizationName || branding.slogan || "معاً .. لبيئة عمل آمنة ومستدامة"}
+                {effectiveDesign?.appSlogan ||
+                  sharedSettings?.organizationName ||
+                  branding.organizationName ||
+                  sharedSettings?.slogan ||
+                  branding.slogan ||
+                  "معاً .. لبيئة عمل آمنة ومستدامة"}
               </div>
             </div>
           )}
@@ -570,15 +686,17 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
 
         <div className={`flex items-center gap-1.5 shrink-0 ${compactMode ? "w-full justify-center" : ""}`}>
           {/* Light / Dark Mode Switch */}
-          <button
-            type="button"
-            onClick={toggleTheme}
-            title={isDark ? "التبديل إلى الوضع الفاتح" : "التبديل إلى الوضع الداكن"}
-            aria-label={isDark ? "التبديل إلى الوضع الفاتح" : "التبديل إلى الوضع الداكن"}
-            className="w-8 h-8 rounded-full bg-white/10 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 flex items-center justify-center transition-colors cursor-pointer"
-          >
-            {isDark ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4 text-cyan-200" />}
-          </button>
+          {effectiveDesign?.features?.enableThemeSwitcher !== false && (
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={isDark ? "التبديل إلى الوضع الفاتح" : "التبديل إلى الوضع الداكن"}
+              aria-label={isDark ? "التبديل إلى الوضع الفاتح" : "التبديل إلى الوضع الداكن"}
+              className="w-8 h-8 rounded-full bg-white/10 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 flex items-center justify-center transition-colors cursor-pointer"
+            >
+              {isDark ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4 text-cyan-200" />}
+            </button>
+          )}
 
           {/* Collapse/Expand on Desktop OR Close on Mobile Drawer */}
           {isMobileDrawer ? (
@@ -607,7 +725,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
 
       {/* Scrollable Grouped Navigation List */}
       <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-2.5">
-        {groups.map((group) => {
+        {orderedGroups.map((group) => {
           const visibleItems = group.items.filter(isItemVisible);
           if (visibleItems.length === 0) return null;
 
@@ -615,25 +733,68 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
           const isOpen = compactMode ? true : openGroups[group.id];
           const hasActiveItem = visibleItems.some((item) => item.id === activeTab);
 
+          const renderNavIcon = (Icon: React.ElementType, isActive: boolean) => {
+            if (iconStyleMode === "badge_rounded" || iconStyleMode === "badge_circle") {
+              const badgeShape = iconStyleMode === "badge_circle" ? "rounded-full" : "rounded-lg";
+              return (
+                <span
+                  className={`w-6 h-6 ${badgeShape} flex items-center justify-center shrink-0 transition-colors ${
+                    isActive ? "bg-white/20 text-white" : "bg-cyan-500/12 dark:bg-cyan-400/15"
+                  }`}
+                  style={!isActive && customIconColor ? { color: customIconColor } : undefined}
+                >
+                  <Icon className="w-3.5 h-3.5" strokeWidth={2} />
+                </span>
+              );
+            }
+            return (
+              <Icon
+                className={`w-4 h-4 shrink-0 ${
+                  isActive ? "text-white" : "text-[#0891b2] dark:text-cyan-300"
+                }`}
+                style={!isActive && customIconColor ? { color: customIconColor } : undefined}
+                strokeWidth={iconStyleMode === "outlined" ? 1.65 : 2.15}
+              />
+            );
+          };
+
+          const sectionShellClass =
+            sidebarStyleMode === "open_clean"
+              ? "bg-transparent border-0 shadow-none"
+              : sidebarStyleMode === "compact_cards"
+              ? `rounded-xl border overflow-hidden transition-colors app-surface-card shadow-xs ${
+                  hasActiveItem && !isOpen
+                    ? "ring-1 ring-cyan-500/60 border-cyan-400 dark:border-cyan-400/60"
+                    : group.borderClasses
+                }`
+              : `rounded-2xl border overflow-hidden transition-colors app-surface-card shadow-xs ${
+                  hasActiveItem && !isOpen
+                    ? "ring-1 ring-cyan-500/60 border-cyan-400 dark:border-cyan-400/60"
+                    : group.borderClasses
+                }`;
+
           return (
-            <section
-              key={group.id}
-              className={`rounded-2xl border overflow-hidden transition-colors bg-white/95 dark:bg-[#09213a]/90 shadow-xs ${
-                hasActiveItem && !isOpen
-                  ? "ring-1 ring-cyan-500/60 border-cyan-400 dark:border-cyan-400/60"
-                  : group.borderClasses
-              }`}
-            >
+            <section key={group.id} className={sectionShellClass}>
               {/* Collapsible Group Header */}
               {!compactMode ? (
                 <button
                   type="button"
                   onClick={() => toggleGroup(group.id)}
                   aria-expanded={isOpen}
-                  className={`w-full px-3 py-2 flex items-center justify-between gap-2 text-xs font-black transition-colors cursor-pointer ${group.headerClasses}`}
+                  className={`w-full px-3 ${
+                    sidebarStyleMode === "compact_cards" ? "py-1.5 text-[11px]" : "py-2 text-xs"
+                  } flex items-center justify-between gap-2 font-black transition-colors cursor-pointer ${
+                    sidebarStyleMode === "open_clean"
+                      ? "text-[#0a2540] dark:text-cyan-200 hover:bg-white/40 dark:hover:bg-white/5 rounded-lg"
+                      : group.headerClasses
+                  }`}
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <GroupIcon className={`w-4 h-4 shrink-0 ${group.iconClasses}`} />
+                    <GroupIcon
+                      className={`w-4 h-4 shrink-0 ${
+                        sidebarStyleMode === "open_clean" ? "text-[#0891b2] dark:text-cyan-300" : group.iconClasses
+                      }`}
+                    />
                     <span className="truncate">{group.title}</span>
                   </div>
                   <ChevronDown
@@ -653,9 +814,8 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
 
               {/* Group Items */}
               {isOpen && (
-                <div className="p-1.5 space-y-1">
+                <div className={sidebarStyleMode === "compact_cards" ? "p-1 space-y-0.5" : "p-1.5 space-y-1"}>
                   {visibleItems.map((item) => {
-                    const Icon = item.icon;
                     const isActive = activeTab === item.id;
 
                     return (
@@ -665,22 +825,31 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
                         onClick={() => handleSelectItem(item.id)}
                         title={item.label}
                         className={`w-full flex items-center ${
-                          compactMode ? "justify-center px-2 py-2.5" : "justify-start gap-2.5 px-3 py-2"
-                        } min-h-[40px] rounded-xl text-[12.5px] transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                          compactMode
+                            ? "justify-center px-2 py-2.5"
+                            : sidebarStyleMode === "compact_cards"
+                            ? "justify-start gap-2 px-2.5 py-1.5"
+                            : "justify-start gap-2.5 px-3 py-2"
+                        } ${sidebarStyleMode === "compact_cards" ? "min-h-[34px] text-[12px]" : "min-h-[40px] text-[12.5px]"} ${navBtnRadiusClass} transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                           isActive
                             ? "brand-active-nav text-white font-bold"
                             : "text-[#0f2942] dark:text-slate-200 font-semibold hover:bg-[#e4f3fa] dark:hover:bg-[#0e3254] hover:text-[#0369a1] dark:hover:text-cyan-200"
                         }`}
                       >
-                        <Icon
-                          className={`w-4 h-4 shrink-0 ${
-                            isActive
-                              ? "text-white"
-                              : "text-[#0891b2] dark:text-cyan-300"
-                          }`}
-                        />
+                        {renderNavIcon(item.icon, isActive)}
                         {!compactMode && (
                           <span className="text-right leading-snug flex-1">{item.label}</span>
+                        )}
+                        {item.id === "employee_chat" && chatUnreadCount > 0 && (
+                          <span
+                            className={`min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-mono tabular-nums font-black flex items-center justify-center shrink-0 ${
+                              isActive
+                                ? "bg-white text-[#0891b2]"
+                                : "bg-rose-600 text-white"
+                            }`}
+                          >
+                            {chatUnreadCount > 99 ? "99+" : chatUnreadCount}
+                          </span>
                         )}
                         {!compactMode && !isApprovedActiveUser && item.id !== "dashboard" && (
                           <Lock className="w-3.5 h-3.5 opacity-55 shrink-0" />
@@ -696,7 +865,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
 
         {/* System Utility Group (Settings + Support) matching reference layout */}
         {visibleSystemItems.length > 0 && (
-          <section className="rounded-2xl border border-[#cadce9] dark:border-[#184468] bg-white/95 dark:bg-[#09213a]/90 p-1.5 space-y-1 shadow-xs">
+          <section className="rounded-2xl border border-[#cadce9] dark:border-[#184468] app-surface-card p-1.5 space-y-1 shadow-xs">
             {visibleSystemItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
@@ -708,7 +877,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
                   title={item.label}
                   className={`w-full flex items-center ${
                     compactMode ? "justify-center px-2 py-2.5" : "justify-start gap-2.5 px-3 py-2"
-                  } min-h-[40px] rounded-xl text-[12.5px] transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                  } min-h-[40px] ${navBtnRadiusClass} text-[12.5px] transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                     isActive
                       ? "brand-active-nav text-white font-bold"
                       : "text-[#0f2942] dark:text-slate-200 font-semibold hover:bg-[#e4f3fa] dark:hover:bg-[#0e3254] hover:text-[#0369a1] dark:hover:text-cyan-200"
@@ -718,6 +887,7 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
                     className={`w-4 h-4 shrink-0 ${
                       isActive ? "text-white" : "text-[#0891b2] dark:text-cyan-300"
                     }`}
+                    style={!isActive && customIconColor ? { color: customIconColor } : undefined}
                   />
                   {!compactMode && (
                     <span className="text-right leading-snug flex-1">{item.label}</span>
@@ -733,22 +903,24 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
       <div className="shrink-0 p-2.5 border-t border-[#cadce9] dark:border-[#143554] bg-[#e5f0f7] dark:bg-[#051526] space-y-1.5">
         {!isApprovedActiveUser ? (
           <>
-            <button
-              type="button"
-              onClick={() => {
-                if (isMobileDrawer && onCloseMobileDrawer) {
-                  onCloseMobileDrawer();
-                }
-                openAuthModal("register");
-              }}
-              title="إنشاء حساب جديد"
-              className={`w-full flex items-center ${
-                compactMode ? "justify-center px-2 py-2.5" : "justify-start gap-2.5 px-3 py-2"
-              } min-h-[40px] rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white text-[12.5px] font-bold transition-colors cursor-pointer`}
-            >
-              <UserPlus className="w-4 h-4 shrink-0" />
-              {!compactMode && <span>إنشاء حساب جديد</span>}
-            </button>
+            {sharedSettings?.allowSelfRegistration !== false && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isMobileDrawer && onCloseMobileDrawer) {
+                    onCloseMobileDrawer();
+                  }
+                  openAuthModal("register");
+                }}
+                title="إنشاء حساب جديد"
+                className={`w-full flex items-center ${
+                  compactMode ? "justify-center px-2 py-2.5" : "justify-start gap-2.5 px-3 py-2"
+                } min-h-[40px] rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white text-[12.5px] font-bold transition-colors cursor-pointer`}
+              >
+                <UserPlus className="w-4 h-4 shrink-0" />
+                {!compactMode && <span>إنشاء حساب جديد</span>}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

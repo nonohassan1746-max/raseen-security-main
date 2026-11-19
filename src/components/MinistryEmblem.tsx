@@ -1,5 +1,7 @@
 import React from "react";
+import { Compass, Crown, Radar } from "lucide-react";
 import { useSettings } from "../context/SettingsContext";
+import { AppDesignLogoPreset } from "../types";
 
 interface RaseenLogoProps {
   className?: string;
@@ -62,6 +64,7 @@ interface BrandEmblemProps {
   overrideLogoUrl?: string | null;
   overridePrimary?: string;
   overrideSecondary?: string;
+  overridePreset?: AppDesignLogoPreset;
   alt?: string;
 }
 
@@ -71,17 +74,38 @@ export const BrandEmblem: React.FC<BrandEmblemProps> = ({
   overrideLogoUrl,
   overridePrimary,
   overrideSecondary,
+  overridePreset,
   alt,
 }) => {
-  const { branding } = useSettings();
-  const logoUrl = overrideLogoUrl !== undefined ? overrideLogoUrl : branding.logoDataUrl;
-  const primary = overridePrimary || branding.primaryColor || "#0a2540";
-  const secondary = overrideSecondary || branding.secondaryColor || "#0891b2";
-  const label = alt || branding.organizationName || "منظومة رَصِين";
+  const { branding, activeAppDesign } = useSettings();
+  const preset: AppDesignLogoPreset =
+    overridePreset ?? activeAppDesign?.logoPreset ?? "shield";
+  const logoUrl =
+    overrideLogoUrl !== undefined
+      ? overrideLogoUrl
+      : preset === "custom_image" && activeAppDesign?.logoDataUrl
+      ? activeAppDesign.logoDataUrl
+      : activeAppDesign?.logoDataUrl ?? branding.logoDataUrl;
+  const primary = overridePrimary || activeAppDesign?.primaryColor || branding.primaryColor || "#0a2540";
+  const secondary =
+    overrideSecondary || activeAppDesign?.secondaryColor || branding.secondaryColor || "#0891b2";
+  const label = alt || activeAppDesign?.appName || branding.organizationName || "منظومة رَصِين";
+
+  const renderPresetBadge = (IconComponent: React.ElementType) => (
+    <div
+      className={`${sizeClass} rounded-xl flex items-center justify-center shrink-0 border border-white/30 shadow-sm text-white`}
+      style={{
+        backgroundImage: `linear-gradient(135deg, ${primary}, ${secondary})`,
+      }}
+      aria-label={label}
+    >
+      <IconComponent className="w-[58%] h-[58%]" />
+    </div>
+  );
 
   return (
     <div className={`flex items-center gap-2.5 shrink-0 ${className}`}>
-      {logoUrl ? (
+      {logoUrl && (preset === "custom_image" || overrideLogoUrl !== undefined || !activeAppDesign) ? (
         <div className="p-1 rounded-xl bg-white/95 dark:bg-white/95 shadow-sm border border-white/30 flex items-center justify-center shrink-0">
           <img
             src={logoUrl}
@@ -89,6 +113,12 @@ export const BrandEmblem: React.FC<BrandEmblemProps> = ({
             className={`${sizeClass} object-contain rounded-lg`}
           />
         </div>
+      ) : preset === "crown" ? (
+        renderPresetBadge(Crown)
+      ) : preset === "compass" ? (
+        renderPresetBadge(Compass)
+      ) : preset === "radar" ? (
+        renderPresetBadge(Radar)
       ) : (
         <RaseenDefaultLogo
           className={`${sizeClass} drop-shadow-sm shrink-0`}

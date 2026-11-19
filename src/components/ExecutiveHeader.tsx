@@ -65,7 +65,22 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
   onOpenEmployees,
 }) => {
   const { user, logout, openAuthModal, pendingRegistration } = useAuth();
-  const { settings, updateSettings, branding } = useSettings();
+  const { settings, updateSettings, branding, activeAppDesign, sharedSettings } = useSettings();
+  const effectiveDesign = user?.role === "owner" ? null : activeAppDesign;
+  const resolvedSystemTitle =
+    (effectiveDesign?.appName && effectiveDesign.appName !== "منظومة رَصِين للأمن والسلامة"
+      ? effectiveDesign.appName
+      : undefined) ||
+    sharedSettings?.systemName ||
+    branding.systemName ||
+    "منظومة رَصِين للأمن والسلامة";
+  const resolvedOrgTitle =
+    (effectiveDesign?.appName && effectiveDesign.appName !== "منظومة رَصِين للأمن والسلامة"
+      ? effectiveDesign.appName
+      : undefined) ||
+    sharedSettings?.organizationName ||
+    branding.organizationName ||
+    "منظومة رَصِين";
   const isDark = settings.theme === "dark";
   const isApprovedActiveUser = Boolean(user && user.status === "active" && !user.isArchived);
   const isPrimaryManager = isApprovedActiveUser && isPrimaryManagerUser(user);
@@ -267,7 +282,11 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
       {/* Top turquoise accent line */}
       <div
         className="absolute top-0 left-0 right-0 h-[2px]"
-        style={{ background: `linear-gradient(to right, transparent, ${branding.secondaryColor || "#0891b2"}, transparent)` }}
+        style={{
+          background: `linear-gradient(to right, transparent, ${
+            effectiveDesign?.accentColor || effectiveDesign?.secondaryColor || branding.secondaryColor || "#0891b2"
+          }, transparent)`,
+        }}
       />
 
       <div className="flex items-center justify-between gap-3">
@@ -289,14 +308,22 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
             </button>
           )}
           <div className="flex flex-col text-right min-w-0">
-            <h1 className="text-base sm:text-xl lg:text-2xl font-black text-white tracking-tight leading-tight truncate">
-              {branding.systemName || "منظومة رَصِين للأمن والسلامة"}
+            <h1
+              className={`text-base sm:text-xl lg:text-2xl ${
+                effectiveDesign?.headingWeight === "bold"
+                  ? "font-bold"
+                  : effectiveDesign?.headingWeight === "extrabold"
+                  ? "font-extrabold"
+                  : "font-black"
+              } text-white tracking-tight leading-tight truncate`}
+            >
+              {resolvedSystemTitle}
             </h1>
             <p className="text-xs sm:text-sm font-bold text-cyan-100 tracking-tight truncate">
-              {branding.departmentName || "إدارة الأمن والسلامة"}
+              {effectiveDesign?.appSubtitle || sharedSettings?.departmentName || branding.departmentName || "إدارة الأمن والسلامة"}
             </p>
             <div className="flex items-center gap-1.5 mt-0.5 text-[10px] sm:text-xs text-cyan-300 font-semibold truncate">
-              <span>{branding.slogan || "معاً .. لبيئة عمل آمنة ومستدامة"}</span>
+              <span>{effectiveDesign?.appSlogan || sharedSettings?.slogan || branding.slogan || "معاً .. لبيئة عمل آمنة ومستدامة"}</span>
             </div>
           </div>
         </div>
@@ -311,7 +338,7 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
           <div className="flex flex-col items-start text-right">
             <div className="flex items-center gap-2">
               <h2 className="text-sm sm:text-base font-black text-white tracking-tight">
-                {branding.organizationName || "منظومة رَصِين"}
+                {resolvedOrgTitle}
               </h2>
               {canEditBranding && onOpenBrandingSettings && (
                 <button
@@ -325,9 +352,9 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
                 </button>
               )}
             </div>
-            {branding.organizationSubtitle && (
+            {(effectiveDesign?.appSubtitle || branding.organizationSubtitle) && (
               <span className="text-[10px] text-cyan-300 font-sans tracking-wider uppercase font-semibold" dir="ltr">
-                {branding.organizationSubtitle}
+                {effectiveDesign?.appSubtitle || branding.organizationSubtitle}
               </span>
             )}
           </div>
@@ -338,15 +365,17 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
         {/* ========================================================= */}
         <div className="flex items-center gap-2 sm:gap-3">
           {/* Light / Dark Mode Switch */}
-          <button
-            type="button"
-            onClick={() => updateSettings({ theme: isDark ? "light" : "dark" })}
-            title={isDark ? "التبديل إلى الوضع الفاتح" : "التبديل إلى الوضع الداكن"}
-            aria-label={isDark ? "التبديل إلى الوضع الفاتح" : "التبديل إلى الوضع الداكن"}
-            className="p-2 rounded-xl bg-white/10 hover:bg-cyan-500/20 border border-cyan-400/25 text-white transition-all shadow-xs cursor-pointer"
-          >
-            {isDark ? <Sun className="w-4 h-4 text-cyan-300" /> : <Moon className="w-4 h-4 text-cyan-200" />}
-          </button>
+          {effectiveDesign?.features?.enableThemeSwitcher !== false && (
+            <button
+              type="button"
+              onClick={() => updateSettings({ theme: isDark ? "light" : "dark" })}
+              title={isDark ? "التبديل إلى الوضع الفاتح" : "التبديل إلى الوضع الداكن"}
+              aria-label={isDark ? "التبديل إلى الوضع الفاتح" : "التبديل إلى الوضع الداكن"}
+              className="p-2 rounded-xl bg-white/10 hover:bg-cyan-500/20 border border-cyan-400/25 text-white transition-all shadow-xs cursor-pointer"
+            >
+              {isDark ? <Sun className="w-4 h-4 text-cyan-300" /> : <Moon className="w-4 h-4 text-cyan-200" />}
+            </button>
+          )}
 
           {/* Mobile PWA Installation Button */}
           {onOpenInstallModal && (
@@ -361,7 +390,7 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
           )}
 
           {/* Mobile Preview Toggle Button */}
-          {onToggleMobilePreview && (
+          {onToggleMobilePreview && effectiveDesign?.features?.enableMobilePreviewToggle !== false && (
             <button
               onClick={onToggleMobilePreview}
               className={`px-2.5 sm:px-3 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 transition-all shadow-xs active:scale-95 cursor-pointer ${
@@ -401,14 +430,16 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
                   <span>طلبك بانتظار الاعتماد</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => openAuthModal("register")}
-                className="px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] border border-cyan-300/50 text-white text-[11px] sm:text-xs font-black flex items-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>إنشاء حساب جديد</span>
-              </button>
+              {sharedSettings?.allowSelfRegistration !== false && (
+                <button
+                  type="button"
+                  onClick={() => openAuthModal("register")}
+                  className="px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] border border-cyan-300/50 text-white text-[11px] sm:text-xs font-black flex items-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>إنشاء حساب جديد</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => openAuthModal("login")}
@@ -421,6 +452,7 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
           ) : (
             <>
               {/* Notification Bell + Targeted Popover */}
+              {effectiveDesign?.features?.enableNotificationsBell !== false && (
               <div className="relative" ref={notifRef}>
             <button
               onClick={() => {
@@ -541,6 +573,7 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Manager User Profile Card */}
           <div className="relative" ref={profileMenuRef}>

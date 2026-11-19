@@ -19,6 +19,7 @@ import {
   Lock,
   LogIn,
   MapPin,
+  MessageSquare,
   Moon,
   Radar,
   RefreshCw,
@@ -36,6 +37,7 @@ import {
 import { ExecutiveTab } from "./ExecutiveSidebar";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
+import { useEmployeeChat } from "../context/EmployeeChatContext";
 import { canAccessTab } from "../utils/permissions";
 import { useSyncRefresh } from "../utils/syncBus";
 import { isApiRateLimited } from "../utils/fetchSessionInterceptor";
@@ -103,9 +105,12 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
     openAuthModal,
     checkPendingRegistrationStatus,
   } = useAuth();
-  const { branding } = useSettings();
+  const { branding, activeAppDesign, sharedSettings } = useSettings();
+  const { summary: chatSummary, chatEnabled, isOpen: chatIsOpen, unreadCount: chatUnreadCount } =
+    useEmployeeChat();
   const isApprovedActiveUser = Boolean(user && user.status === "active" && !user.isArchived);
   const isManager = isApprovedActiveUser && user?.role === "manager";
+  const effectiveDesign = user?.role === "owner" ? null : activeAppDesign;
 
   const [loading, setLoading] = useState<boolean>(false);
   const [checkingPending, setCheckingPending] = useState<boolean>(false);
@@ -385,7 +390,27 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
   }, [authHeaders, user?.id, user?.role]);
 
   useSyncRefresh(
-    ["*"],
+    [
+      "attendance",
+      "employees",
+      "shifts",
+      "schedules",
+      "incidents",
+      "risks",
+      "inspections",
+      "violations",
+      "permissions",
+      "fingerprint_corrections",
+      "site_handovers",
+      "control_center",
+      "radar",
+      "branches",
+      "security_posts",
+      "fire_extinguishers",
+      "fire_training",
+      "equipment",
+      "circulars",
+    ],
     () => {
       loadDashboardData(true);
     },
@@ -768,6 +793,16 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
   // Quick Shortcuts (Strictly filtered by user permissions)
   const quickShortcuts = useMemo(() => {
     const items: { id: ExecutiveTab; label: string; icon: React.ElementType; badge?: number }[] = [
+      ...(chatEnabled && canAccessTab(user, "employee_chat")
+        ? [
+            {
+              id: "employee_chat" as ExecutiveTab,
+              label: chatSummary?.chatTitle || "شات الموظفين",
+              icon: MessageSquare,
+              badge: chatUnreadCount > 0 ? chatUnreadCount : undefined,
+            },
+          ]
+        : []),
       { id: "circulars", label: "التعاميم الرسمية", icon: FileText },
       { id: "equipment", label: "معدات السلامة", icon: FireExtinguisher, badge: extinguishersCount > 0 ? extinguishersCount : undefined },
       { id: "completed_tours", label: "الجولات المنجزة", icon: ClipboardCheck },
@@ -780,14 +815,18 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
       { id: "reports", label: "التقارير والإحصائيات", icon: BarChart3 },
       { id: "support", label: "الدعم والمساعدة", icon: Headphones },
     ];
-    return items.filter((item) => canAccessTab(user, item.id)).slice(0, 10);
+    return items.filter((item) => canAccessTab(user, item.id)).slice(0, 12);
   }, [
     user,
+    chatEnabled,
+    chatSummary?.chatTitle,
+    chatUnreadCount,
     extinguishersCount,
     openIncidents.length,
     violationsCount,
     pendingFingerprintCount,
     pendingLeaveCount,
+    siteDelayedAlerts.length,
   ]);
 
   // Compute Shift Display List with Real Employee Counts
@@ -815,6 +854,24 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
     ringCircumference * (1 - Math.min(100, Math.max(0, attendanceStats.attendanceRate)) / 100);
   const shiftStrokeOffset =
     ringCircumference * (1 - Math.min(100, Math.max(0, shiftCoveragePercent)) / 100);
+
+  const orderedDashboardSections = useMemo(() => {
+    const defaultOrder = ["hero", "kpis", "sites", "alerts", "quick_actions"];
+    const customOrder = effectiveDesign?.dashboardSectionOrder;
+    if (!Array.isArray(customOrder) || customOrder.length === 0) return defaultOrder;
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const k of customOrder) {
+      if (defaultOrder.includes(k) && !seen.has(k)) {
+        seen.add(k);
+        list.push(k);
+      }
+    }
+    for (const k of defaultOrder) {
+      if (!seen.has(k)) list.push(k);
+    }
+    return list;
+  }, [effectiveDesign?.dashboardSectionOrder]);
 
   if (!isApprovedActiveUser) {
     const guestServiceCards: {
@@ -883,25 +940,29 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
               <div className="lg:col-span-8 space-y-3 text-right">
                 <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold">
                   <ShieldCheck className="w-4 h-4 text-cyan-300" />
-                  <span>{branding.departmentName || "إدارة الأمن والسلامة"}</span>
+                  <span>{sharedSettings?.departmentName || branding.departmentName || "إدارة الأمن والسلامة"}</span>
                 </div>
                 <h2 className="text-xl sm:text-2xl lg:text-3xl font-black text-white leading-snug">
-                  مرحباً بكم في {branding.systemName || "منظومة رَصِين للأمن والسلامة"}
+                  مرحباً بكم في {sharedSettings?.systemName || branding.systemName || "منظومة رَصِين للأمن والسلامة"}
                 </h2>
                 <p className="text-xs sm:text-sm text-cyan-100/90 leading-relaxed max-w-2xl">
                   منصة موحدة لإدارة العمليات الميدانية، استلام وتسليم المواقع بالكاميرا المباشرة، ومتابعة الحضور والانضباط والسلامة.
-                  يمكنك إنشاء حسابك الجديد باسم المستخدم وكلمة المرور وإرسال طلب التفعيل للمدير، وتظل الخدمات مقفلة حتى الموافقة على الحساب.
+                  {sharedSettings?.allowSelfRegistration !== false
+                    ? " يمكنك إنشاء حسابك الجديد باسم المستخدم وكلمة المرور وإرسال طلب التفعيل للمدير، وتظل الخدمات مقفلة حتى الموافقة على الحساب."
+                    : " يرجى تسجيل الدخول بحسابك المعتمد من الإدارة للوصول إلى كافة خدمات المنصة."}
                 </p>
 
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => openAuthModal("register")}
-                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] border border-cyan-300/50 text-white text-xs sm:text-sm font-black flex items-center gap-2 shadow-md transition-all cursor-pointer"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                    <span>إنشاء حساب جديد</span>
-                  </button>
+                  {sharedSettings?.allowSelfRegistration !== false && (
+                    <button
+                      type="button"
+                      onClick={() => openAuthModal("register")}
+                      className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] border border-cyan-300/50 text-white text-xs sm:text-sm font-black flex items-center gap-2 shadow-md transition-all cursor-pointer"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>إنشاء حساب جديد</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openAuthModal("login")}
@@ -917,15 +978,15 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
                 <div className="rounded-2xl overflow-hidden border border-cyan-400/30 shadow-md h-44 bg-[#061a30] relative">
                   <img
                     src="/assets/building_banner_pure.png"
-                    alt={branding.organizationName || "منظومة رَصِين"}
+                    alt={sharedSettings?.organizationName || branding.organizationName || "منظومة رَصِين"}
                     className="w-full h-full object-cover object-center"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#061a30]/90 via-[#061a30]/25 to-transparent flex flex-col justify-end p-3 text-right">
                     <span className="text-xs font-black text-white">
-                      {branding.organizationName || "منظومة رَصِين"}
+                      {sharedSettings?.organizationName || branding.organizationName || "منظومة رَصِين"}
                     </span>
                     <span className="text-[11px] text-cyan-200 font-semibold">
-                      {branding.slogan || "معاً .. لبيئة عمل آمنة ومستدامة"}
+                      {sharedSettings?.slogan || branding.slogan || "معاً .. لبيئة عمل آمنة ومستدامة"}
                     </span>
                   </div>
                 </div>
@@ -1052,18 +1113,11 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
     );
   }
 
-  return (
-    <div
-      dir="rtl"
-      className="flex-1 bg-[#eef5fa] dark:bg-[#051424] text-slate-900 dark:text-slate-100 font-sans overflow-y-auto transition-colors"
-    >
-      <div className="p-3 sm:p-4 lg:p-5 space-y-3.5 max-w-[1440px] mx-auto">
-        {/* ============================================================== */}
-        {/* 1. لوحة حالة الأمن الآن (Security Status Now Strip)            */}
-        {/* ============================================================== */}
+  const heroSectionEl = (
         <section
+          key="hero"
           aria-label="حالة الأمن الآن"
-          className="rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 bg-white dark:bg-[#081d33] px-3.5 py-2.5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-2.5"
+          className="rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 app-surface-card px-3.5 py-2.5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-2.5"
         >
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -1145,11 +1199,11 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
             </button>
           </div>
         </section>
+  );
 
-        {/* ============================================================== */}
-        {/* 2. بطاقات إحصائيات الحضور والغياب والتأخير (4 KPI Cards)      */}
-        {/* ============================================================== */}
+  const kpisSectionEl = (
         <section
+          key="kpis"
           aria-label="إحصائيات الأفراد والحضور"
           className="grid grid-cols-2 xl:grid-cols-4 gap-3"
         >
@@ -1253,13 +1307,12 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
             </div>
           </button>
         </section>
+  );
 
-        {/* ============================================================== */}
-        {/* 3. MIDDLE ROW: حالة المواقع الثلاثة + مركز التصوير المباشر + الدوائر */}
-        {/* ============================================================== */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
+  const sitesSectionEl = (
+        <section key="sites" className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
           {/* Right Panel (RTL): حالة المواقع الثلاثة (3 cols) */}
-          <div className="lg:col-span-3 rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 bg-white dark:bg-[#081d33] p-3.5 shadow-xs flex flex-col justify-between gap-2.5">
+          <div className="lg:col-span-3 rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 app-surface-card p-3.5 shadow-xs flex flex-col justify-between gap-2.5">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#143554]">
               <h2 className="text-xs sm:text-sm font-black text-[#0a2540] dark:text-white flex items-center gap-1.5">
                 <MapPin className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
@@ -1582,13 +1635,12 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
             </button>
           </div>
         </section>
+  );
 
-        {/* ============================================================== */}
-        {/* 4. BOTTOM ROW: حالة الورديات اليوم + التنبيهات والبلاغات + KPI */}
-        {/* ============================================================== */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
+  const alertsSectionEl = (
+        <section key="alerts" className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
           {/* Panel 1 (Right in RTL): حالة الورديات اليوم (4 cols) */}
-          <div className="lg:col-span-4 rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 bg-white dark:bg-[#081d33] p-3.5 shadow-xs flex flex-col justify-between gap-2.5">
+          <div className="lg:col-span-4 rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 app-surface-card p-3.5 shadow-xs flex flex-col justify-between gap-2.5">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#143554]">
               <h2 className="text-xs sm:text-sm font-black text-[#0a2540] dark:text-white flex items-center gap-1.5">
                 <CalendarDays className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
@@ -1763,13 +1815,13 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
             </div>
           </div>
         </section>
+  );
 
-        {/* ============================================================== */}
-        {/* 5. اختصارات سريعة للأقسام المهمة (Quick Shortcuts Bar)         */}
-        {/* ============================================================== */}
+  const quickActionsSectionEl = (
         <section
+          key="quick_actions"
           aria-label="اختصارات سريعة"
-          className="rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 bg-white dark:bg-[#081d33] p-3.5 shadow-xs"
+          className="rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 app-surface-card p-3.5 shadow-xs"
         >
           <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-100 dark:border-[#143554]">
             <h2 className="text-xs sm:text-sm font-black text-[#0a2540] dark:text-white flex items-center gap-1.5">
@@ -1781,7 +1833,7 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-6 lg:grid-cols-12 gap-2">
             {quickShortcuts.map((item) => {
               const Icon = item.icon;
               return (
@@ -1805,6 +1857,160 @@ export const CommandCenterDashboard: React.FC<CommandCenterDashboardProps> = ({
             })}
           </div>
         </section>
+  );
+
+  const enabledCustomFeatures = (effectiveDesign?.features?.customFeatures || []).filter(
+    (feat) => feat.enabled && feat.showOnDashboard !== false
+  );
+
+  const showOperationalDirective = Boolean(
+    effectiveDesign?.appSettings?.showDirectiveOnDashboard &&
+      effectiveDesign?.appSettings?.operationalDirectiveBody?.trim()
+  );
+
+  const sectionMap: Record<string, React.ReactNode> = {
+    hero: heroSectionEl,
+    kpis: kpisSectionEl,
+    sites: sitesSectionEl,
+    alerts: alertsSectionEl,
+    quick_actions:
+      effectiveDesign?.features?.enableQuickActionsBar === false ? null : quickActionsSectionEl,
+  };
+
+  return (
+    <div
+      dir="rtl"
+      className="flex-1 app-canvas-bg text-slate-900 dark:text-slate-100 font-sans overflow-y-auto transition-colors"
+    >
+      <div className="p-3 sm:p-4 lg:p-5 space-y-3.5 max-w-[1440px] mx-auto">
+        {showOperationalDirective && (
+          <section
+            aria-label="التوجيه التشغيلي للتطبيق"
+            className="rounded-2xl border border-cyan-300/70 dark:border-cyan-500/35 bg-cyan-50/80 dark:bg-[#082440] px-4 py-3 text-right space-y-1"
+          >
+            <div className="flex items-center gap-2 text-xs font-black text-[#0a2540] dark:text-cyan-200">
+              <FileText className="w-4 h-4 text-[#0891b2] dark:text-cyan-300 shrink-0" />
+              <span>
+                {effectiveDesign?.appSettings?.operationalDirectiveTitle || "توجيهات تشغيلية معتمدة"}
+              </span>
+            </div>
+            <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
+              {effectiveDesign?.appSettings?.operationalDirectiveBody}
+            </p>
+          </section>
+        )}
+
+        {chatEnabled && canAccessTab(user, "employee_chat") && user?.role !== "owner" && (
+          <section aria-label="شات الموظفين الجماعي">
+            <button
+              type="button"
+              onClick={() => safeNavigate("employee_chat")}
+              className="w-full text-right rounded-2xl border border-[#cadce9] dark:border-cyan-500/30 app-surface-card hover:border-[#0891b2] dark:hover:border-cyan-400 px-4 py-3 shadow-xs transition-all cursor-pointer flex items-center justify-between gap-3 group"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="relative w-11 h-11 rounded-2xl bg-[#0a2540] text-cyan-300 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                  <MessageSquare className="w-5 h-5" />
+                  {chatUnreadCount > 0 && (
+                    <span className="absolute -top-1.5 -left-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 text-white text-[10px] font-mono tabular-nums font-black flex items-center justify-center border-2 border-white dark:border-[#081d33]">
+                      {chatUnreadCount > 99 ? "99+" : chatUnreadCount}
+                    </span>
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs sm:text-sm font-black text-[#0a2540] dark:text-white">
+                      {chatSummary?.chatTitle || "شات الموظفين"}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        chatIsOpen
+                          ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300"
+                          : "bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300"
+                      }`}
+                    >
+                      {chatIsOpen ? "مفتوح للمشاركة" : "مغلق — للقراءة فقط"}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                    {chatSummary?.lastMessage
+                      ? `${chatSummary.lastMessage.senderName}: ${
+                          chatSummary.lastMessage.text || "أرسل مرفقاً"
+                        }`
+                      : "المحادثة الجماعية المباشرة لجميع الموظفين تحت إشراف المدير"}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {chatUnreadCount > 0 && (
+                  <span className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold tabular-nums">
+                    {chatUnreadCount} غير مقروءة
+                  </span>
+                )}
+                <ChevronLeft className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
+              </div>
+            </button>
+          </section>
+        )}
+
+        {orderedDashboardSections.map((key) => sectionMap[key] || null)}
+
+        {enabledCustomFeatures.length > 0 && (
+          <section
+            aria-label="الخصائص الإضافية المعتمدة للتطبيق"
+            className="rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 app-surface-card p-3.5 shadow-xs space-y-2.5"
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#143554]">
+              <h2 className="text-xs sm:text-sm font-black text-[#0a2540] dark:text-white flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-[#0891b2] dark:text-cyan-300" />
+                <span>خصائص وإجراءات التطبيق المعتمدة</span>
+              </h2>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {enabledCustomFeatures.length} خاصية نشطة
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {enabledCustomFeatures.map((feat) => {
+                const targetTab = (feat.targetTab || "") as ExecutiveTab;
+                const canJump = Boolean(targetTab && canAccessTab(user, targetTab));
+                return (
+                  <button
+                    key={feat.id}
+                    type="button"
+                    onClick={() => {
+                      if (canJump) safeNavigate(targetTab);
+                    }}
+                    className={`text-right rounded-xl border border-[#cadce9] dark:border-[#163d61] bg-[#f7fbfe] dark:bg-[#0b2540] p-3 transition-all flex items-start justify-between gap-2 ${
+                      canJump
+                        ? "hover:border-[#0891b2] dark:hover:border-cyan-400 cursor-pointer"
+                        : "cursor-default"
+                    }`}
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-black text-[#0a2540] dark:text-white truncate">
+                          {feat.title}
+                        </span>
+                        {feat.badgeText && (
+                          <span className="text-[10px] font-bold text-[#0891b2] dark:text-cyan-300 shrink-0">
+                            · {feat.badgeText}
+                          </span>
+                        )}
+                      </div>
+                      {feat.description && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {feat.description}
+                        </p>
+                      )}
+                    </div>
+                    {canJump && (
+                      <ChevronLeft className="w-4 h-4 text-[#0891b2] dark:text-cyan-300 shrink-0 mt-0.5" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
       </div>
     </div>
   );

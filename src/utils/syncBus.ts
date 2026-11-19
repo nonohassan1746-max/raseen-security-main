@@ -31,7 +31,9 @@ export type SyncResource =
   | "security_posts"
   | "settings"
   | "branding"
+  | "app_design"
   | "dynamic_modules"
+  | "employee_chat"
   | "notifications";
 
 export type SyncTransportMode = "websocket" | "sse" | "polling";
@@ -438,7 +440,7 @@ export function useSyncRefresh(
       debounceTimerRef.current = window.setTimeout(() => {
         debounceTimerRef.current = null;
         callbackRef.current(event);
-      }, 260);
+      }, 140);
     });
 
     return () => {

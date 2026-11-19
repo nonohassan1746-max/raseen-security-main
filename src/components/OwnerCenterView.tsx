@@ -5,14 +5,23 @@ import {
   Archive,
   ArrowDown,
   ArrowUp,
+  Briefcase,
   CalendarClock,
+  Camera,
   CheckCircle2,
+  CheckSquare,
+  ChevronDown,
+  ChevronUp,
+  ClipboardList,
   Clock,
   Code2,
   Database,
   Download,
+  Eye,
+  EyeOff,
   FileCode2,
   FileJson,
+  FileText,
   FolderPlus,
   GitBranch,
   Globe,
@@ -21,6 +30,10 @@ import {
   KeyRound,
   Layers,
   Lock,
+  MessageSquare,
+  Monitor,
+  Palette,
+  Paperclip,
   Pencil,
   Plus,
   Power,
@@ -32,12 +45,15 @@ import {
   Server,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Tag,
   Trash2,
   Upload,
   UserCheck,
   Users,
+  Video,
+  Wrench,
   X,
 } from "lucide-react";
 import {
@@ -46,12 +62,18 @@ import {
   AppVersionStatus,
   AutoBackupConfig,
   DatabaseBackupRecord,
+  DynamicAttachmentKind,
   DynamicFieldDefinition,
   DynamicFieldType,
   DynamicModuleDefinition,
   DynamicModuleIcon,
   DynamicModulePermissions,
+  DynamicModuleRecord,
+  DynamicRequestCategory,
+  DynamicRequestStatus,
+  DynamicRequestTemplate,
   DynamicRole,
+  DynamicSectionTask,
   DynamicSidebarPlacement,
   OwnerChangeCategory,
   OwnerChangeLogEntry,
@@ -62,10 +84,14 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { extractApiErrorMessage, safeReadJson } from "../utils/fetchSessionInterceptor";
 import { useSyncRefresh } from "../utils/syncBus";
+import { OwnerAppDesignStudio } from "./OwnerAppDesignStudio";
+import { OwnerEmployeeChatPanel } from "./OwnerEmployeeChatPanel";
 
 type OwnerSubTab =
   | "overview"
   | "builder"
+  | "apps_management"
+  | "employee_chat_mgmt"
   | "changelogs"
   | "versions"
   | "backups"
@@ -74,14 +100,126 @@ type OwnerSubTab =
 
 const DYNAMIC_FIELD_TYPE_LABELS: Record<DynamicFieldType, string> = {
   text: "نص قصير",
-  textarea: "نص متعدد الأسطر",
+  textarea: "ملاحظات / نص مفصل",
   number: "رقم",
   date: "تاريخ",
   time: "وقت",
   select: "قائمة خيارات محددة",
   boolean: "نعم / لا (خيار ثنائي)",
   employee_select: "اختيار موظف من النظام",
+  image: "صورة (كاميرا / معرض)",
+  video: "فيديو (كاميرا / معرض)",
+  file: "ملف / مستند",
+  media: "مرفق متعدد (صورة / فيديو / ملف)",
 };
+
+const DYNAMIC_FIELD_PRESET_LIBRARY: {
+  id: string;
+  label: string;
+  key: string;
+  type: DynamicFieldType;
+  required: boolean;
+  placeholder?: string;
+  options?: string[];
+}[] = [
+  {
+    id: "preset_subject",
+    label: "العنوان / الموضوع",
+    key: "subject_title",
+    type: "text",
+    required: true,
+    placeholder: "اكتب العنوان المختصر...",
+  },
+  {
+    id: "preset_location",
+    label: "الموقع / الجهة",
+    key: "location_site",
+    type: "text",
+    required: true,
+    placeholder: "مثال: البوابة الرئيسية / الدور الأول",
+  },
+  {
+    id: "preset_notes",
+    label: "ملاحظات تفصيلية",
+    key: "detailed_notes",
+    type: "textarea",
+    required: false,
+    placeholder: "اكتب الملاحظات والتفاصيل...",
+  },
+  {
+    id: "preset_number",
+    label: "العدد / الكمية",
+    key: "quantity_count",
+    type: "number",
+    required: false,
+    placeholder: "0",
+  },
+  {
+    id: "preset_date",
+    label: "التاريخ",
+    key: "record_date",
+    type: "date",
+    required: true,
+  },
+  {
+    id: "preset_time",
+    label: "الوقت",
+    key: "record_time",
+    type: "time",
+    required: false,
+  },
+  {
+    id: "preset_priority",
+    label: "درجة الأهمية / الأولوية",
+    key: "priority_level",
+    type: "select",
+    required: true,
+    options: ["عادي", "متوسط", "مهم", "عاجل", "طارئ"],
+  },
+  {
+    id: "preset_violation_level",
+    label: "درجة المخالفة / التقييم",
+    key: "severity_grade",
+    type: "select",
+    required: true,
+    options: ["مطابق", "ملاحظة بسيطة", "مخالفة متوسطة", "مخالفة جسيمة"],
+  },
+  {
+    id: "preset_boolean",
+    label: "هل تم التحقق / المطابقة؟",
+    key: "is_verified",
+    type: "boolean",
+    required: false,
+  },
+  {
+    id: "preset_employee",
+    label: "الموظف المعني",
+    key: "target_employee",
+    type: "employee_select",
+    required: false,
+  },
+  {
+    id: "preset_photo",
+    label: "صورة بالكاميرا أو المعرض",
+    key: "photo_evidence",
+    type: "image",
+    required: false,
+  },
+  {
+    id: "preset_video",
+    label: "فيديو توثيقي (كاميرا أو معرض)",
+    key: "video_evidence",
+    type: "video",
+    required: false,
+  },
+  {
+    id: "preset_file",
+    label: "مستند / ملف مرفق",
+    key: "document_file",
+    type: "file",
+    required: false,
+  },
+];
 
 const DYNAMIC_PLACEMENT_LABELS: Record<DynamicSidebarPlacement, string> = {
   custom: "أقسام النظام المخصصة (مجموعة مستقلة)",
@@ -93,12 +231,17 @@ const DYNAMIC_PLACEMENT_LABELS: Record<DynamicSidebarPlacement, string> = {
 
 const DYNAMIC_ICON_OPTIONS: { value: DynamicModuleIcon; label: string }[] = [
   { value: "Layers", label: "طبقات / مخصص" },
-  { value: "ClipboardList", label: "قائمة فحص" },
-  { value: "FileText", label: "نموذج / سجل" },
+  { value: "ClipboardList", label: "قائمة فحص وطلبات" },
+  { value: "AlertTriangle", label: "مخالفات وبلاغات وتنبيهات" },
+  { value: "Camera", label: "تصوير وتوثيق" },
+  { value: "Video", label: "فيديو وبث ميداني" },
+  { value: "Wrench", label: "طلبات خدمة وصيانة" },
+  { value: "Briefcase", label: "مهام وأعمال" },
+  { value: "Paperclip", label: "مرفقات وملفات" },
+  { value: "FileText", label: "تقارير ونماذج" },
   { value: "Shield", label: "أمن وحماية" },
   { value: "CheckSquare", label: "مهام واعتماد" },
   { value: "Database", label: "بيانات وأرشيف" },
-  { value: "AlertTriangle", label: "تنبيهات وملاحظات" },
   { value: "Users", label: "شؤون الأفراد" },
   { value: "Clock", label: "أوقات ومناوبات" },
   { value: "FolderPlus", label: "مجلد إضافة" },
@@ -109,6 +252,32 @@ const DYNAMIC_ROLE_LABELS: Record<DynamicRole, string> = {
   manager: "المدراء والمشرفون",
   employee: "الموظفون",
 };
+
+const DYNAMIC_REQUEST_CATEGORY_LABELS: Record<DynamicRequestCategory, string> = {
+  violation: "نموذج مخالفة",
+  incident_report: "نموذج بلاغ",
+  photo_request: "طلب تصوير وتوثيق",
+  service_request: "طلب خدمة",
+  task: "مهمة عمل",
+  report: "نموذج تقرير",
+  custom: "نموذج مخصص",
+};
+
+const OWNER_RECORD_STATUS_LABELS: Record<DynamicRequestStatus, string> = {
+  new: "جديد",
+  in_progress: "قيد التنفيذ",
+  approved: "معتمد",
+  completed: "مكتمل",
+  rejected: "مرفوض",
+};
+
+const DYNAMIC_ATTACHMENT_KIND_LABELS: Record<DynamicAttachmentKind, string> = {
+  image: "الصور (كاميرا / معرض)",
+  video: "الفيديوهات (كاميرا / معرض)",
+  file: "الملفات والمستندات (PDF/Word/Excel)",
+};
+
+const DEFAULT_ATTACHMENT_KINDS: DynamicAttachmentKind[] = ["image", "video", "file"];
 
 function createEmptyField(order: number): DynamicFieldDefinition {
   return {
@@ -121,6 +290,471 @@ function createEmptyField(order: number): DynamicFieldDefinition {
     options: [],
     showInTable: true,
     order,
+  };
+}
+
+function createFieldFromPreset(presetId: string, order: number): DynamicFieldDefinition {
+  const found = DYNAMIC_FIELD_PRESET_LIBRARY.find((p) => p.id === presetId);
+  const uid = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  if (!found) return createEmptyField(order);
+  return {
+    id: `fld-${uid}`,
+    key: `${found.key}_${order + 1}`,
+    label: found.label,
+    type: found.type,
+    required: found.required,
+    placeholder: found.placeholder || "",
+    options: found.options ? [...found.options] : [],
+    showInTable: true,
+    order,
+  };
+}
+
+function createEmptySectionTask(order: number): DynamicSectionTask {
+  return {
+    id: `dyntask-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: "",
+    description: "",
+    priority: "normal",
+    assignedToRole: "all",
+    dueDateLabel: "",
+    completed: false,
+    completedByName: null,
+    completedAt: null,
+    order,
+  };
+}
+
+function createRequestTemplatePreset(
+  order: number,
+  category: DynamicRequestCategory = "custom"
+): DynamicRequestTemplate {
+  const uid = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  if (category === "violation") {
+    return {
+      id: `req-${uid}`,
+      key: `violation_${order + 1}`,
+      title: "نموذج رصد مخالفة",
+      category: "violation",
+      description: "توثيق المخالفات الميدانية والإدارية مع الموقع ودرجة المخالفة والصور.",
+      icon: "AlertTriangle",
+      enabled: true,
+      allowAttachments: true,
+      allowedAttachmentKinds: ["image", "video", "file"],
+      maxAttachments: 10,
+      enableStatusWorkflow: true,
+      order,
+      fields: [
+        {
+          id: `fld-${uid}-1`,
+          key: "violation_title",
+          label: "نوع / مسمى المخالفة",
+          type: "text",
+          required: true,
+          placeholder: "مثال: مخالفة إجراءات السلامة أو الزي الرسمي",
+          options: [],
+          showInTable: true,
+          order: 0,
+        },
+        {
+          id: `fld-${uid}-2`,
+          key: "violation_grade",
+          label: "درجة المخالفة",
+          type: "select",
+          required: true,
+          placeholder: "",
+          options: ["مخالفة بسيطة", "مخالفة متوسطة", "مخالفة جسيمة"],
+          showInTable: true,
+          order: 1,
+        },
+        {
+          id: `fld-${uid}-3`,
+          key: "violation_date",
+          label: "تاريخ الرصد",
+          type: "date",
+          required: true,
+          placeholder: "",
+          options: [],
+          showInTable: true,
+          order: 2,
+        },
+        {
+          id: `fld-${uid}-4`,
+          key: "violation_employee",
+          label: "الموظف المعني (اختياري)",
+          type: "employee_select",
+          required: false,
+          placeholder: "",
+          options: [],
+          showInTable: true,
+          order: 3,
+        },
+        {
+          id: `fld-${uid}-5`,
+          key: "violation_photo",
+          label: "صورة توثيق المخالفة",
+          type: "image",
+          required: false,
+          placeholder: "",
+          options: [],
+          showInTable: true,
+          order: 4,
+        },
+        {
+          id: `fld-${uid}-6`,
+          key: "violation_notes",
+          label: "ملاحظات المخالفة والإجراء الفوري",
+          type: "textarea",
+          required: true,
+          placeholder: "تفاصيل المخالفة وما تم اتخاذه...",
+          options: [],
+          showInTable: false,
+          order: 5,
+        },
+      ],
+    };
+  }
+
+  if (category === "incident_report") {
+    return {
+      id: `req-${uid}`,
+      key: `incident_report_${order + 1}`,
+      title: "نموذج بلاغ ميداني",
+      category: "incident_report",
+      description: "رفع بلاغ عاجل أو ملاحظة ميدانية مع تحديد الأولوية وإرفاق الصور أو الفيديو.",
+      icon: "Shield",
+      enabled: true,
+      allowAttachments: true,
+      allowedAttachmentKinds: ["image", "video", "file"],
+      maxAttachments: 10,
+      enableStatusWorkflow: true,
+      order,
+      fields: [
+        {
+          id: `fld-${uid}-1`,
+          key: "incident_subject",
+          label: "عنوان البلاغ",
+          type: "text",
+          required: true,
+          placeholder: "مثال: بلاغ تعطل بوابة أو طارئ ميداني",
+          options: [],
+          showInTable: true,
+          order: 0,
+        },
+        {
+          id: `fld-${uid}-2`,
+          key: "incident_urgency",
+          label: "درجة الأهمية",
+          type: "select",
+          required: true,
+          placeholder: "",
+          options: ["عادي", "مهم", "عاجل", "طارئ"],
+          showInTable: true,
+          order: 1,
+        },
+        {
+          id: `fld-${uid}-3`,
+          key: "incident_location",
+          label: "الموقع",
+          type: "text",
+          required: true,
+          placeholder: "تحديد الموقع بدقة...",
+          options: [],
+          showInTable: true,
+          order: 2,
+        },
+        {
+          id: `fld-${uid}-4`,
+          key: "incident_media",
+          label: "صور أو فيديو البلاغ",
+          type: "media",
+          required: false,
+          placeholder: "",
+          options: [],
+          showInTable: true,
+          order: 3,
+        },
+        {
+          id: `fld-${uid}-5`,
+          key: "incident_details",
+          label: "تفاصيل البلاغ والملاحظات",
+          type: "textarea",
+          required: true,
+          placeholder: "اشرح البلاغ بالتفصيل...",
+          options: [],
+          showInTable: false,
+          order: 4,
+        },
+      ],
+    };
+  }
+
+  if (category === "photo_request") {
+    return {
+      id: `req-${uid}`,
+      key: `photo_request_${order + 1}`,
+      title: "طلب تصوير وتوثيق",
+      category: "photo_request",
+      description: "توثيق موقع أو حالة ميدانية بالصور والفيديو والملاحظات.",
+      icon: "Camera",
+      enabled: true,
+      allowAttachments: true,
+      allowedAttachmentKinds: ["image", "video", "file"],
+      maxAttachments: 12,
+      enableStatusWorkflow: true,
+      order,
+      fields: [
+        {
+          id: `fld-${uid}-1`,
+          key: "location_name",
+          label: "موقع التصوير / البوابة",
+          type: "text",
+          required: true,
+          placeholder: "مثال: المدخل الرئيسي - الدور الأرضي",
+          options: [],
+          showInTable: true,
+          order: 0,
+        },
+        {
+          id: `fld-${uid}-2`,
+          key: "captured_photo",
+          label: "الصورة المطلوبة",
+          type: "image",
+          required: true,
+          placeholder: "",
+          options: [],
+          showInTable: true,
+          order: 1,
+        },
+        {
+          id: `fld-${uid}-3`,
+          key: "captured_video",
+          label: "فيديو توثيقي (اختياري)",
+          type: "video",
+          required: false,
+          placeholder: "",
+          options: [],
+          showInTable: true,
+          order: 2,
+        },
+        {
+          id: `fld-${uid}-4`,
+          key: "details",
+          label: "ملاحظات التوثيق",
+          type: "textarea",
+          required: false,
+          placeholder: "تفاصيل إضافية حول الحالة أو الموقع...",
+          options: [],
+          showInTable: false,
+          order: 3,
+        },
+      ],
+    };
+  }
+
+  if (category === "service_request") {
+    return {
+      id: `req-${uid}`,
+      key: `service_request_${order + 1}`,
+      title: "طلب خدمة",
+      category: "service_request",
+      description: "رفع طلب خدمة أو صيانة أو دعم مع إرفاق الصور والملفات الداعمة.",
+      icon: "Wrench",
+      enabled: true,
+      allowAttachments: true,
+      allowedAttachmentKinds: ["image", "video", "file"],
+      maxAttachments: 10,
+      enableStatusWorkflow: true,
+      order,
+      fields: [
+        {
+          id: `fld-${uid}-1`,
+          key: "service_title",
+          label: "موضوع طلب الخدمة",
+          type: "text",
+          required: true,
+          placeholder: "مثال: صيانة كاميرا البوابة الشمالية",
+          options: [],
+          showInTable: true,
+          order: 0,
+        },
+        {
+          id: `fld-${uid}-2`,
+          key: "priority",
+          label: "الأولوية",
+          type: "select",
+          required: true,
+          placeholder: "",
+          options: ["عادي", "متوسط", "عاجل", "طارئ"],
+          showInTable: true,
+          order: 1,
+        },
+        {
+          id: `fld-${uid}-3`,
+          key: "service_details",
+          label: "وصف الخدمة المطلوبة",
+          type: "textarea",
+          required: true,
+          placeholder: "اذكر التفاصيل والجهة المعنية...",
+          options: [],
+          showInTable: true,
+          order: 2,
+        },
+        {
+          id: `fld-${uid}-4`,
+          key: "support_file",
+          label: "مرفق أو مستند داعم",
+          type: "file",
+          required: false,
+          placeholder: "",
+          options: [],
+          showInTable: true,
+          order: 3,
+        },
+      ],
+    };
+  }
+
+  if (category === "task") {
+    return {
+      id: `req-${uid}`,
+      key: `task_${order + 1}`,
+      title: "مهمة عمل",
+      category: "task",
+      description: "تكليف ومتابعة تنفيذ مهمة محددة مع توثيق الإنجاز.",
+      icon: "Briefcase",
+      enabled: true,
+      allowAttachments: true,
+      allowedAttachmentKinds: ["image", "video", "file"],
+      maxAttachments: 10,
+      enableStatusWorkflow: true,
+      order,
+      fields: [
+        {
+          id: `fld-${uid}-1`,
+          key: "task_title",
+          label: "عنوان المهمة",
+          type: "text",
+          required: true,
+          placeholder: "مثال: جولة تفقدية شاملة",
+          options: [],
+          showInTable: true,
+          order: 0,
+        },
+        {
+          id: `fld-${uid}-2`,
+          key: "assigned_employee",
+          label: "الموظف المكلف",
+          type: "employee_select",
+          required: true,
+          placeholder: "",
+          options: [],
+          showInTable: true,
+          order: 1,
+        },
+        {
+          id: `fld-${uid}-3`,
+          key: "due_date",
+          label: "تاريخ التنفيذ المستهدف",
+          type: "date",
+          required: false,
+          placeholder: "",
+          options: [],
+          showInTable: true,
+          order: 2,
+        },
+        {
+          id: `fld-${uid}-4`,
+          key: "task_notes",
+          label: "تفاصيل المهمة",
+          type: "textarea",
+          required: false,
+          placeholder: "",
+          options: [],
+          showInTable: false,
+          order: 3,
+        },
+      ],
+    };
+  }
+
+  if (category === "report") {
+    return {
+      id: `req-${uid}`,
+      key: `report_${order + 1}`,
+      title: "نموذج تقرير دوري",
+      category: "report",
+      description: "رفع التقارير التشغيلية والملاحظات والمرفقات الرسمية.",
+      icon: "FileText",
+      enabled: true,
+      allowAttachments: true,
+      allowedAttachmentKinds: ["image", "video", "file"],
+      maxAttachments: 10,
+      enableStatusWorkflow: true,
+      order,
+      fields: [
+        {
+          id: `fld-${uid}-1`,
+          key: "report_title",
+          label: "عنوان التقرير",
+          type: "text",
+          required: true,
+          placeholder: "مثال: التقرير اليومي للموقع",
+          options: [],
+          showInTable: true,
+          order: 0,
+        },
+        {
+          id: `fld-${uid}-2`,
+          key: "report_date",
+          label: "تاريخ التقرير",
+          type: "date",
+          required: true,
+          placeholder: "",
+          options: [],
+          showInTable: true,
+          order: 1,
+        },
+        {
+          id: `fld-${uid}-3`,
+          key: "report_summary",
+          label: "ملخص وملاحظات التقرير",
+          type: "textarea",
+          required: true,
+          placeholder: "اكتب تفاصيل التقرير والنتائج...",
+          options: [],
+          showInTable: true,
+          order: 2,
+        },
+        {
+          id: `fld-${uid}-4`,
+          key: "report_file",
+          label: "مرفق / مستند التقرير",
+          type: "file",
+          required: false,
+          placeholder: "",
+          options: [],
+          showInTable: true,
+          order: 3,
+        },
+      ],
+    };
+  }
+
+  return {
+    id: `req-${uid}`,
+    key: `request_${order + 1}`,
+    title: "",
+    category,
+    description: "",
+    icon: "FileText",
+    enabled: true,
+    allowAttachments: true,
+    allowedAttachmentKinds: ["image", "video", "file"],
+    maxAttachments: 10,
+    enableStatusWorkflow: true,
+    order,
+    fields: [createEmptyField(0)],
   };
 }
 
@@ -215,20 +849,46 @@ export const OwnerCenterView: React.FC = () => {
   const [editingModuleId, setEditingModuleId] = useState<string | null>(null);
   const [modTitle, setModTitle] = useState("");
   const [modDescription, setModDescription] = useState("");
+  const [modInstructions, setModInstructions] = useState("");
+  const [modTasks, setModTasks] = useState<DynamicSectionTask[]>([]);
   const [modIcon, setModIcon] = useState<DynamicModuleIcon>("Layers");
   const [modPlacement, setModPlacement] = useState<DynamicSidebarPlacement>("custom");
   const [modOrder, setModOrder] = useState<number>(0);
   const [modEnabled, setModEnabled] = useState<boolean>(true);
+  const [modPublished, setModPublished] = useState<boolean>(true);
+  const [modHiddenFromMenu, setModHiddenFromMenu] = useState<boolean>(false);
+  const [modAllowAttachments, setModAllowAttachments] = useState<boolean>(true);
+  const [modAllowedKinds, setModAllowedKinds] = useState<DynamicAttachmentKind[]>([
+    "image",
+    "video",
+    "file",
+  ]);
+  const [modMaxAttachments, setModMaxAttachments] = useState<number>(10);
+  const [modEnableWorkflow, setModEnableWorkflow] = useState<boolean>(true);
   const [modPermissions, setModPermissions] = useState<DynamicModulePermissions>({
     visibleToRoles: ["owner", "manager", "employee"],
     primaryManagerOnly: false,
-    allowCreateRoles: ["owner", "manager"],
+    allowCreateRoles: ["owner", "manager", "employee"],
     allowEditRoles: ["owner", "manager"],
     allowDeleteRoles: ["owner"],
+    allowStatusChangeRoles: ["owner", "manager"],
     employeeScope: "all_records",
   });
   const [modFields, setModFields] = useState<DynamicFieldDefinition[]>([createEmptyField(0)]);
+  const [modRequestTypes, setModRequestTypes] = useState<DynamicRequestTemplate[]>([]);
+  const [expandedRequestIds, setExpandedRequestIds] = useState<Record<string, boolean>>({});
   const [savingModule, setSavingModule] = useState(false);
+  const [reorderingModules, setReorderingModules] = useState(false);
+  const [selectedDirectPreset, setSelectedDirectPreset] = useState("");
+  const [selectedReqPresetMap, setSelectedReqPresetMap] = useState<Record<string, string>>({});
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewViewport, setPreviewViewport] = useState<"desktop" | "mobile">("desktop");
+  const [previewDraftModule, setPreviewDraftModule] = useState<DynamicModuleDefinition | null>(null);
+  const [previewActiveReqId, setPreviewActiveReqId] = useState("");
+  const [recordsModalModule, setRecordsModalModule] = useState<DynamicModuleDefinition | null>(null);
+  const [recordsModalItems, setRecordsModalItems] = useState<DynamicModuleRecord[]>([]);
+  const [recordsModalLoading, setRecordsModalLoading] = useState(false);
+  const [updatingModalRecordId, setUpdatingModalRecordId] = useState<string | null>(null);
   const [confirmDeleteModule, setConfirmDeleteModule] = useState<DynamicModuleDefinition | null>(null);
   const [deletingModule, setDeletingModule] = useState(false);
 
@@ -653,46 +1313,94 @@ export const OwnerCenterView: React.FC = () => {
     setEditingModuleId(null);
     setModTitle("");
     setModDescription("");
+    setModInstructions("");
+    setModTasks([]);
     setModIcon("Layers");
     setModPlacement("custom");
     setModOrder(dynamicModules.length);
     setModEnabled(true);
+    setModPublished(true);
+    setModHiddenFromMenu(false);
+    setModAllowAttachments(true);
+    setModAllowedKinds(["image", "video", "file"]);
+    setModMaxAttachments(10);
+    setModEnableWorkflow(true);
     setModPermissions({
       visibleToRoles: ["owner", "manager", "employee"],
       primaryManagerOnly: false,
-      allowCreateRoles: ["owner", "manager"],
+      allowCreateRoles: ["owner", "manager", "employee"],
       allowEditRoles: ["owner", "manager"],
       allowDeleteRoles: ["owner"],
+      allowStatusChangeRoles: ["owner", "manager"],
       employeeScope: "all_records",
     });
     setModFields([createEmptyField(0)]);
+    setModRequestTypes([]);
+    setExpandedRequestIds({});
+    setSelectedDirectPreset("");
+    setSelectedReqPresetMap({});
   };
 
   const loadModuleIntoBuilder = (mod: DynamicModuleDefinition) => {
     setEditingModuleId(mod.id);
     setModTitle(mod.title);
     setModDescription(mod.description || "");
+    setModInstructions(mod.instructions || "");
+    setModTasks(
+      (mod.tasks || []).map((t, idx) => ({ ...t, order: idx }))
+    );
     setModIcon(mod.icon || "Layers");
     setModPlacement(mod.sidebarPlacement || "custom");
     setModOrder(mod.order ?? 0);
     setModEnabled(Boolean(mod.enabled));
+    setModPublished(mod.published !== false);
+    setModHiddenFromMenu(Boolean(mod.hiddenFromMenu));
+    setModAllowAttachments(mod.allowAttachments !== false);
+    setModAllowedKinds(
+      mod.allowedAttachmentKinds && mod.allowedAttachmentKinds.length > 0
+        ? [...mod.allowedAttachmentKinds]
+        : [...DEFAULT_ATTACHMENT_KINDS]
+    );
+    setModMaxAttachments(mod.maxAttachments || 10);
+    setModEnableWorkflow(Boolean(mod.enableStatusWorkflow));
     setModPermissions({
       visibleToRoles: [...(mod.permissions?.visibleToRoles || ["owner"])],
       primaryManagerOnly: Boolean(mod.permissions?.primaryManagerOnly),
       allowCreateRoles: [...(mod.permissions?.allowCreateRoles || ["owner"])],
       allowEditRoles: [...(mod.permissions?.allowEditRoles || ["owner"])],
       allowDeleteRoles: [...(mod.permissions?.allowDeleteRoles || ["owner"])],
+      allowStatusChangeRoles: [
+        ...(mod.permissions?.allowStatusChangeRoles || ["owner", "manager"]),
+      ],
       employeeScope: mod.permissions?.employeeScope || "all_records",
     });
     setModFields(
-      (mod.fields || []).length > 0
-        ? mod.fields.map((f, idx) => ({ ...f, order: idx, options: [...(f.options || [])] }))
-        : [createEmptyField(0)]
+      (mod.fields || []).map((f, idx) => ({ ...f, order: idx, options: [...(f.options || [])] }))
     );
+    const loadedReqs = (mod.requestTypes || []).map((req, idx) => ({
+      ...req,
+      order: idx,
+      allowedAttachmentKinds:
+        req.allowedAttachmentKinds && req.allowedAttachmentKinds.length > 0
+          ? [...req.allowedAttachmentKinds]
+          : [...DEFAULT_ATTACHMENT_KINDS],
+      fields: (req.fields || []).map((f, fIdx) => ({
+        ...f,
+        order: fIdx,
+        options: [...(f.options || [])],
+      })),
+    }));
+    setModRequestTypes(loadedReqs);
+    setExpandedRequestIds(loadedReqs.length > 0 ? { [loadedReqs[0].id]: true } : {});
   };
 
   const togglePermissionRole = (
-    permKey: "visibleToRoles" | "allowCreateRoles" | "allowEditRoles" | "allowDeleteRoles",
+    permKey:
+      | "visibleToRoles"
+      | "allowCreateRoles"
+      | "allowEditRoles"
+      | "allowDeleteRoles"
+      | "allowStatusChangeRoles",
     role: DynamicRole
   ) => {
     setModPermissions((prev) => {
@@ -702,14 +1410,20 @@ export const OwnerCenterView: React.FC = () => {
       } else {
         current.add(role);
       }
-      const next = { ...prev, [permKey]: Array.from(current) as DynamicRole[] };
-      // If unchecking visibleToRoles, also remove from create/edit/delete for clarity
+      const next: DynamicModulePermissions = {
+        ...prev,
+        [permKey]: Array.from(current) as DynamicRole[],
+      };
+      // If unchecking visibleToRoles, also remove from create/edit/delete/status
       if (permKey === "visibleToRoles" && !current.has(role)) {
         next.allowCreateRoles = next.allowCreateRoles.filter((r) => r !== role);
         next.allowEditRoles = next.allowEditRoles.filter((r) => r !== role);
         next.allowDeleteRoles = next.allowDeleteRoles.filter((r) => r !== role);
+        next.allowStatusChangeRoles = (next.allowStatusChangeRoles || []).filter(
+          (r) => r !== role
+        );
       }
-      // If granting create/edit/delete, automatically make visible
+      // If granting any action, automatically make visible
       if (permKey !== "visibleToRoles" && current.has(role)) {
         const vis = new Set(next.visibleToRoles || []);
         vis.add(role);
@@ -727,6 +1441,7 @@ export const OwnerCenterView: React.FC = () => {
         allowCreateRoles: ["owner"],
         allowEditRoles: ["owner"],
         allowDeleteRoles: ["owner"],
+        allowStatusChangeRoles: ["owner"],
         employeeScope: "all_records",
       });
     } else if (preset === "primary_mgr") {
@@ -736,6 +1451,7 @@ export const OwnerCenterView: React.FC = () => {
         allowCreateRoles: ["owner", "manager"],
         allowEditRoles: ["owner", "manager"],
         allowDeleteRoles: ["owner"],
+        allowStatusChangeRoles: ["owner", "manager"],
         employeeScope: "all_records",
       });
     } else if (preset === "managers") {
@@ -745,6 +1461,7 @@ export const OwnerCenterView: React.FC = () => {
         allowCreateRoles: ["owner", "manager"],
         allowEditRoles: ["owner", "manager"],
         allowDeleteRoles: ["owner", "manager"],
+        allowStatusChangeRoles: ["owner", "manager"],
         employeeScope: "all_records",
       });
     } else {
@@ -754,16 +1471,216 @@ export const OwnerCenterView: React.FC = () => {
         allowCreateRoles: ["owner", "manager", "employee"],
         allowEditRoles: ["owner", "manager"],
         allowDeleteRoles: ["owner"],
+        allowStatusChangeRoles: ["owner", "manager"],
         employeeScope: "all_records",
       });
     }
   };
 
-  const handleSaveDynamicModule = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const toggleModAttachmentKind = (kind: DynamicAttachmentKind) => {
+    setModAllowedKinds((prev) => {
+      const exists = prev.includes(kind);
+      const next = exists ? prev.filter((k) => k !== kind) : [...prev, kind];
+      return next.length > 0 ? next : [kind];
+    });
+  };
+
+  const addRequestTemplate = (category: DynamicRequestCategory = "custom") => {
+    const newReq = createRequestTemplatePreset(modRequestTypes.length, category);
+    setModRequestTypes((prev) => [...prev, newReq]);
+    setExpandedRequestIds((prev) => ({ ...prev, [newReq.id]: true }));
+    if (modFields.length === 1 && !modFields[0].label.trim()) {
+      setModFields([]);
+    }
+  };
+
+  const applySectionQuickPreset = (
+    preset: "operations_requests" | "violations_reports" | "field_photography" | "custom_log"
+  ) => {
+    setEditingModuleId(null);
+    if (preset === "operations_requests") {
+      setModTitle("الطلبات والخدمات الميدانية");
+      setModDescription("قسم متكامل لرفع طلبات التصوير والخدمات والمهام مع إرفاق الصور والفيديو والملفات.");
+      setModInstructions("يرجى إرفاق صورة أو فيديو واضح من الكاميرا أو المعرض عند تقديم الطلب، ومراجعة المهام التشغيلية أدناه.");
+      setModTasks([
+        {
+          ...createEmptySectionTask(0),
+          title: "مراجعة الطلبات الجديدة والبت فيها يومياً",
+          priority: "high",
+          assignedToRole: "manager",
+        },
+        {
+          ...createEmptySectionTask(1),
+          title: "توثيق حالة التنفيذ بالصور قبل إغلاق الطلب",
+          priority: "normal",
+          assignedToRole: "all",
+        },
+      ]);
+      setModIcon("ClipboardList");
+      setModPlacement("custom");
+      setModEnabled(true);
+      setModPublished(true);
+      setModHiddenFromMenu(false);
+      setModAllowAttachments(true);
+      setModAllowedKinds(["image", "video", "file"]);
+      setModMaxAttachments(12);
+      setModEnableWorkflow(true);
+      applyPermissionPreset("all");
+      const r1 = createRequestTemplatePreset(0, "photo_request");
+      const r2 = createRequestTemplatePreset(1, "service_request");
+      const r3 = createRequestTemplatePreset(2, "task");
+      setModFields([]);
+      setModRequestTypes([r1, r2, r3]);
+      setExpandedRequestIds({ [r1.id]: true });
+    } else if (preset === "violations_reports") {
+      setModTitle("رصد المخالفات والبلاغات والتقارير");
+      setModDescription("قسم ديناميكي لرصد المخالفات الميدانية ورفع البلاغات والتقارير الدورية مع الصور والفيديو.");
+      setModInstructions("تأكد من تحديد موقع الرصد وإرفاق صورة توثيقية واضحة للمخالفة أو البلاغ.");
+      setModTasks([
+        {
+          ...createEmptySectionTask(0),
+          title: "اعتماد أو معالجة البلاغات العاجلة خلال نفس الوردية",
+          priority: "urgent",
+          assignedToRole: "manager",
+        },
+      ]);
+      setModIcon("AlertTriangle");
+      setModPlacement("safety");
+      setModEnabled(true);
+      setModPublished(true);
+      setModHiddenFromMenu(false);
+      setModAllowAttachments(true);
+      setModAllowedKinds(["image", "video", "file"]);
+      setModMaxAttachments(12);
+      setModEnableWorkflow(true);
+      applyPermissionPreset("all");
+      const r1 = createRequestTemplatePreset(0, "violation");
+      const r2 = createRequestTemplatePreset(1, "incident_report");
+      const r3 = createRequestTemplatePreset(2, "report");
+      setModFields([]);
+      setModRequestTypes([r1, r2, r3]);
+      setExpandedRequestIds({ [r1.id]: true });
+    } else if (preset === "field_photography") {
+      setModTitle("التصوير والتوثيق الميداني");
+      setModDescription("رفع طلبات وتقارير التصوير الميداني بالصور والفيديو المباشر.");
+      setModInstructions("");
+      setModTasks([]);
+      setModIcon("Camera");
+      setModPlacement("safety");
+      setModEnabled(true);
+      setModPublished(true);
+      setModHiddenFromMenu(false);
+      setModAllowAttachments(true);
+      setModAllowedKinds(["image", "video", "file"]);
+      setModMaxAttachments(12);
+      setModEnableWorkflow(true);
+      applyPermissionPreset("all");
+      const r1 = createRequestTemplatePreset(0, "photo_request");
+      setModFields([]);
+      setModRequestTypes([r1]);
+      setExpandedRequestIds({ [r1.id]: true });
+    } else {
+      setModTitle("سجل مخصص بالمرفقات");
+      setModDescription("نموذج مباشر لإدخال السجلات وإرفاق الصور والملفات.");
+      setModInstructions("");
+      setModTasks([]);
+      setModIcon("Layers");
+      setModPlacement("custom");
+      setModEnabled(true);
+      setModPublished(true);
+      setModHiddenFromMenu(false);
+      setModAllowAttachments(true);
+      setModAllowedKinds(["image", "video", "file"]);
+      setModMaxAttachments(10);
+      setModEnableWorkflow(true);
+      applyPermissionPreset("all");
+      setModRequestTypes([]);
+      setModFields([
+        { ...createEmptyField(0), label: "العنوان / الموضوع", required: true },
+        { ...createEmptyField(1), key: "media_file", label: "صورة أو مرفق", type: "media" },
+        { ...createEmptyField(2), key: "notes", label: "ملاحظات", type: "textarea", showInTable: false },
+      ]);
+      setExpandedRequestIds({});
+    }
+  };
+
+  const updateRequestTemplate = (
+    reqId: string,
+    updater: (req: DynamicRequestTemplate) => DynamicRequestTemplate
+  ) => {
+    setModRequestTypes((prev) => prev.map((r) => (r.id === reqId ? updater(r) : r)));
+  };
+
+  const toggleRequestPermissionRole = (
+    reqId: string,
+    permKey:
+      | "visibleToRoles"
+      | "allowCreateRoles"
+      | "allowEditRoles"
+      | "allowDeleteRoles"
+      | "allowStatusChangeRoles",
+    role: DynamicRole
+  ) => {
+    updateRequestTemplate(reqId, (req) => {
+      const basePerms: DynamicModulePermissions = {
+        visibleToRoles: req.permissions?.visibleToRoles || [...modPermissions.visibleToRoles],
+        allowCreateRoles: req.permissions?.allowCreateRoles || [...modPermissions.allowCreateRoles],
+        allowEditRoles: req.permissions?.allowEditRoles || [...modPermissions.allowEditRoles],
+        allowDeleteRoles: req.permissions?.allowDeleteRoles || [...modPermissions.allowDeleteRoles],
+        allowStatusChangeRoles: req.permissions?.allowStatusChangeRoles || [
+          ...(modPermissions.allowStatusChangeRoles || ["owner", "manager"]),
+        ],
+        primaryManagerOnly:
+          req.permissions?.primaryManagerOnly ?? modPermissions.primaryManagerOnly,
+        employeeScope: req.permissions?.employeeScope ?? modPermissions.employeeScope,
+      };
+      const cur = new Set(basePerms[permKey] || []);
+      if (cur.has(role)) cur.delete(role);
+      else cur.add(role);
+      basePerms[permKey] = Array.from(cur) as DynamicRole[];
+      if (permKey === "visibleToRoles" && !cur.has(role)) {
+        basePerms.allowCreateRoles = basePerms.allowCreateRoles.filter((r) => r !== role);
+        basePerms.allowEditRoles = basePerms.allowEditRoles.filter((r) => r !== role);
+        basePerms.allowDeleteRoles = basePerms.allowDeleteRoles.filter((r) => r !== role);
+        basePerms.allowStatusChangeRoles = (basePerms.allowStatusChangeRoles || []).filter(
+          (r) => r !== role
+        );
+      }
+      if (permKey !== "visibleToRoles" && cur.has(role)) {
+        const vis = new Set(basePerms.visibleToRoles || []);
+        vis.add(role);
+        basePerms.visibleToRoles = Array.from(vis) as DynamicRole[];
+      }
+      return { ...req, permissions: basePerms };
+    });
+  };
+
+  const submitDynamicModulePayload = async (publishFlag: boolean) => {
     setSavingModule(true);
     setFeedback(null);
     try {
+      const cleanDirectFields = modFields
+        .filter((f) => f.label.trim().length > 0)
+        .map((f, idx) => ({ ...f, order: idx }));
+
+      const cleanRequests = modRequestTypes.map((req, idx) => ({
+        ...req,
+        order: idx,
+        fields: (req.fields || [])
+          .filter((f) => f.label.trim().length > 0)
+          .map((f, fIdx) => ({ ...f, order: fIdx })),
+      }));
+
+      const cleanTasks = modTasks
+        .filter((t) => t.title.trim().length > 0)
+        .map((t, idx) => ({ ...t, order: idx }));
+
+      if (cleanDirectFields.length === 0 && cleanRequests.length === 0) {
+        showToast("error", "أضف حقلاً واحداً على الأقل أو أنشئ نموذج طلب/مخالفة/بلاغ داخل القسم.");
+        setSavingModule(false);
+        return;
+      }
+
       const endpoint = editingModuleId
         ? `/api/owner/dynamic-modules/${encodeURIComponent(editingModuleId)}`
         : "/api/owner/dynamic-modules";
@@ -772,12 +1689,21 @@ export const OwnerCenterView: React.FC = () => {
       const payload = {
         title: modTitle,
         description: modDescription,
+        instructions: modInstructions,
+        tasks: cleanTasks,
         icon: modIcon,
         sidebarPlacement: modPlacement,
         order: modOrder,
         enabled: modEnabled,
+        published: publishFlag,
+        hiddenFromMenu: modHiddenFromMenu,
+        allowAttachments: modAllowAttachments,
+        allowedAttachmentKinds: modAllowedKinds,
+        maxAttachments: modMaxAttachments,
+        enableStatusWorkflow: modEnableWorkflow,
         permissions: modPermissions,
-        fields: modFields.map((f, idx) => ({ ...f, order: idx })),
+        fields: cleanDirectFields,
+        requestTypes: cleanRequests,
       };
 
       const res = await fetch(endpoint, {
@@ -793,7 +1719,9 @@ export const OwnerCenterView: React.FC = () => {
 
       showToast(
         "success",
-        data.message || "تم حفظ القسم الديناميكي ومزامنته للمستخدمين المصرح لهم على نفس الرابط."
+        publishFlag
+          ? data.message || "تم اعتماد ونشر القسم ومزامنته للمستخدمين المصرح لهم على نفس الرابط."
+          : `تم حفظ القسم "${modTitle}" كمسودة للمعاينة قبل النشر.`
       );
       resetBuilderForm();
       await loadAllOwnerData(true);
@@ -801,6 +1729,193 @@ export const OwnerCenterView: React.FC = () => {
       showToast("error", "تعذر الاتصال بالخادم أثناء حفظ القسم.");
     } finally {
       setSavingModule(false);
+    }
+  };
+
+  const handleSaveDynamicModule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitDynamicModulePayload(true);
+  };
+
+  const openBuilderPreviewModal = (savedMod?: DynamicModuleDefinition) => {
+    const targetMod: DynamicModuleDefinition = savedMod || {
+      id: editingModuleId || "preview-draft",
+      slug: "preview",
+      title: modTitle.trim() || "معاينة قسم جديد",
+      description: modDescription.trim(),
+      instructions: modInstructions.trim(),
+      tasks: modTasks.filter((t) => t.title.trim().length > 0),
+      icon: modIcon,
+      sidebarPlacement: modPlacement,
+      enabled: modEnabled,
+      published: modPublished,
+      hiddenFromMenu: modHiddenFromMenu,
+      order: modOrder,
+      fields: modFields.filter((f) => f.label.trim().length > 0),
+      allowAttachments: modAllowAttachments,
+      allowedAttachmentKinds: modAllowedKinds,
+      maxAttachments: modMaxAttachments,
+      enableStatusWorkflow: modEnableWorkflow,
+      requestTypes: modRequestTypes,
+      permissions: modPermissions,
+      createdAt: new Date().toISOString(),
+      createdBy: user?.name || "المالك",
+    };
+    setPreviewDraftModule(targetMod);
+    setPreviewActiveReqId(targetMod.requestTypes?.[0]?.id || "");
+    setPreviewOpen(true);
+  };
+
+  const handleMoveModuleOrder = async (index: number, direction: -1 | 1) => {
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= dynamicModules.length || reorderingModules) return;
+    setReorderingModules(true);
+    try {
+      const reordered = [...dynamicModules];
+      const [moved] = reordered.splice(index, 1);
+      reordered.splice(targetIdx, 0, moved);
+      const res = await fetch("/api/owner/dynamic-modules/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ moduleIds: reordered.map((m) => m.id) }),
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر إعادة ترتيب الأقسام."));
+        return;
+      }
+      showToast("success", data.message || "تم تحديث ترتيب الأقسام ومزامنته فوراً.");
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم أثناء الترتيب.");
+    } finally {
+      setReorderingModules(false);
+    }
+  };
+
+  const handleToggleModuleHidden = async (mod: DynamicModuleDefinition) => {
+    try {
+      const nextHidden = !mod.hiddenFromMenu;
+      const res = await fetch(`/api/owner/dynamic-modules/${encodeURIComponent(mod.id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...mod, hiddenFromMenu: nextHidden }),
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر تغيير إظهار القسم."));
+        return;
+      }
+      showToast(
+        "success",
+        nextHidden
+          ? `تم إخفاء القسم "${mod.title}" من القائمة الجانبية مع بقاء بياناته محفوظة.`
+          : `تم إظهار القسم "${mod.title}" في القائمة الجانبية للمصرح لهم.`
+      );
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم.");
+    }
+  };
+
+  const handlePublishDraftModule = async (mod: DynamicModuleDefinition, nextPublished = true) => {
+    try {
+      const res = await fetch(
+        `/api/owner/dynamic-modules/${encodeURIComponent(mod.id)}/publish`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ published: nextPublished }),
+        }
+      );
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر تغيير حالة النشر."));
+        return;
+      }
+      showToast("success", data.message || "تم تحديث حالة نشر القسم.");
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم.");
+    }
+  };
+
+  const openOwnerRecordsModal = async (mod: DynamicModuleDefinition) => {
+    setRecordsModalModule(mod);
+    setRecordsModalItems([]);
+    setRecordsModalLoading(true);
+    try {
+      const res = await fetch(`/api/owner/dynamic-modules/${encodeURIComponent(mod.id)}/records`, {
+        cache: "no-store",
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر جلب سجلات القسم."));
+        return;
+      }
+      setRecordsModalItems(Array.isArray(data.records) ? data.records : []);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم.");
+    } finally {
+      setRecordsModalLoading(false);
+    }
+  };
+
+  const handleOwnerQuickRecordStatus = async (
+    moduleId: string,
+    recordId: string,
+    nextStatus: DynamicRequestStatus
+  ) => {
+    setUpdatingModalRecordId(recordId);
+    try {
+      const res = await fetch(
+        `/api/dynamic-modules/${encodeURIComponent(moduleId)}/records/${encodeURIComponent(
+          recordId
+        )}/status`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: nextStatus }),
+        }
+      );
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر تحديث الحالة."));
+        return;
+      }
+      if (data.record) {
+        setRecordsModalItems((prev) => prev.map((r) => (r.id === recordId ? data.record : r)));
+      }
+      showToast("success", `تم تحديث حالة السجل إلى "${OWNER_RECORD_STATUS_LABELS[nextStatus]}".`);
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم.");
+    } finally {
+      setUpdatingModalRecordId(null);
+    }
+  };
+
+  const handleOwnerDeleteModalRecord = async (moduleId: string, recordId: string) => {
+    setUpdatingModalRecordId(recordId);
+    try {
+      const res = await fetch(
+        `/api/dynamic-modules/${encodeURIComponent(moduleId)}/records/${encodeURIComponent(
+          recordId
+        )}`,
+        { method: "DELETE" }
+      );
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        showToast("error", extractApiErrorMessage(res, data, "تعذر حذف السجل."));
+        return;
+      }
+      setRecordsModalItems((prev) => prev.filter((r) => r.id !== recordId));
+      showToast("success", data.message || "تم حذف السجل.");
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم.");
+    } finally {
+      setUpdatingModalRecordId(null);
     }
   };
 
@@ -1065,7 +2180,9 @@ export const OwnerCenterView: React.FC = () => {
 
   const navTabs: { id: OwnerSubTab; label: string; icon: React.ElementType; badge?: number }[] = [
     { id: "overview", label: "لوحة المالك", icon: ShieldCheck },
-    { id: "builder", label: "منشئ خانات التطبيق", icon: FolderPlus, badge: dynamicModules.length },
+    { id: "builder", label: "منشئ الأقسام والخانات الديناميكي", icon: FolderPlus, badge: dynamicModules.length },
+    { id: "apps_management", label: "إدارة التطبيقات", icon: Palette },
+    { id: "employee_chat_mgmt", label: "إدارة شات الموظفين", icon: MessageSquare },
     { id: "versions", label: "التحديث والاستعادة", icon: GitBranch, badge: versions.length },
     { id: "backups", label: "النسخ الاحتياطي التلقائي", icon: Database, badge: backups.length },
     { id: "changelogs", label: "التعديلات البرمجية", icon: Code2, badge: changelogs.length },
@@ -1544,13 +2661,15 @@ export const OwnerCenterView: React.FC = () => {
               <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2">
                 <p>لم تقم بإنشاء أي أقسام ديناميكية بعد.</p>
                 <p className="text-[11px]">
-                  استخدم نموذج «منشئ خانات التطبيق» المجاور لإنشاء قسم وحقوله وصلاحياته دون برمجة.
+                  استخدم «منشئ الأقسام والخانات الديناميكي» المجاور لإنشاء قسم ومهامه وتعليماته وحقوله وصلاحياته دون برمجة.
                 </p>
               </div>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-[#143554]">
-                {dynamicModules.map((mod) => {
+                {dynamicModules.map((mod, idx) => {
                   const isSelected = editingModuleId === mod.id;
+                  const isDraft = mod.published === false;
+                  const isHidden = Boolean(mod.hiddenFromMenu);
                   return (
                     <div
                       key={mod.id}
@@ -1561,6 +2680,9 @@ export const OwnerCenterView: React.FC = () => {
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10.5px] font-mono font-bold text-slate-400">
+                              #{idx + 1}
+                            </span>
                             <span className="font-black text-xs text-[#0a2540] dark:text-white">
                               {mod.title}
                             </span>
@@ -1573,6 +2695,20 @@ export const OwnerCenterView: React.FC = () => {
                             >
                               {mod.enabled ? "مفعّل" : "موقف"}
                             </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                isDraft
+                                  ? "bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30"
+                                  : "bg-cyan-50 dark:bg-cyan-950/60 text-[#0891b2] dark:text-cyan-300 border-cyan-200 dark:border-cyan-500/30"
+                              }`}
+                            >
+                              {isDraft ? "مسودة" : "منشور"}
+                            </span>
+                            {isHidden && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold border bg-slate-100 dark:bg-[#06182c] text-slate-600 dark:text-slate-300 border-slate-300 dark:border-[#184468]">
+                                مخفي بالقائمة
+                              </span>
+                            )}
                           </div>
                           {mod.description && (
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
@@ -1580,16 +2716,30 @@ export const OwnerCenterView: React.FC = () => {
                             </p>
                           )}
                         </div>
-                        <span className="px-2 py-0.5 rounded-md bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-mono font-bold text-[#0891b2] dark:text-cyan-300 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openOwnerRecordsModal(mod)}
+                          className="px-2 py-0.5 rounded-md bg-[#f7fbfe] dark:bg-[#06182c] hover:border-[#0891b2] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-mono font-bold text-[#0891b2] dark:text-cyan-300 shrink-0 cursor-pointer"
+                          title="عرض السجلات والبيانات المحفوظة"
+                        >
                           {mod.recordsCount ?? 0} سجل
-                        </span>
+                        </button>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1 text-[10.5px] text-slate-600 dark:text-slate-300">
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#06182c]">
-                          {mod.fields.length} حقل
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                        <span className="font-semibold text-[#0a2540] dark:text-slate-200 tabular-nums">
+                          {(mod.requestTypes || []).length} نماذج
                         </span>
-                        <span className="px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950/50 text-[#0891b2] dark:text-cyan-300">
+                        <span className="text-slate-300 dark:text-slate-600">·</span>
+                        <span className="tabular-nums">{mod.fields.length} حقل مباشر</span>
+                        {(mod.tasks || []).length > 0 && (
+                          <>
+                            <span className="text-slate-300 dark:text-slate-600">·</span>
+                            <span className="tabular-nums">{(mod.tasks || []).length} مهام</span>
+                          </>
+                        )}
+                        <span className="text-slate-300 dark:text-slate-600">·</span>
+                        <span>
                           الظهور:{" "}
                           {(mod.permissions?.visibleToRoles || [])
                             .map((r) => DYNAMIC_ROLE_LABELS[r])
@@ -1597,31 +2747,95 @@ export const OwnerCenterView: React.FC = () => {
                         </span>
                       </div>
 
-                      <div className="flex items-center justify-end gap-1.5 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleModuleEnabled(mod)}
-                          className="px-2 py-1 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] hover:bg-cyan-50 dark:hover:bg-[#103050] border border-[#cadce9] dark:border-[#184468] text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Power className="w-3 h-3 text-[#0891b2]" />
-                          <span>{mod.enabled ? "إيقاف" : "تفعيل"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => loadModuleIntoBuilder(mod)}
-                          className="px-2 py-1 rounded-lg bg-cyan-50 dark:bg-cyan-950/60 hover:bg-cyan-100 text-[#0891b2] dark:text-cyan-300 border border-cyan-200 dark:border-cyan-500/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          <span>تعديل</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteModule(mod)}
-                          className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600 dark:text-rose-400 cursor-pointer"
-                          title="حذف القسم"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0 || reorderingModules}
+                            onClick={() => handleMoveModuleOrder(idx, -1)}
+                            className="p-1 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] hover:border-[#0891b2] disabled:opacity-40 cursor-pointer"
+                            title="تقديم للأعلى"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === dynamicModules.length - 1 || reorderingModules}
+                            onClick={() => handleMoveModuleOrder(idx, 1)}
+                            className="p-1 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] hover:border-[#0891b2] disabled:opacity-40 cursor-pointer"
+                            title="تأخير للأسفل"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openBuilderPreviewModal(mod)}
+                            className="px-2 py-1 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] hover:border-[#0891b2] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-bold text-[#0a2540] dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                            title="معاينة القسم"
+                          >
+                            <Eye className="w-3 h-3 text-[#0891b2]" />
+                            <span>معاينة</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openOwnerRecordsModal(mod)}
+                            className="px-2 py-1 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] hover:border-[#0891b2] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-bold text-[#0a2540] dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                            title="البيانات والسجلات"
+                          >
+                            <Database className="w-3 h-3 text-[#0891b2]" />
+                            <span>البيانات</span>
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1">
+                          {isDraft && (
+                            <button
+                              type="button"
+                              onClick={() => handlePublishDraftModule(mod, true)}
+                              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Rocket className="w-3 h-3" />
+                              <span>نشر</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleToggleModuleHidden(mod)}
+                            className="px-2 py-1 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] hover:bg-cyan-50 dark:hover:bg-[#103050] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                            title={isHidden ? "إظهار بالقائمة" : "إخفاء من القائمة"}
+                          >
+                            {isHidden ? (
+                              <Eye className="w-3 h-3 text-[#0891b2]" />
+                            ) : (
+                              <EyeOff className="w-3 h-3 text-slate-500" />
+                            )}
+                            <span>{isHidden ? "إظهار" : "إخفاء"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleModuleEnabled(mod)}
+                            className="px-2 py-1 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] hover:bg-cyan-50 dark:hover:bg-[#103050] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Power className="w-3 h-3 text-[#0891b2]" />
+                            <span>{mod.enabled ? "إيقاف" : "تفعيل"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => loadModuleIntoBuilder(mod)}
+                            className="px-2 py-1 rounded-lg bg-cyan-50 dark:bg-cyan-950/60 hover:bg-cyan-100 text-[#0891b2] dark:text-cyan-300 border border-cyan-200 dark:border-cyan-500/30 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>تعديل</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteModule(mod)}
+                            className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600 dark:text-rose-400 cursor-pointer"
+                            title="حذف القسم"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1630,23 +2844,23 @@ export const OwnerCenterView: React.FC = () => {
             )}
           </div>
 
-          {/* Visual Schema & Permissions Builder Form */}
+          {/* Visual Schema, Requests & Permissions Builder Form */}
           <form
             onSubmit={handleSaveDynamicModule}
             className="lg:col-span-7 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-2xl p-4 sm:p-5 space-y-4 text-xs"
           >
-            <div className="flex items-center justify-between border-b border-[#cadce9] dark:border-[#184468] pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#cadce9] dark:border-[#184468] pb-3">
               <div>
                 <h2 className="text-sm font-black text-[#0a2540] dark:text-white flex items-center gap-2">
                   <FolderPlus className="w-4 h-4 text-[#0891b2]" />
                   <span>
                     {editingModuleId
-                      ? "تعديل القسم الديناميكي والحقول"
-                      : "إنشاء قسم وخانات جديدة دون برمجة"}
+                      ? "تعديل القسم والمهام والنماذج والحقول"
+                      : "إنشاء قسم ومهام ونماذج جديدة دون برمجة"}
                   </span>
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  تُحفظ الإضافات مباشرة في قاعدة البيانات وتظهر للمستخدمين المصرح لهم عبر نفس الرابط.
+                  تُحفظ الإضافات والمرفقات في قاعدة البيانات وتظهر للمصرح لهم تلقائياً عبر نفس الرابط.
                 </p>
               </div>
               {editingModuleId && (
@@ -1660,6 +2874,46 @@ export const OwnerCenterView: React.FC = () => {
               )}
             </div>
 
+            {/* Quick-start Section Presets */}
+            {!editingModuleId && (
+              <div className="p-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-[#0a2540] dark:text-cyan-200 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#0891b2]" />
+                  <span>قوالب جاهزة للبدء السريع:</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => applySectionQuickPreset("violations_reports")}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] hover:border-[#0891b2] text-[11px] font-bold text-[#0a2540] dark:text-white cursor-pointer"
+                  >
+                    مخالفات وبلاغات وتقارير
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applySectionQuickPreset("operations_requests")}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] hover:border-[#0891b2] text-[11px] font-bold text-[#0a2540] dark:text-white cursor-pointer"
+                  >
+                    قسم طلبات متكامل (تصوير + خدمة + مهمة)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applySectionQuickPreset("field_photography")}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] hover:border-[#0891b2] text-[11px] font-bold text-[#0a2540] dark:text-white cursor-pointer"
+                  >
+                    طلبات تصوير وتوثيق
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applySectionQuickPreset("custom_log")}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] hover:border-[#0891b2] text-[11px] font-bold text-[#0a2540] dark:text-white cursor-pointer"
+                  >
+                    سجل مباشر بالمرفقات
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Section Basic Details */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -1671,7 +2925,7 @@ export const OwnerCenterView: React.FC = () => {
                   required
                   value={modTitle}
                   onChange={(e) => setModTitle(e.target.value)}
-                  placeholder="مثال: سجل التفتيش الميداني، عهد المركبات..."
+                  placeholder="مثال: الطلبات والخدمات، المخالفات والبلاغات..."
                   className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
                 />
               </div>
@@ -1694,9 +2948,9 @@ export const OwnerCenterView: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
+              <div>
                 <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
-                  موضع الظهور في القائمة الجانبية
+                  موضع الظهور في القائمة
                 </label>
                 <select
                   value={modPlacement}
@@ -1721,6 +2975,17 @@ export const OwnerCenterView: React.FC = () => {
                   />
                 </label>
               </div>
+              <div className="flex items-end">
+                <label className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] flex items-center justify-between cursor-pointer">
+                  <span className="font-bold text-slate-700 dark:text-slate-200">إخفاء من القائمة</span>
+                  <input
+                    type="checkbox"
+                    checked={modHiddenFromMenu}
+                    onChange={(e) => setModHiddenFromMenu(e.target.checked)}
+                    className="w-4 h-4 accent-[#0891b2]"
+                  />
+                </label>
+              </div>
             </div>
 
             <div>
@@ -1734,6 +2999,211 @@ export const OwnerCenterView: React.FC = () => {
                 placeholder="توضيح الغرض من القسم للمستخدمين المصرح لهم..."
                 className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
               />
+            </div>
+
+            {/* Section Instructions & Operational Tasks Editor */}
+            <div className="rounded-2xl border border-[#cadce9] dark:border-[#184468] bg-[#f7fbfe] dark:bg-[#06182c] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-black text-[#0a2540] dark:text-white flex items-center gap-1.5">
+                  <CheckSquare className="w-3.5 h-3.5 text-[#0891b2]" />
+                  <span>التعليمات والمهام داخل القسم ({modTasks.length})</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setModTasks((prev) => [...prev, createEmptySectionTask(prev.length)])}
+                  className="h-7 px-2.5 rounded-lg bg-[#0a2540] hover:bg-[#0d3154] text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3 text-cyan-300" />
+                  <span>إضافة مهمة تشغيلية</span>
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  تعليمات وإرشادات القسم للمستخدمين (اختياري)
+                </label>
+                <textarea
+                  rows={2}
+                  value={modInstructions}
+                  onChange={(e) => setModInstructions(e.target.value)}
+                  placeholder="اكتب التعليمات والإرشادات التي تظهر أعلى القسم للموظفين والمدراء..."
+                  className="w-full p-2.5 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
+                />
+              </div>
+
+              {modTasks.length > 0 && (
+                <div className="space-y-2">
+                  {modTasks.map((task, tIdx) => (
+                    <div
+                      key={task.id}
+                      className="p-2.5 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] font-bold text-[#0891b2] dark:text-cyan-300">
+                          مهمة #{tIdx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setModTasks((prev) => prev.filter((_, i) => i !== tIdx))
+                          }
+                          className="p-1 rounded text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          title="حذف المهمة"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          value={task.title}
+                          onChange={(e) =>
+                            setModTasks((prev) =>
+                              prev.map((item, i) =>
+                                i === tIdx ? { ...item, title: e.target.value } : item
+                              )
+                            )
+                          }
+                          placeholder="عنوان المهمة..."
+                          className="sm:col-span-2 h-8 px-2.5 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-[11px] text-slate-900 dark:text-white"
+                        />
+                        <select
+                          value={task.priority}
+                          onChange={(e) =>
+                            setModTasks((prev) =>
+                              prev.map((item, i) =>
+                                i === tIdx
+                                  ? {
+                                      ...item,
+                                      priority: e.target.value as "normal" | "high" | "urgent",
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          className="h-8 px-2 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-[11px] text-slate-900 dark:text-white"
+                        >
+                          <option value="normal">أولوية عادية</option>
+                          <option value="high">أولوية مهمة</option>
+                          <option value="urgent">عاجلة جداً</option>
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          value={task.description || ""}
+                          onChange={(e) =>
+                            setModTasks((prev) =>
+                              prev.map((item, i) =>
+                                i === tIdx ? { ...item, description: e.target.value } : item
+                              )
+                            )
+                          }
+                          placeholder="تفاصيل المهمة (اختياري)"
+                          className="h-8 px-2.5 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-[11px] text-slate-900 dark:text-white"
+                        />
+                        <select
+                          value={task.assignedToRole || "all"}
+                          onChange={(e) =>
+                            setModTasks((prev) =>
+                              prev.map((item, i) =>
+                                i === tIdx
+                                  ? {
+                                      ...item,
+                                      assignedToRole: e.target.value as "all" | "employee" | "manager",
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          className="h-8 px-2 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-[11px] text-slate-900 dark:text-white"
+                        >
+                          <option value="all">موجهة للجميع</option>
+                          <option value="employee">للموظفين</option>
+                          <option value="manager">للمدراء فقط</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={task.dueDateLabel || ""}
+                          onChange={(e) =>
+                            setModTasks((prev) =>
+                              prev.map((item, i) =>
+                                i === tIdx ? { ...item, dueDateLabel: e.target.value } : item
+                              )
+                            )
+                          }
+                          placeholder="الموعد / التكرار (مثال: يومياً)"
+                          className="h-8 px-2.5 rounded-lg bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-[11px] text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Section Attachments & Workflow Controls */}
+            <div className="rounded-2xl border border-[#cadce9] dark:border-[#184468] bg-[#f7fbfe] dark:bg-[#06182c] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-black text-[#0a2540] dark:text-white flex items-center gap-1.5">
+                  <Paperclip className="w-3.5 h-3.5 text-[#0891b2]" />
+                  <span>إعدادات المرفقات وسير عمل الطلبات</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={modAllowAttachments}
+                      onChange={(e) => setModAllowAttachments(e.target.checked)}
+                      className="w-4 h-4 accent-[#0891b2]"
+                    />
+                    <span>السماح بإرفاق صور وفيديو وملفات</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={modEnableWorkflow}
+                      onChange={(e) => setModEnableWorkflow(e.target.checked)}
+                      className="w-4 h-4 accent-[#0891b2]"
+                    />
+                    <span>تفعيل حالات التنفيذ (جديد / قيد التنفيذ / مكتمل)</span>
+                  </label>
+                </div>
+              </div>
+
+              {modAllowAttachments && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#cadce9]/70 dark:border-[#184468]">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {(["image", "video", "file"] as DynamicAttachmentKind[]).map((kind) => (
+                      <label
+                        key={kind}
+                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={modAllowedKinds.includes(kind)}
+                          onChange={() => toggleModAttachmentKind(kind)}
+                          className="w-3.5 h-3.5 accent-[#0891b2]"
+                        />
+                        <span>{DYNAMIC_ATTACHMENT_KIND_LABELS[kind]}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400">حد المرفقات للسجل:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={modMaxAttachments}
+                      onChange={(e) =>
+                        setModMaxAttachments(Math.max(1, Math.min(30, Number(e.target.value) || 10)))
+                      }
+                      className="w-16 h-7 px-2 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-center font-mono text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Granular Permissions Matrix */}
@@ -1779,9 +3249,10 @@ export const OwnerCenterView: React.FC = () => {
                   <thead>
                     <tr className="border-b border-[#cadce9] dark:border-[#184468] text-slate-500 dark:text-slate-400">
                       <th className="py-1.5 px-2 font-bold">الدور</th>
-                      <th className="py-1.5 px-2 font-bold text-center">الظهور والعرض</th>
-                      <th className="py-1.5 px-2 font-bold text-center">إضافة سجلات</th>
+                      <th className="py-1.5 px-2 font-bold text-center">عرض</th>
+                      <th className="py-1.5 px-2 font-bold text-center">إضافة</th>
                       <th className="py-1.5 px-2 font-bold text-center">تعديل</th>
+                      <th className="py-1.5 px-2 font-bold text-center">اعتماد / حالة</th>
                       <th className="py-1.5 px-2 font-bold text-center">حذف</th>
                     </tr>
                   </thead>
@@ -1796,6 +3267,7 @@ export const OwnerCenterView: React.FC = () => {
                             "visibleToRoles",
                             "allowCreateRoles",
                             "allowEditRoles",
+                            "allowStatusChangeRoles",
                             "allowDeleteRoles",
                           ] as const
                         ).map((permKey) => (
@@ -1847,220 +3319,882 @@ export const OwnerCenterView: React.FC = () => {
                     }
                     className="w-full bg-transparent text-[11px] font-bold text-slate-900 dark:text-white focus:outline-none"
                   >
-                    <option value="all_records">جميع سجلات القسم</option>
-                    <option value="own_records">سجلات الموظف الشخصية فقط</option>
+                    <option value="all_records">جميع سجلات وطلبات القسم</option>
+                    <option value="own_records">سجلات وطلبات الموظف الشخصية فقط</option>
                   </select>
                 </div>
               </div>
             </div>
 
-            {/* Fields Builder */}
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="font-black text-[#0a2540] dark:text-white">
-                  حقول وخانات الإدخال ({modFields.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setModFields((prev) => [...prev, createEmptyField(prev.length)])
-                  }
-                  className="h-8 px-3 rounded-xl bg-[#0a2540] hover:bg-[#0d3154] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5 text-cyan-300" />
-                  <span>إضافة حقل جديد</span>
-                </button>
+            {/* Nested Request Templates / Forms Manager */}
+            <div className="rounded-2xl border border-[#cadce9] dark:border-[#184468] bg-[#f7fbfe] dark:bg-[#06182c] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-black text-[#0a2540] dark:text-white flex items-center gap-1.5">
+                    <Briefcase className="w-3.5 h-3.5 text-[#0891b2]" />
+                    <span>نماذج المخالفات والبلاغات والطلبات والتقارير ({modRequestTypes.length})</span>
+                  </span>
+                  <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    أنشئ أي نموذج (مخالفة، بلاغ، طلب تصوير، طلب خدمة، مهمة، تقرير، أو نموذج مخصص) بحقوله وصلاحياته المستقلة.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => addRequestTemplate("violation")}
+                    className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <AlertTriangle className="w-3 h-3" />
+                    <span>+ مخالفة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => addRequestTemplate("incident_report")}
+                    className="h-7 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <ShieldAlert className="w-3 h-3" />
+                    <span>+ بلاغ</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => addRequestTemplate("photo_request")}
+                    className="h-7 px-2.5 rounded-lg bg-[#0891b2] hover:bg-[#0284c7] text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Camera className="w-3 h-3" />
+                    <span>+ طلب تصوير</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => addRequestTemplate("service_request")}
+                    className="h-7 px-2.5 rounded-lg bg-[#0a2540] hover:bg-[#0d3154] text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Wrench className="w-3 h-3 text-cyan-300" />
+                    <span>+ طلب خدمة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => addRequestTemplate("report")}
+                    className="h-7 px-2.5 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] hover:border-[#0891b2] text-[#0a2540] dark:text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <FileText className="w-3 h-3 text-[#0891b2]" />
+                    <span>+ تقرير</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => addRequestTemplate("task")}
+                    className="h-7 px-2.5 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] hover:border-[#0891b2] text-[#0a2540] dark:text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Briefcase className="w-3 h-3 text-[#0891b2]" />
+                    <span>+ مهمة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => addRequestTemplate("custom")}
+                    className="h-7 px-2.5 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] hover:border-[#0891b2] text-[#0a2540] dark:text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3 text-[#0891b2]" />
+                    <span>+ نموذج مخصص</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="space-y-2.5">
-                {modFields.map((field, idx) => (
-                  <div
-                    key={field.id}
-                    className="p-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] space-y-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-black text-[#0891b2] dark:text-cyan-300">
-                        حقل #{idx + 1}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() =>
-                            setModFields((prev) => {
-                              const copy = [...prev];
-                              const [item] = copy.splice(idx, 1);
-                              copy.splice(idx - 1, 0, item);
-                              return copy;
-                            })
-                          }
-                          className="p-1 rounded hover:bg-slate-200 dark:hover:bg-[#103050] disabled:opacity-40 cursor-pointer"
-                          title="تحريك للأعلى"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === modFields.length - 1}
-                          onClick={() =>
-                            setModFields((prev) => {
-                              const copy = [...prev];
-                              const [item] = copy.splice(idx, 1);
-                              copy.splice(idx + 1, 0, item);
-                              return copy;
-                            })
-                          }
-                          className="p-1 rounded hover:bg-slate-200 dark:hover:bg-[#103050] disabled:opacity-40 cursor-pointer"
-                          title="تحريك للأسفل"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={modFields.length <= 1}
-                          onClick={() =>
-                            setModFields((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/60 text-rose-600 disabled:opacity-40 cursor-pointer"
-                          title="حذف الحقل"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <input
-                        type="text"
-                        required
-                        value={field.label}
-                        onChange={(e) =>
-                          setModFields((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, label: e.target.value } : item
-                            )
-                          )
-                        }
-                        placeholder="اسم الحقل الظاهر (مثال: رقم اللوحة، الحالة...)"
-                        className="h-9 px-3 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
-                      />
-                      <select
-                        value={field.type}
-                        onChange={(e) =>
-                          setModFields((prev) =>
-                            prev.map((item, i) =>
-                              i === idx
-                                ? { ...item, type: e.target.value as DynamicFieldType }
-                                : item
-                            )
-                          )
-                        }
-                        className="h-9 px-2.5 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white"
+              {modRequestTypes.length === 0 ? (
+                <div className="p-3 rounded-xl bg-white/80 dark:bg-[#081d33] border border-dashed border-[#cadce9] dark:border-[#184468] text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                  لا توجد قوالب طلبات منفصلة — يمكنك استخدام الحقول المباشرة بالأسفل أو إضافة طلب تصوير / خدمة / مهمة من الأزرار أعلاه.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {modRequestTypes.map((req, rIdx) => {
+                    const isExpanded = Boolean(expandedRequestIds[req.id]);
+                    const hasCustomPerms = Boolean(req.permissions);
+                    return (
+                      <div
+                        key={req.id}
+                        className="rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] overflow-hidden"
                       >
-                        {Object.entries(DYNAMIC_FIELD_TYPE_LABELS).map(([k, lbl]) => (
-                          <option key={k} value={k}>
-                            {lbl}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                        <div className="p-3 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 dark:bg-[#06182c]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedRequestIds((prev) => ({
+                                ...prev,
+                                [req.id]: !isExpanded,
+                              }))
+                            }
+                            className="flex items-center gap-2 text-right font-black text-[#0a2540] dark:text-white cursor-pointer"
+                          >
+                            {isExpanded ? (
+                              <ChevronUp className="w-4 h-4 text-[#0891b2]" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 text-[#0891b2]" />
+                            )}
+                            <span>{req.title.trim() || `طلب / نموذج #${rIdx + 1}`}</span>
+                            <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                              · {DYNAMIC_REQUEST_CATEGORY_LABELS[req.category]} · {req.fields.length} حقل
+                            </span>
+                          </button>
 
-                    {field.type === "select" && (
-                      <div>
+                          <div className="flex items-center gap-2">
+                            <label className="inline-flex items-center gap-1 text-[10.5px] font-bold cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={req.enabled}
+                                onChange={(e) =>
+                                  updateRequestTemplate(req.id, (cur) => ({
+                                    ...cur,
+                                    enabled: e.target.checked,
+                                  }))
+                                }
+                                className="w-3.5 h-3.5 accent-[#0891b2]"
+                              />
+                              <span>مفعّل</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setModRequestTypes((prev) => prev.filter((item) => item.id !== req.id))
+                              }
+                              className="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600 cursor-pointer"
+                              title="حذف الطلب"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="p-3 space-y-3 border-t border-[#cadce9] dark:border-[#184468]">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              <div className="sm:col-span-2">
+                                <label className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                  اسم الطلب / النموذج <span className="text-rose-500">*</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  value={req.title}
+                                  onChange={(e) =>
+                                    updateRequestTemplate(req.id, (cur) => ({
+                                      ...cur,
+                                      title: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="مثال: طلب تصوير ميداني، طلب دعم فني..."
+                                  className="w-full h-9 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                  تصنيف الطلب
+                                </label>
+                                <select
+                                  value={req.category}
+                                  onChange={(e) =>
+                                    updateRequestTemplate(req.id, (cur) => ({
+                                      ...cur,
+                                      category: e.target.value as DynamicRequestCategory,
+                                    }))
+                                  }
+                                  className="w-full h-9 px-2.5 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white"
+                                >
+                                  {Object.entries(DYNAMIC_REQUEST_CATEGORY_LABELS).map(([k, lbl]) => (
+                                    <option key={k} value={k}>
+                                      {lbl}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              <div className="sm:col-span-2">
+                                <input
+                                  type="text"
+                                  value={req.description || ""}
+                                  onChange={(e) =>
+                                    updateRequestTemplate(req.id, (cur) => ({
+                                      ...cur,
+                                      description: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="وصف توضيحي للطلب (اختياري)"
+                                  className="w-full h-9 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white"
+                                />
+                              </div>
+                              <div>
+                                <select
+                                  value={req.icon || "FileText"}
+                                  onChange={(e) =>
+                                    updateRequestTemplate(req.id, (cur) => ({
+                                      ...cur,
+                                      icon: e.target.value as DynamicModuleIcon,
+                                    }))
+                                  }
+                                  className="w-full h-9 px-2.5 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white"
+                                >
+                                  {DYNAMIC_ICON_OPTIONS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+
+                            {/* Request Attachments & Workflow */}
+                            <div className="p-2.5 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-3">
+                                <label className="inline-flex items-center gap-1.5 text-[11px] font-bold cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={req.allowAttachments}
+                                    onChange={(e) =>
+                                      updateRequestTemplate(req.id, (cur) => ({
+                                        ...cur,
+                                        allowAttachments: e.target.checked,
+                                      }))
+                                    }
+                                    className="w-3.5 h-3.5 accent-[#0891b2]"
+                                  />
+                                  <span>تفعيل المرفقات للطلب</span>
+                                </label>
+                                <label className="inline-flex items-center gap-1.5 text-[11px] font-bold cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={req.enableStatusWorkflow !== false}
+                                    onChange={(e) =>
+                                      updateRequestTemplate(req.id, (cur) => ({
+                                        ...cur,
+                                        enableStatusWorkflow: e.target.checked,
+                                      }))
+                                    }
+                                    className="w-3.5 h-3.5 accent-[#0891b2]"
+                                  />
+                                  <span>سير عمل الحالة (جديد / قيد التنفيذ / مكتمل)</span>
+                                </label>
+                              </div>
+
+                              {req.allowAttachments && (
+                                <div className="flex flex-wrap items-center gap-2.5">
+                                  {(["image", "video", "file"] as DynamicAttachmentKind[]).map(
+                                    (kind) => (
+                                      <label
+                                        key={kind}
+                                        className="inline-flex items-center gap-1 text-[10.5px] font-semibold cursor-pointer"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={(req.allowedAttachmentKinds || []).includes(kind)}
+                                          onChange={() =>
+                                            updateRequestTemplate(req.id, (cur) => {
+                                              const prevKinds = cur.allowedAttachmentKinds || [
+                                                "image",
+                                                "video",
+                                                "file",
+                                              ];
+                                              const exists = prevKinds.includes(kind);
+                                              const nextKinds = exists
+                                                ? prevKinds.filter((k) => k !== kind)
+                                                : [...prevKinds, kind];
+                                              return {
+                                                ...cur,
+                                                allowedAttachmentKinds:
+                                                  nextKinds.length > 0 ? nextKinds : [kind],
+                                              };
+                                            })
+                                          }
+                                          className="w-3 h-3 accent-[#0891b2]"
+                                        />
+                                        <span>
+                                          {kind === "image"
+                                            ? "صور"
+                                            : kind === "video"
+                                            ? "فيديو"
+                                            : "ملفات"}
+                                        </span>
+                                      </label>
+                                    )
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Optional per-request permissions override */}
+                            <div className="p-2.5 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="inline-flex items-center gap-1.5 text-[11px] font-bold cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={hasCustomPerms}
+                                    onChange={(e) =>
+                                      updateRequestTemplate(req.id, (cur) => ({
+                                        ...cur,
+                                        permissions: e.target.checked
+                                          ? {
+                                              visibleToRoles: [...modPermissions.visibleToRoles],
+                                              allowCreateRoles: [...modPermissions.allowCreateRoles],
+                                              allowEditRoles: [...modPermissions.allowEditRoles],
+                                              allowDeleteRoles: [...modPermissions.allowDeleteRoles],
+                                              allowStatusChangeRoles: [
+                                                ...(modPermissions.allowStatusChangeRoles || [
+                                                  "owner",
+                                                  "manager",
+                                                ]),
+                                              ],
+                                              primaryManagerOnly: modPermissions.primaryManagerOnly,
+                                              employeeScope: modPermissions.employeeScope,
+                                            }
+                                          : undefined,
+                                      }))
+                                    }
+                                    className="w-3.5 h-3.5 accent-[#0891b2]"
+                                  />
+                                  <span>تخصيص صلاحيات مستقلة لهذا الطلب (غير صلاحيات القسم العامة)</span>
+                                </label>
+                              </div>
+
+                              {hasCustomPerms && req.permissions && (
+                                <div className="overflow-x-auto pt-1">
+                                  <table className="w-full text-right text-[10.5px] border-collapse">
+                                    <thead>
+                                      <tr className="border-b border-[#cadce9] dark:border-[#184468] text-slate-500">
+                                        <th className="py-1 px-1.5 font-bold">الدور</th>
+                                        <th className="py-1 px-1.5 font-bold text-center">ظهور</th>
+                                        <th className="py-1 px-1.5 font-bold text-center">رفع طلب</th>
+                                        <th className="py-1 px-1.5 font-bold text-center">تعديل</th>
+                                        <th className="py-1 px-1.5 font-bold text-center">تغيير حالة</th>
+                                        <th className="py-1 px-1.5 font-bold text-center">حذف</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {(["owner", "manager", "employee"] as DynamicRole[]).map(
+                                        (role) => (
+                                          <tr key={role}>
+                                            <td className="py-1 px-1.5 font-bold">
+                                              {DYNAMIC_ROLE_LABELS[role]}
+                                            </td>
+                                            {(
+                                              [
+                                                "visibleToRoles",
+                                                "allowCreateRoles",
+                                                "allowEditRoles",
+                                                "allowStatusChangeRoles",
+                                                "allowDeleteRoles",
+                                              ] as const
+                                            ).map((pKey) => (
+                                              <td key={pKey} className="py-1 px-1.5 text-center">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={(req.permissions?.[pKey] || []).includes(
+                                                    role
+                                                  )}
+                                                  onChange={() =>
+                                                    toggleRequestPermissionRole(req.id, pKey, role)
+                                                  }
+                                                  className="w-3.5 h-3.5 accent-[#0891b2] cursor-pointer"
+                                                />
+                                              </td>
+                                            ))}
+                                          </tr>
+                                        )
+                                      )}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Request Fields Editor */}
+                            <div className="space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-black text-[#0a2540] dark:text-white">
+                                  حقول النموذج ({req.fields.length})
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <select
+                                    value={selectedReqPresetMap[req.id] || ""}
+                                    onChange={(e) => {
+                                      const presetId = e.target.value;
+                                      if (!presetId) return;
+                                      updateRequestTemplate(req.id, (cur) => ({
+                                        ...cur,
+                                        fields: [
+                                          ...cur.fields,
+                                          createFieldFromPreset(presetId, cur.fields.length),
+                                        ],
+                                      }));
+                                      setSelectedReqPresetMap((prev) => ({
+                                        ...prev,
+                                        [req.id]: "",
+                                      }));
+                                    }}
+                                    className="h-7 px-2 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-bold text-[#0a2540] dark:text-white"
+                                  >
+                                    <option value="">+ إضافة خانة من قائمة جاهزة...</option>
+                                    {DYNAMIC_FIELD_PRESET_LIBRARY.map((p) => (
+                                      <option key={p.id} value={p.id}>
+                                        {p.label} ({DYNAMIC_FIELD_TYPE_LABELS[p.type]})
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateRequestTemplate(req.id, (cur) => ({
+                                        ...cur,
+                                        fields: [...cur.fields, createEmptyField(cur.fields.length)],
+                                      }))
+                                    }
+                                    className="h-7 px-2.5 rounded-lg bg-[#0891b2] hover:bg-[#0284c7] text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    <span>إضافة حقل يدوياً</span>
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="space-y-2">
+                                {req.fields.map((rf, rfIdx) => (
+                                  <div
+                                    key={rf.id}
+                                    className="p-2.5 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] space-y-2"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10.5px] font-bold text-[#0891b2] dark:text-cyan-300">
+                                        حقل #{rfIdx + 1}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={req.fields.length <= 1}
+                                        onClick={() =>
+                                          updateRequestTemplate(req.id, (cur) => ({
+                                            ...cur,
+                                            fields: cur.fields.filter((_, i) => i !== rfIdx),
+                                          }))
+                                        }
+                                        className="p-1 rounded text-rose-600 hover:bg-rose-50 disabled:opacity-40 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                      <input
+                                        type="text"
+                                        required
+                                        value={rf.label}
+                                        onChange={(e) =>
+                                          updateRequestTemplate(req.id, (cur) => ({
+                                            ...cur,
+                                            fields: cur.fields.map((item, i) =>
+                                              i === rfIdx ? { ...item, label: e.target.value } : item
+                                            ),
+                                          }))
+                                        }
+                                        placeholder="اسم الحقل..."
+                                        className="h-8 px-2.5 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-[11px] text-slate-900 dark:text-white"
+                                      />
+                                      <select
+                                        value={rf.type}
+                                        onChange={(e) =>
+                                          updateRequestTemplate(req.id, (cur) => ({
+                                            ...cur,
+                                            fields: cur.fields.map((item, i) =>
+                                              i === rfIdx
+                                                ? { ...item, type: e.target.value as DynamicFieldType }
+                                                : item
+                                            ),
+                                          }))
+                                        }
+                                        className="h-8 px-2 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-[11px] text-slate-900 dark:text-white"
+                                      >
+                                        {Object.entries(DYNAMIC_FIELD_TYPE_LABELS).map(([k, lbl]) => (
+                                          <option key={k} value={k}>
+                                            {lbl}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+
+                                    {rf.type === "select" && (
+                                      <input
+                                        type="text"
+                                        value={(rf.options || []).join("، ")}
+                                        onChange={(e) =>
+                                          updateRequestTemplate(req.id, (cur) => ({
+                                            ...cur,
+                                            fields: cur.fields.map((item, i) =>
+                                              i === rfIdx
+                                                ? {
+                                                    ...item,
+                                                    options: e.target.value
+                                                      .split(/[,،\n]/)
+                                                      .map((s) => s.trim())
+                                                      .filter(Boolean),
+                                                  }
+                                                : item
+                                            ),
+                                          }))
+                                        }
+                                        placeholder="خيارات القائمة مفصولة بفاصلة..."
+                                        className="w-full h-8 px-2.5 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-[11px]"
+                                      />
+                                    )}
+
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <input
+                                        type="text"
+                                        value={rf.placeholder || ""}
+                                        onChange={(e) =>
+                                          updateRequestTemplate(req.id, (cur) => ({
+                                            ...cur,
+                                            fields: cur.fields.map((item, i) =>
+                                              i === rfIdx
+                                                ? { ...item, placeholder: e.target.value }
+                                                : item
+                                            ),
+                                          }))
+                                        }
+                                        placeholder="نص تلميحي (اختياري)"
+                                        className="flex-1 min-w-[140px] h-7 px-2 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-[10.5px]"
+                                      />
+                                      <div className="flex items-center gap-3">
+                                        <label className="inline-flex items-center gap-1 text-[10.5px] font-semibold cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={rf.required}
+                                            onChange={(e) =>
+                                              updateRequestTemplate(req.id, (cur) => ({
+                                                ...cur,
+                                                fields: cur.fields.map((item, i) =>
+                                                  i === rfIdx
+                                                    ? { ...item, required: e.target.checked }
+                                                    : item
+                                                ),
+                                              }))
+                                            }
+                                            className="w-3.5 h-3.5 accent-[#0891b2]"
+                                          />
+                                          <span>إلزامي</span>
+                                        </label>
+                                        <label className="inline-flex items-center gap-1 text-[10.5px] font-semibold cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={rf.showInTable !== false}
+                                            onChange={(e) =>
+                                              updateRequestTemplate(req.id, (cur) => ({
+                                                ...cur,
+                                                fields: cur.fields.map((item, i) =>
+                                                  i === rfIdx
+                                                    ? { ...item, showInTable: e.target.checked }
+                                                    : item
+                                                ),
+                                              }))
+                                            }
+                                            className="w-3.5 h-3.5 accent-[#0891b2]"
+                                          />
+                                          <span>بالجدول</span>
+                                        </label>
+                                      </div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Section Direct Fields Builder */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-black text-[#0a2540] dark:text-white">
+                    حقول القسم المباشرة ({modFields.length})
+                  </span>
+                  {modRequestTypes.length > 0 && (
+                    <span className="text-[10.5px] text-slate-500 dark:text-slate-400 mr-2">
+                      (اختيارية عند وجود نماذج منفصلة أعلاه)
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={selectedDirectPreset}
+                    onChange={(e) => {
+                      const presetId = e.target.value;
+                      if (!presetId) return;
+                      setModFields((prev) => [
+                        ...prev,
+                        createFieldFromPreset(presetId, prev.length),
+                      ]);
+                      setSelectedDirectPreset("");
+                    }}
+                    className="h-8 px-2.5 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-[11px] font-bold text-[#0a2540] dark:text-white"
+                  >
+                    <option value="">+ إضافة خانة من قائمة جاهزة...</option>
+                    {DYNAMIC_FIELD_PRESET_LIBRARY.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label} ({DYNAMIC_FIELD_TYPE_LABELS[p.type]})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setModFields((prev) => [...prev, createEmptyField(prev.length)])
+                    }
+                    className="h-8 px-3 rounded-xl bg-[#0a2540] hover:bg-[#0d3154] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-cyan-300" />
+                    <span>إضافة حقل يدوياً</span>
+                  </button>
+                </div>
+              </div>
+
+              {modFields.length > 0 && (
+                <div className="space-y-2.5">
+                  {modFields.map((field, idx) => (
+                    <div
+                      key={field.id}
+                      className="p-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-black text-[#0891b2] dark:text-cyan-300">
+                          حقل مباشر #{idx + 1}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() =>
+                              setModFields((prev) => {
+                                const copy = [...prev];
+                                const [item] = copy.splice(idx, 1);
+                                copy.splice(idx - 1, 0, item);
+                                return copy;
+                              })
+                            }
+                            className="p-1 rounded hover:bg-slate-200 dark:hover:bg-[#103050] disabled:opacity-40 cursor-pointer"
+                            title="تحريك للأعلى"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === modFields.length - 1}
+                            onClick={() =>
+                              setModFields((prev) => {
+                                const copy = [...prev];
+                                const [item] = copy.splice(idx, 1);
+                                copy.splice(idx + 1, 0, item);
+                                return copy;
+                              })
+                            }
+                            className="p-1 rounded hover:bg-slate-200 dark:hover:bg-[#103050] disabled:opacity-40 cursor-pointer"
+                            title="تحريك للأسفل"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={modRequestTypes.length === 0 && modFields.length <= 1}
+                            onClick={() =>
+                              setModFields((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/60 text-rose-600 disabled:opacity-40 cursor-pointer"
+                            title="حذف الحقل"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <input
                           type="text"
-                          value={(field.options || []).join("، ")}
+                          required={modRequestTypes.length === 0}
+                          value={field.label}
+                          onChange={(e) =>
+                            setModFields((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, label: e.target.value } : item
+                              )
+                            )
+                          }
+                          placeholder="اسم الحقل الظاهر (مثال: رقم اللوحة، صورة، فيديو...)"
+                          className="h-9 px-3 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
+                        />
+                        <select
+                          value={field.type}
                           onChange={(e) =>
                             setModFields((prev) =>
                               prev.map((item, i) =>
                                 i === idx
-                                  ? {
-                                      ...item,
-                                      options: e.target.value
-                                        .split(/[,،\n]/)
-                                        .map((s) => s.trim())
-                                        .filter(Boolean),
-                                    }
+                                  ? { ...item, type: e.target.value as DynamicFieldType }
                                   : item
                               )
                             )
                           }
-                          placeholder="خيارات القائمة مفصولة بفاصلة (مثال: سليم، يحتاج صيانة، مرفوض)"
-                          className="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
-                        />
+                          className="h-9 px-2.5 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white"
+                        >
+                          {Object.entries(DYNAMIC_FIELD_TYPE_LABELS).map(([k, lbl]) => (
+                            <option key={k} value={k}>
+                              {lbl}
+                            </option>
+                          ))}
+                        </select>
                       </div>
-                    )}
 
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <input
-                        type="text"
-                        value={field.placeholder || ""}
-                        onChange={(e) =>
-                          setModFields((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, placeholder: e.target.value } : item
+                      {field.type === "select" && (
+                        <div>
+                          <input
+                            type="text"
+                            value={(field.options || []).join("، ")}
+                            onChange={(e) =>
+                              setModFields((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        options: e.target.value
+                                          .split(/[,،\n]/)
+                                          .map((s) => s.trim())
+                                          .filter(Boolean),
+                                      }
+                                    : item
+                                )
+                              )
+                            }
+                            placeholder="خيارات القائمة مفصولة بفاصلة (مثال: سليم، يحتاج صيانة، مرفوض)"
+                            className="w-full h-9 px-3 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
+                          />
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <input
+                          type="text"
+                          value={field.placeholder || ""}
+                          onChange={(e) =>
+                            setModFields((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, placeholder: e.target.value } : item
+                              )
                             )
-                          )
-                        }
-                        placeholder="نص تلميحي داخل الحقل (اختياري)"
-                        className="flex-1 min-w-[160px] h-8 px-2.5 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-[11px] text-slate-900 dark:text-white"
-                      />
-                      <div className="flex items-center gap-3">
-                        <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={field.required}
-                            onChange={(e) =>
-                              setModFields((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, required: e.target.checked } : item
+                          }
+                          placeholder="نص تلميحي داخل الحقل (اختياري)"
+                          className="flex-1 min-w-[160px] h-8 px-2.5 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] text-[11px] text-slate-900 dark:text-white"
+                        />
+                        <div className="flex items-center gap-3">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={field.required}
+                              onChange={(e) =>
+                                setModFields((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, required: e.target.checked } : item
+                                  )
                                 )
-                              )
-                            }
-                            className="w-3.5 h-3.5 accent-[#0891b2]"
-                          />
-                          <span>حقل إلزامي</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={field.showInTable !== false}
-                            onChange={(e) =>
-                              setModFields((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, showInTable: e.target.checked } : item
+                              }
+                              className="w-3.5 h-3.5 accent-[#0891b2]"
+                            />
+                            <span>حقل إلزامي</span>
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={field.showInTable !== false}
+                              onChange={(e) =>
+                                setModFields((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, showInTable: e.target.checked } : item
+                                  )
                                 )
-                              )
-                            }
-                            className="w-3.5 h-3.5 accent-[#0891b2]"
-                          />
-                          <span>عرض بالجدول</span>
-                        </label>
+                              }
+                              className="w-3.5 h-3.5 accent-[#0891b2]"
+                            />
+                            <span>عرض بالجدول</span>
+                          </label>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#cadce9] dark:border-[#184468]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#cadce9] dark:border-[#184468]">
               <button
-                type="submit"
-                disabled={savingModule}
-                className="h-10 px-5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                type="button"
+                onClick={() => openBuilderPreviewModal()}
+                className="h-10 px-4 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] hover:border-[#0891b2] border border-[#cadce9] dark:border-[#184468] text-[#0a2540] dark:text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <Save className="w-4 h-4" />
-                <span>
-                  {savingModule
-                    ? "جاري الحفظ والمزامنة..."
-                    : editingModuleId
-                    ? "حفظ التعديلات وبثها للمصرح لهم"
-                    : "حفظ وإظهار القسم لجميع المصرح لهم"}
-                </span>
+                <Eye className="w-4 h-4 text-[#0891b2]" />
+                <span>معاينة القسم قبل النشر</span>
               </button>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={savingModule}
+                  onClick={() => submitDynamicModulePayload(false)}
+                  className="h-10 px-4 rounded-xl bg-slate-100 dark:bg-[#06182c] hover:bg-slate-200 dark:hover:bg-[#0d2d4d] border border-[#cadce9] dark:border-[#184468] text-slate-800 dark:text-slate-100 font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Save className="w-4 h-4 text-[#0891b2]" />
+                  <span>حفظ كمسودة</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingModule}
+                  className="h-10 px-5 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <Rocket className="w-4 h-4" />
+                  <span>
+                    {savingModule
+                      ? "جاري الحفظ والمزامنة..."
+                      : editingModuleId
+                      ? "اعتماد ونشر التعديلات للمصرح لهم"
+                      : "اعتماد ونشر القسم للمصرح لهم"}
+                  </span>
+                </button>
+              </div>
             </div>
           </form>
         </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1C: OWNER-EXCLUSIVE APPS MANAGEMENT (MANAGER/EMPLOYEE/SHARED) */}
+      {/* ================================================================= */}
+      {activeSubTab === "apps_management" && (
+        <OwnerAppDesignStudio
+          dynamicModules={dynamicModules}
+          onDynamicModulesChanged={() => {
+            void loadAllOwnerData(true);
+          }}
+          onNotify={showToast}
+          onChanged={() => {
+            void loadAllOwnerData(true);
+          }}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1D: OWNER-EXCLUSIVE EMPLOYEE CHAT MANAGEMENT                  */}
+      {/* ================================================================= */}
+      {activeSubTab === "employee_chat_mgmt" && (
+        <OwnerEmployeeChatPanel
+          onNotify={showToast}
+          onChanged={() => {
+            void loadAllOwnerData(true);
+          }}
+        />
       )}
 
       {/* ================================================================= */}
@@ -3467,6 +5601,436 @@ export const OwnerCenterView: React.FC = () => {
               >
                 {deletingModule ? "جاري الحذف..." : "تأكيد الحذف النهائي"}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Live Section Preview Modal (Desktop & Mobile Before Publishing) */}
+      {previewOpen && previewDraftModule && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewOpen(false)}
+        >
+          <div
+            className="w-full max-w-4xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-2xl shadow-2xl overflow-hidden text-xs max-h-[92vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-[#0a2540] text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 font-black text-sm">
+                <Eye className="w-4 h-4 text-cyan-300" />
+                <span>معاينة القسم قبل النشر: {previewDraftModule.title}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-xl bg-white/10 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewViewport("desktop")}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                      previewViewport === "desktop" ? "bg-[#0891b2] text-white" : "text-slate-200"
+                    }`}
+                  >
+                    <Monitor className="w-3.5 h-3.5" />
+                    <span>كمبيوتر</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewViewport("mobile")}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                      previewViewport === "mobile" ? "bg-[#0891b2] text-white" : "text-slate-200"
+                    }`}
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>جوال</span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewOpen(false)}
+                  className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto bg-[#f4f8fb] dark:bg-[#051322] flex justify-center">
+              <div
+                className={`w-full transition-all space-y-4 ${
+                  previewViewport === "mobile"
+                    ? "max-w-[390px] border-4 border-[#0a2540] rounded-3xl p-3.5 bg-white dark:bg-[#081d33] shadow-xl"
+                    : "max-w-3xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-2xl p-4 sm:p-5"
+                }`}
+              >
+                {/* Preview Section Header */}
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#cadce9] dark:border-[#184468] pb-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold text-[#0891b2] dark:text-cyan-300">
+                      <span>معاينة حية للقسم</span>
+                      <span>·</span>
+                      <span>{DYNAMIC_PLACEMENT_LABELS[previewDraftModule.sidebarPlacement]}</span>
+                    </div>
+                    <h3 className="text-base font-black text-[#0a2540] dark:text-white">
+                      {previewDraftModule.title}
+                    </h3>
+                    {previewDraftModule.description && (
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                        {previewDraftModule.description}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(previewDraftModule.requestTypes || []).map((rt) => (
+                      <button
+                        key={rt.id}
+                        type="button"
+                        onClick={() => setPreviewActiveReqId(rt.id)}
+                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer ${
+                          previewActiveReqId === rt.id
+                            ? "bg-[#0891b2] text-white"
+                            : "bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-[#0a2540] dark:text-white"
+                        }`}
+                      >
+                        + {rt.title || "نموذج"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Preview Instructions & Tasks */}
+                {previewDraftModule.instructions && (
+                  <div className="p-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-cyan-200/80 dark:border-cyan-500/30 space-y-1">
+                    <div className="font-black text-[#0a2540] dark:text-cyan-200 flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-[#0891b2]" />
+                      <span>تعليمات القسم</span>
+                    </div>
+                    <p className="text-[11px] text-slate-700 dark:text-slate-200 whitespace-pre-line">
+                      {previewDraftModule.instructions}
+                    </p>
+                  </div>
+                )}
+
+                {(previewDraftModule.tasks || []).length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="font-black text-[#0a2540] dark:text-white flex items-center gap-1.5">
+                      <CheckSquare className="w-3.5 h-3.5 text-[#0891b2]" />
+                      <span>المهام ({previewDraftModule.tasks!.length})</span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5">
+                      {previewDraftModule.tasks!.map((t) => (
+                        <div
+                          key={t.id}
+                          className="p-2.5 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] flex items-start gap-2"
+                        >
+                          <input type="checkbox" disabled className="mt-0.5 accent-[#0891b2]" />
+                          <div>
+                            <div className="font-bold text-[#0a2540] dark:text-white">{t.title}</div>
+                            {t.description && (
+                              <div className="text-[10.5px] text-slate-500">{t.description}</div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Preview Active Form Fields */}
+                {(() => {
+                  const activeReq =
+                    (previewDraftModule.requestTypes || []).find(
+                      (r) => r.id === previewActiveReqId
+                    ) || null;
+                  const fieldsToPreview = activeReq ? activeReq.fields : previewDraftModule.fields;
+                  const allowAtt = activeReq
+                    ? activeReq.allowAttachments
+                    : previewDraftModule.allowAttachments !== false;
+
+                  return (
+                    <div className="space-y-3 p-3.5 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468]">
+                      <div className="font-black text-[#0a2540] dark:text-white">
+                        {activeReq
+                          ? `نموذج: ${activeReq.title || "نموذج"}`
+                          : "نموذج الإدخال المباشر للقسم"}
+                      </div>
+                      {fieldsToPreview.length === 0 ? (
+                        <div className="text-[11px] text-slate-500">لا توجد حقول مضافة بعد.</div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {fieldsToPreview.map((f) => (
+                            <div key={f.id} className="space-y-1">
+                              <label className="block font-bold text-slate-700 dark:text-slate-200">
+                                {f.label || "حقل بدون اسم"}
+                                {f.required && <span className="text-rose-500 mr-1">*</span>}
+                              </label>
+                              {f.type === "textarea" ? (
+                                <textarea
+                                  rows={2}
+                                  disabled
+                                  placeholder={f.placeholder || "ملاحظات..."}
+                                  className="w-full p-2 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] opacity-80"
+                                />
+                              ) : f.type === "select" ? (
+                                <select
+                                  disabled
+                                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468]"
+                                >
+                                  <option>{(f.options || [])[0] || "-- اختر --"}</option>
+                                </select>
+                              ) : f.type === "image" ||
+                                f.type === "video" ||
+                                f.type === "file" ||
+                                f.type === "media" ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                  <span className="px-2.5 py-1.5 rounded-lg bg-[#0891b2] text-white font-bold inline-flex items-center gap-1 text-[10.5px]">
+                                    <Upload className="w-3 h-3" />
+                                    <span>من المعرض / الجهاز</span>
+                                  </span>
+                                  {(f.type === "image" || f.type === "media") && (
+                                    <span className="px-2.5 py-1.5 rounded-lg bg-[#0a2540] text-white font-bold inline-flex items-center gap-1 text-[10.5px]">
+                                      <Camera className="w-3 h-3 text-cyan-300" />
+                                      <span>كاميرا صورة</span>
+                                    </span>
+                                  )}
+                                  {(f.type === "video" || f.type === "media") && (
+                                    <span className="px-2.5 py-1.5 rounded-lg bg-[#0a2540] text-white font-bold inline-flex items-center gap-1 text-[10.5px]">
+                                      <Video className="w-3 h-3 text-cyan-300" />
+                                      <span>كاميرا فيديو</span>
+                                    </span>
+                                  )}
+                                </div>
+                              ) : f.type === "boolean" ? (
+                                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468]">
+                                  <input type="checkbox" disabled />
+                                  <span>نعم / لا</span>
+                                </div>
+                              ) : (
+                                <input
+                                  type={
+                                    f.type === "number"
+                                      ? "number"
+                                      : f.type === "date"
+                                      ? "date"
+                                      : f.type === "time"
+                                      ? "time"
+                                      : "text"
+                                  }
+                                  disabled
+                                  placeholder={f.placeholder || DYNAMIC_FIELD_TYPE_LABELS[f.type]}
+                                  className="w-full h-9 px-2.5 rounded-xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] opacity-80"
+                                />
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {allowAtt && (
+                        <div className="pt-2 border-t border-[#cadce9]/70 dark:border-[#184468] text-[10.5px] text-[#0891b2] dark:text-cyan-300 font-bold flex items-center gap-1.5">
+                          <Paperclip className="w-3.5 h-3.5" />
+                          <span>مرفقات إضافية مفعّلة (كاميرا + معرض + ملفات)</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span>
+                    الصلاحيات: عرض [{previewDraftModule.permissions.visibleToRoles.map((r) => DYNAMIC_ROLE_LABELS[r]).join("، ")}]
+                  </span>
+                  <span>
+                    إضافة [{previewDraftModule.permissions.allowCreateRoles.map((r) => DYNAMIC_ROLE_LABELS[r]).join("، ")}]
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-[#cadce9] dark:border-[#184468] flex flex-wrap items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPreviewOpen(false)}
+                className="h-9 px-4 rounded-xl bg-slate-100 dark:bg-[#06182c] text-slate-700 dark:text-slate-200 font-bold cursor-pointer"
+              >
+                إغلاق المعاينة
+              </button>
+              {previewDraftModule.id === "preview-draft" || previewDraftModule.id === editingModuleId ? (
+                <button
+                  type="button"
+                  disabled={savingModule}
+                  onClick={() => {
+                    setPreviewOpen(false);
+                    void submitDynamicModulePayload(true);
+                  }}
+                  className="h-9 px-4 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Rocket className="w-3.5 h-3.5" />
+                  <span>اعتماد ونشر القسم الآن</span>
+                </button>
+              ) : (
+                previewDraftModule.published === false && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewOpen(false);
+                      void handlePublishDraftModule(previewDraftModule, true);
+                    }}
+                    className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Rocket className="w-3.5 h-3.5" />
+                    <span>اعتماد ونشر القسم</span>
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Owner Submitted Records & Approval Modal */}
+      {recordsModalModule && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setRecordsModalModule(null)}
+        >
+          <div
+            className="w-full max-w-4xl bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-2xl shadow-2xl overflow-hidden text-xs max-h-[92vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-[#0a2540] text-white flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 font-black text-sm">
+                <Database className="w-4 h-4 text-cyan-300" />
+                <span>سجلات وبيانات قسم: {recordsModalModule.title} ({recordsModalItems.length})</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRecordsModalModule(null)}
+                className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-3">
+              {recordsModalLoading ? (
+                <div className="p-8 text-center text-slate-500">جاري تحميل السجلات من قاعدة البيانات...</div>
+              ) : recordsModalItems.length === 0 ? (
+                <div className="p-8 text-center text-slate-500">
+                  لا توجد بيانات أو طلبات مسجلة في هذا القسم حتى الآن.
+                </div>
+              ) : (
+                recordsModalItems.map((rec) => {
+                  const allAtts: any[] = [...(rec.attachments || [])];
+                  Object.values(rec.values || {}).forEach((v) => {
+                    if (Array.isArray(v)) allAtts.push(...v);
+                  });
+                  return (
+                    <div
+                      key={rec.id}
+                      className="p-3.5 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-black text-[#0891b2] dark:text-cyan-300">
+                            {rec.code}
+                          </span>
+                          {rec.requestTypeTitle && (
+                            <span className="px-2 py-0.5 rounded-md bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] font-bold">
+                              {rec.requestTypeTitle}
+                            </span>
+                          )}
+                          {rec.status && (
+                            <span className="px-2 py-0.5 rounded-md bg-cyan-50 dark:bg-cyan-950/60 text-[#0891b2] dark:text-cyan-300 font-bold">
+                              {OWNER_RECORD_STATUS_LABELS[rec.status] || rec.status}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10.5px] text-slate-500 font-mono">
+                          {rec.createdByName} · {rec.createdAt.slice(0, 16).replace("T", " ")}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {Object.entries(rec.values || {}).map(([k, val]) => {
+                          if (Array.isArray(val)) return null;
+                          return (
+                            <div
+                              key={k}
+                              className="p-2 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9]/70 dark:border-[#184468]"
+                            >
+                              <div className="text-[10px] text-slate-400 font-mono">{k}</div>
+                              <div className="font-bold text-slate-900 dark:text-white break-words">
+                                {val === true ? "نعم" : val === false ? "لا" : val ?? "—"}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {allAtts.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          {allAtts.map((att, aIdx) => (
+                            <a
+                              key={att.id || aIdx}
+                              href={att.signedUrl || att.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] hover:border-[#0891b2] text-[10.5px] font-bold text-[#0891b2] dark:text-cyan-300 inline-flex items-center gap-1"
+                            >
+                              <Paperclip className="w-3 h-3" />
+                              <span className="truncate max-w-[140px]">{att.originalName || "مرفق"}</span>
+                            </a>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-[#cadce9]/60 dark:border-[#184468]">
+                        {rec.status !== null && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={updatingModalRecordId === rec.id}
+                              onClick={() =>
+                                handleOwnerQuickRecordStatus(recordsModalModule.id, rec.id, "approved")
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              اعتماد
+                            </button>
+                            <button
+                              type="button"
+                              disabled={updatingModalRecordId === rec.id}
+                              onClick={() =>
+                                handleOwnerQuickRecordStatus(recordsModalModule.id, rec.id, "completed")
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-[#0891b2] hover:bg-[#0284c7] text-white font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              إكمال
+                            </button>
+                            <button
+                              type="button"
+                              disabled={updatingModalRecordId === rec.id}
+                              onClick={() =>
+                                handleOwnerQuickRecordStatus(recordsModalModule.id, rec.id, "rejected")
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              رفض
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          disabled={updatingModalRecordId === rec.id}
+                          onClick={() => handleOwnerDeleteModalRecord(recordsModalModule.id, rec.id)}
+                          className="px-2.5 py-1 rounded-lg hover:bg-rose-50 text-rose-600 font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          حذف
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

@@ -93,13 +93,17 @@ const AuthContext = createContext<AuthContextType | null>(null);
 const AUTH_STORAGE_KEY = "security_auth_user_v1";
 const PENDING_REGISTRATION_STORAGE_KEY = "raseen_pending_registration_v1";
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 function loadSavedPendingRegistration(): PendingRegistrationInfo | null {
   try {
     const raw = localStorage.getItem(PENDING_REGISTRATION_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as PendingRegistrationInfo;
-    if (!parsed || (!parsed.userId && !parsed.username)) return null;
-    return parsed;
+    const parsed = JSON.parse(raw);
+    if (!isPlainObject(parsed) || (!parsed.userId && !parsed.username)) return null;
+    return parsed as PendingRegistrationInfo;
   } catch {
     return null;
   }
@@ -112,14 +116,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (explicitLogout === "true") return null;
       const saved = localStorage.getItem(AUTH_STORAGE_KEY);
       if (!saved) return null;
-      const parsed = JSON.parse(saved) as AuthUser;
-      if (!parsed || !parsed.id || !parsed.role) return null;
+      const parsed = JSON.parse(saved);
+      if (!isPlainObject(parsed) || typeof parsed.id !== "string" || typeof parsed.role !== "string") {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        return null;
+      }
       if (parsed.status !== "active" || parsed.isArchived) return null;
       if (parsed.role === "owner" && !localStorage.getItem(OWNER_TOKEN_STORAGE_KEY)) {
         return null;
       }
-      return parsed;
+      if (parsed.permissions !== undefined && !Array.isArray(parsed.permissions)) {
+        parsed.permissions = [];
+      }
+      return parsed as AuthUser;
     } catch {
+      try {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+      } catch {}
       return null;
     }
   });

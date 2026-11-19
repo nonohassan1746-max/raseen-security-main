@@ -7,7 +7,11 @@ interface SupportViewProps {
 }
 
 export const SupportView: React.FC<SupportViewProps> = ({ onBack }) => {
-  const { branding } = useSettings();
+  const { branding, sharedSettings } = useSettings();
+  const orgName = sharedSettings?.organizationName || branding.organizationName || "منظومة رَصِين";
+  const supportTitle = sharedSettings?.supportTitle || "مركز الدعم والتشغيل الموحد";
+  const supportPhone = sharedSettings?.supportPhone || "";
+  const supportEmail = sharedSettings?.supportEmail || "";
   const [activeModal, setActiveModal] = useState<"call" | "message" | "faq" | null>(null);
   const [msgSent, setMsgSent] = useState(false);
   const [msgText, setMsgText] = useState("");
@@ -38,11 +42,18 @@ export const SupportView: React.FC<SupportViewProps> = ({ onBack }) => {
 
         <div className="space-y-1">
           <h3 className="text-base sm:text-lg font-black text-[#0a2540] dark:text-white">
-            نحن هنا لمساعدتك
+            {supportTitle}
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-            يمكنك التواصل معنا بأي استفسار أو مشكلة
+            يمكنك التواصل مع فريق {orgName} لأي استفسار أو مشكلة
           </p>
+          {(supportPhone || supportEmail) && (
+            <div className="pt-1 flex flex-wrap items-center justify-center gap-3 text-[11px] text-[#0891b2] dark:text-cyan-300 font-mono tabular-nums" dir="ltr">
+              {supportPhone && <span>{supportPhone}</span>}
+              {supportPhone && supportEmail && <span aria-hidden="true">·</span>}
+              {supportEmail && <span>{supportEmail}</span>}
+            </div>
+          )}
         </div>
 
         {/* Action Buttons List */}
@@ -101,13 +112,17 @@ export const SupportView: React.FC<SupportViewProps> = ({ onBack }) => {
             </div>
             <div className="p-5 space-y-3">
               <div className="space-y-2 text-xs">
-                <div className="p-3 bg-cyan-50 dark:bg-cyan-500/15 rounded-xl border border-cyan-200 dark:border-cyan-500/30 flex items-center justify-between">
+                <div className="p-3 bg-cyan-50 dark:bg-cyan-500/15 rounded-xl border border-cyan-200 dark:border-cyan-500/30 flex items-center justify-between gap-2">
                   <div>
-                    <div className="font-bold text-[#0a2540] dark:text-white">غرفة عمليات {branding.organizationName}</div>
-                    <div className="text-[11px] brand-accent-text">إدارة الأمن والسلامة</div>
+                    <div className="font-bold text-[#0a2540] dark:text-white">
+                      {supportTitle} — {orgName}
+                    </div>
+                    <div className="text-[11px] brand-accent-text">
+                      {supportEmail || sharedSettings?.departmentName || branding.departmentName || "إدارة الأمن والسلامة"}
+                    </div>
                   </div>
-                  <span className="px-3 py-1 brand-primary-btn rounded-lg text-xs font-bold">
-                    بلاغ داخلي فوري
+                  <span className="px-3 py-1 brand-primary-btn rounded-lg text-xs font-bold font-mono tabular-nums" dir="ltr">
+                    {supportPhone || "بلاغ داخلي فوري"}
                   </span>
                 </div>
                 <div className="p-2.5 bg-[#f7fbfe] dark:bg-[#0b2540] rounded-xl border border-[#cadce9] dark:border-[#163d61] flex items-center justify-between">

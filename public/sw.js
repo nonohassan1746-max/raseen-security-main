@@ -1,5 +1,5 @@
 // Service Worker for Push Notifications, Live Network-First PWA Sync, and Offline Fallback — رَصِين الأمنية
-const CACHE_NAME = 'raseen-command-center-v6';
+const CACHE_NAME = 'raseen-command-center-v9';
 const STATIC_ASSETS = [
   '/manifest.json?v=2',
   '/pwa-192x192.png?v=2',
@@ -73,6 +73,7 @@ self.addEventListener('push', (event) => {
   const recordParam = payloadData.recordId || payloadData.violationId || payloadData.requestId || '';
   const entityParam = payloadData.entityType || '';
   const notifIdParam = payloadData.notificationId || '';
+  const dmPeerParam = payloadData.dmPeerId || '';
 
   let targetUrl = data.url || '/';
   if (!data.url && tabParam) {
@@ -81,6 +82,7 @@ self.addEventListener('push', (event) => {
     if (recordParam) qs.set('recordId', recordParam);
     if (entityParam) qs.set('entityType', entityParam);
     if (notifIdParam) qs.set('notificationId', notifIdParam);
+    if (dmPeerParam) qs.set('dmPeerId', dmPeerParam);
     targetUrl = `/?${qs.toString()}`;
   } else if (!data.url && payloadData.type === 'violation') {
     targetUrl = `/?tab=violation_monitoring&violationId=${encodeURIComponent(payloadData.violationId || '')}`;
@@ -88,19 +90,25 @@ self.addEventListener('push', (event) => {
     targetUrl = '/?tab=circulars';
   } else if (!data.url && payloadData.type === 'takeover') {
     targetUrl = '/?tab=radar';
+  } else if (!data.url && payloadData.type === 'employee_private_chat' && dmPeerParam) {
+    targetUrl = `/?tab=employee_chat&dmPeerId=${encodeURIComponent(dmPeerParam)}`;
+  } else if (!data.url && payloadData.type === 'employee_chat') {
+    targetUrl = '/?tab=employee_chat';
   }
 
+  const isChatNotif =
+    payloadData.type === 'employee_chat' || payloadData.type === 'employee_private_chat';
   const options = {
     body: data.body || 'تنبيه فوري من منظومة رَصِين للأمن والسلامة',
     icon: data.icon || '/pwa-192x192.png',
     badge: data.badge || '/pwa-192x192.png',
-    vibrate: [300, 140, 300, 140, 420],
+    vibrate: isChatNotif ? [200, 90, 200] : [300, 140, 300, 140, 420],
     dir: 'rtl',
     lang: 'ar',
     silent: false,
     tag: data.tag || `raseen-alert-${Date.now()}`,
     renotify: true,
-    requireInteraction: true,
+    requireInteraction: !isChatNotif,
     timestamp: Date.now(),
     data: {
       url: targetUrl,
@@ -108,7 +116,7 @@ self.addEventListener('push', (event) => {
       ...payloadData,
     },
     actions: [
-      { action: 'open', title: 'عرض الإجراء' },
+      { action: 'open', title: isChatNotif ? 'فتح المحادثة' : 'عرض الإجراء' },
       { action: 'dismiss', title: 'إغلاق' },
     ],
   };
@@ -116,7 +124,7 @@ self.addEventListener('push', (event) => {
   event.waitUntil(self.registration.showNotification(title, options));
 });
 
-// Notification Click Event: Focus or Open Application and navigate straight to exact procedure
+// Notification Click Event: Focus or Open Application and navigate straight to exact procedure/chat
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
@@ -146,24 +154,43 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// Fetch Event: NEVER cache API/WebSocket routes; Network-First for all HTML/JS/CSS so mobile PWA always stays fresh
+// Fetch Event: NEVER intercept API, WebSocket, Vite dev modules, or immutable /assets/ bundles
 self.addEventListener('fetch', (event) => {
-  const url = event.request.url;
+  if (event.request.method !== 'GET') return;
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(event.request.url);
+  } catch {
+    return;
+  }
+
+  if (parsedUrl.origin !== self.location.origin) {
+    return;
+  }
+
+  const p = parsedUrl.pathname;
   if (
-    event.request.method !== 'GET' ||
-    url.includes('/api/') ||
-    url.includes('/ws/') ||
-    !url.startsWith('http')
+    p.startsWith('/api/') ||
+    p.startsWith('/ws/') ||
+    p.startsWith('/assets/') ||
+    p.startsWith('/@vite/') ||
+    p.startsWith('/@react-refresh') ||
+    p.startsWith('/@fs/') ||
+    p.startsWith('/@id/') ||
+    p.startsWith('/src/') ||
+    p.startsWith('/node_modules/')
   ) {
     return;
   }
 
   // Icons / manifest can safely use cache-first with background refresh
   const isStaticMedia =
-    url.endsWith('.png') ||
-    url.endsWith('.jpg') ||
-    url.endsWith('.ico') ||
-    url.endsWith('/manifest.json');
+    p.endsWith('.png') ||
+    p.endsWith('.jpg') ||
+    p.endsWith('.jpeg') ||
+    p.endsWith('.ico') ||
+    p === '/manifest.json';
 
   if (isStaticMedia) {
     event.respondWith(
@@ -171,7 +198,8 @@ self.addEventListener('fetch', (event) => {
         if (cachedResponse) {
           fetch(event.request)
             .then((networkResponse) => {
-              if (networkResponse && networkResponse.status === 200) {
+              const ct = (networkResponse.headers.get('content-type') || '').toLowerCase();
+              if (networkResponse && networkResponse.status === 200 && !ct.includes('text/html')) {
                 caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
               }
             })
@@ -179,7 +207,8 @@ self.addEventListener('fetch', (event) => {
           return cachedResponse;
         }
         return fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          const ct = (networkResponse.headers.get('content-type') || '').toLowerCase();
+          if (networkResponse && networkResponse.status === 200 && !ct.includes('text/html')) {
             const cloned = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, cloned));
           }
@@ -190,11 +219,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-First for index.html, navigations, and app JS/CSS bundles
+  // Network-First ONLY for navigation / HTML documents so app never serves stale JS/HTML
+  const isNavigation =
+    event.request.mode === 'navigate' ||
+    (event.request.headers.get('accept') || '').includes('text/html');
+
+  if (!isNavigation) {
+    return;
+  }
+
   event.respondWith(
     fetch(event.request, { cache: 'no-store' })
       .then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200) {
+        const ct = (networkResponse.headers.get('content-type') || '').toLowerCase();
+        if (networkResponse && networkResponse.status === 200 && ct.includes('text/html')) {
           const cloned = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, cloned));
         }
@@ -203,10 +241,13 @@ self.addEventListener('fetch', (event) => {
       .catch(() => {
         return caches.match(event.request).then((cached) => {
           if (cached) return cached;
-          if (event.request.mode === 'navigate' || event.request.headers.get('accept')?.includes('text/html')) {
-            return caches.match('/index.html');
-          }
-          return new Response('', { status: 504 });
+          return caches.match('/index.html').then((fallback) => {
+            if (fallback) return fallback;
+            return new Response(
+              '<!doctype html><html lang="ar" dir="rtl"><body style="background:#051424;color:#fff;font-family:sans-serif;text-align:center;padding:40px"><h2>تعذر الاتصال بالخادم حالياً</h2><p>يرجى التحقق من اتصال الإنترنت ثم إعادة تحميل الصفحة.</p><button onclick="location.reload()" style="padding:10px 20px;border-radius:8px;background:#0891b2;color:#fff;border:none;cursor:pointer">إعادة المحاولة</button></body></html>',
+              { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+            );
+          });
         });
       })
   );

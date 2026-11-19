@@ -16,8 +16,14 @@ import {
   History,
   Loader2,
   AtSign,
+  Bell,
+  BellOff,
+  MessageSquare,
+  Smartphone,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { useEmployeeChat } from "../context/EmployeeChatContext";
+import { useWebPush } from "../hooks/useWebPush";
 import { ProfileAuditLogRecord } from "../types";
 import { isPrimaryManagerUser } from "../utils/permissions";
 import { BiometricSecuritySection } from "./BiometricSecuritySection";
@@ -466,6 +472,8 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
               {/* Biometric Face ID & Fingerprint + Username Management for Account */}
               <BiometricSecuritySection compact />
 
+              {user.role !== "owner" && <ProfileChatAndPushPreferencesCard />}
+
               <div className="flex flex-col sm:flex-row gap-2 pt-1">
                 {isPrimary && (
                   <button
@@ -664,6 +672,75 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ isOpen, onCl
           )}
         </div>
       </div>
+    </div>
+  );
+};
+
+const ProfileChatAndPushPreferencesCard: React.FC = () => {
+  const { chatEnabled, muted, toggleMute } = useEmployeeChat();
+  const { isSupported, isSubscribed, loading, statusMessage, subscribeToPush } = useWebPush();
+  const [busyMute, setBusyMute] = useState(false);
+
+  if (!chatEnabled && isSubscribed) return null;
+
+  return (
+    <div className="rounded-xl border border-[#cadce9] dark:border-[#163d61] bg-[#f7fbfe] dark:bg-[#06182c] p-3 space-y-2.5 text-xs">
+      <div className="font-black text-[#0a2540] dark:text-white flex items-center gap-1.5">
+        <MessageSquare className="w-4 h-4 text-[#0891b2]" />
+        <span>إعدادات إشعارات شات الموظفين والجوال</span>
+      </div>
+
+      {chatEnabled && (
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="font-bold text-slate-800 dark:text-slate-100">
+              كتم صوت وإشعارات شات الموظفين
+            </div>
+            <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+              يمنع الصوت والتنبيهات الفورية من الشات لحسابك دون إخفاء المحادثة
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busyMute}
+            onClick={async () => {
+              setBusyMute(true);
+              await toggleMute(!muted);
+              setBusyMute(false);
+            }}
+            className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1 cursor-pointer shrink-0 border ${
+              muted
+                ? "bg-amber-100 dark:bg-amber-950/60 border-amber-300 dark:border-amber-500/40 text-amber-800 dark:text-amber-200"
+                : "bg-white dark:bg-[#081d33] border-[#cadce9] dark:border-[#184468] text-[#0891b2] dark:text-cyan-300"
+            }`}
+          >
+            {muted ? <BellOff className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
+            <span>{muted ? "مكتوم" : "مفعّل"}</span>
+          </button>
+        </div>
+      )}
+
+      {!isSubscribed && (
+        <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-[#143554]">
+          <div className="text-[10.5px] text-slate-600 dark:text-slate-300">
+            <span className="font-bold flex items-center gap-1 text-[#0a2540] dark:text-white">
+              <Smartphone className="w-3.5 h-3.5 text-[#0891b2]" />
+              <span>إشعارات الجوال في الخلفية</span>
+            </span>
+            <span>{statusMessage || "استلم إشعارات الرسائل والتعاميم حتى عند إغلاق التطبيق."}</span>
+          </div>
+          {isSupported && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void subscribeToPush()}
+              className="px-3 py-1.5 rounded-lg bg-[#0891b2] hover:bg-[#0284c7] text-white font-bold cursor-pointer shrink-0 disabled:opacity-60"
+            >
+              {loading ? "..." : "تفعيل"}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 };

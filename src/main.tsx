@@ -1,14 +1,52 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { installFetchSessionInterceptor } from './utils/fetchSessionInterceptor';
 import { installClientErrorTracker } from './utils/clientErrorTracker';
 
 installFetchSessionInterceptor();
 installClientErrorTracker();
 
-// Google Maps Platform Demo/Starter Key Runtime Quota & Auth Listeners
+function triggerStaleAssetRecovery() {
+  if (typeof window === 'undefined') return;
+  try {
+    const lastRecovery = Number(sessionStorage.getItem('raseen_chunk_recovery_at') || '0');
+    if (Date.now() - lastRecovery < 20000) return;
+    sessionStorage.setItem('raseen_chunk_recovery_at', String(Date.now()));
+  } catch {
+    // ignore storage access issues
+  }
+  if (typeof window.caches !== 'undefined') {
+    window.caches
+      .keys()
+      .then((names) => Promise.all(names.map((n) => window.caches.delete(n))))
+      .finally(() => window.location.reload());
+  } else {
+    window.location.reload();
+  }
+}
+
+// Google Maps Platform Demo/Starter Key Runtime Quota & Auth Listeners & Stale Chunk Recovery
 if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', () => {
+    triggerStaleAssetRecovery();
+  });
+
+  window.addEventListener(
+    'error',
+    (event) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+        const src = (target as HTMLScriptElement).src || (target as HTMLLinkElement).href || '';
+        if (src.includes('/assets/')) {
+          triggerStaleAssetRecovery();
+        }
+      }
+    },
+    true
+  );
+
   (window as any).gm_authFailure = () => {
     window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
   };
@@ -67,5 +105,9 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   });
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <AppErrorBoundary>
+    <App />
+  </AppErrorBoundary>
+);
 

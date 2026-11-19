@@ -1695,7 +1695,27 @@ export type DynamicFieldType =
   | "time"
   | "select"
   | "boolean"
-  | "employee_select";
+  | "employee_select"
+  | "image"
+  | "video"
+  | "file"
+  | "media";
+
+export type DynamicAttachmentKind = "image" | "video" | "file";
+
+export interface DynamicAttachmentItem {
+  id: string;
+  fileName: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: DynamicAttachmentKind;
+  url: string;
+  signedUrl?: string;
+  uploadedAt: string;
+  uploadedByUserId?: string;
+  uploadedByName?: string;
+}
 
 export type DynamicRole = "owner" | "manager" | "employee";
 export type DynamicSidebarPlacement = "custom" | "operations" | "safety" | "leadership" | "intelligence";
@@ -1709,7 +1729,41 @@ export type DynamicModuleIcon =
   | "AlertTriangle"
   | "Users"
   | "Clock"
-  | "FolderPlus";
+  | "FolderPlus"
+  | "Camera"
+  | "Wrench"
+  | "Briefcase"
+  | "Paperclip"
+  | "Video";
+
+export type DynamicRequestCategory =
+  | "violation"
+  | "incident_report"
+  | "photo_request"
+  | "service_request"
+  | "task"
+  | "report"
+  | "custom";
+
+export type DynamicRequestStatus =
+  | "new"
+  | "in_progress"
+  | "approved"
+  | "completed"
+  | "rejected";
+
+export interface DynamicSectionTask {
+  id: string;
+  title: string;
+  description?: string;
+  priority: "normal" | "high" | "urgent";
+  assignedToRole?: "all" | "employee" | "manager";
+  dueDateLabel?: string;
+  completed: boolean;
+  completedByName?: string | null;
+  completedAt?: string | null;
+  order: number;
+}
 
 export interface DynamicFieldDefinition {
   id: string;
@@ -1729,7 +1783,25 @@ export interface DynamicModulePermissions {
   allowCreateRoles: DynamicRole[];
   allowEditRoles: DynamicRole[];
   allowDeleteRoles: DynamicRole[];
+  allowStatusChangeRoles?: DynamicRole[];
   employeeScope?: "all_records" | "own_records";
+}
+
+export interface DynamicRequestTemplate {
+  id: string;
+  key: string;
+  title: string;
+  category: DynamicRequestCategory;
+  description?: string;
+  icon?: DynamicModuleIcon;
+  enabled: boolean;
+  allowAttachments: boolean;
+  allowedAttachmentKinds: DynamicAttachmentKind[];
+  maxAttachments?: number;
+  enableStatusWorkflow?: boolean;
+  fields: DynamicFieldDefinition[];
+  permissions?: Partial<DynamicModulePermissions>;
+  order: number;
 }
 
 export interface DynamicModuleDefinition {
@@ -1737,11 +1809,20 @@ export interface DynamicModuleDefinition {
   slug: string;
   title: string;
   description?: string;
+  instructions?: string;
+  tasks?: DynamicSectionTask[];
   icon: DynamicModuleIcon;
   sidebarPlacement: DynamicSidebarPlacement;
   enabled: boolean;
+  published?: boolean;
+  hiddenFromMenu?: boolean;
   order: number;
   fields: DynamicFieldDefinition[];
+  allowAttachments?: boolean;
+  allowedAttachmentKinds?: DynamicAttachmentKind[];
+  maxAttachments?: number;
+  enableStatusWorkflow?: boolean;
+  requestTypes?: DynamicRequestTemplate[];
   permissions: DynamicModulePermissions;
   recordsCount?: number;
   createdAt: string;
@@ -1753,7 +1834,15 @@ export interface DynamicModuleRecord {
   id: string;
   moduleId: string;
   code: string;
-  values: Record<string, string | number | boolean | null>;
+  requestTypeId?: string | null;
+  requestTypeTitle?: string | null;
+  requestCategory?: DynamicRequestCategory | null;
+  status?: DynamicRequestStatus | null;
+  statusNote?: string | null;
+  statusUpdatedAt?: string | null;
+  statusUpdatedByName?: string | null;
+  attachments?: DynamicAttachmentItem[];
+  values: Record<string, string | number | boolean | DynamicAttachmentItem[] | null>;
   createdByUserId: string;
   createdByName: string;
   createdByRole: DynamicRole;
@@ -1854,6 +1943,7 @@ export interface OwnerSecurityLogRecord {
     | "version_published"
     | "version_rollback"
     | "dynamic_module_changed"
+    | "employee_chat_changed"
     | "changelog_recorded";
   actorUserId?: string | null;
   actorName: string;
@@ -2192,7 +2282,350 @@ export interface MinistryGeofenceDashboardResponse {
   logs: MinistryGeofenceEventLog[];
 }
 
+// ============================================================
+// قسم تصميم التطبيقات المستقل (تطبيق المدير / تطبيق الموظفين)
+// ============================================================
 
+export type DesignTargetApp = "manager" | "employee";
 
+export type AppDesignFontFamily =
+  | "Tajawal"
+  | "Cairo"
+  | "IBM Plex Sans Arabic"
+  | "Almarai"
+  | "Noto Kufi Arabic"
+  | "Readex Pro";
 
+export type AppDesignBackgroundStyle =
+  | "solid"
+  | "soft_gradient"
+  | "mesh"
+  | "minimal";
 
+export type AppDesignButtonRadius = "sm" | "md" | "lg" | "full";
+export type AppDesignButtonStyle = "solid" | "gradient" | "soft";
+export type AppDesignIconStyle =
+  | "duotone"
+  | "outlined"
+  | "badge_rounded"
+  | "badge_circle";
+export type AppDesignSidebarStyle = "grouped" | "open_clean" | "compact_cards";
+export type AppDesignLogoPreset =
+  | "shield"
+  | "crown"
+  | "compass"
+  | "radar"
+  | "custom_image";
+
+export interface AppCustomFeatureItem {
+  id: string;
+  key?: string;
+  title: string;
+  value?: string;
+  badgeText?: string;
+  targetTab?: string;
+  description?: string;
+  enabled: boolean;
+  showOnDashboard: boolean;
+}
+
+export interface AppSpecificFeaturesConfig {
+  enableQuickActionsBar: boolean;
+  enableThemeSwitcher: boolean;
+  enableMobilePreviewToggle: boolean;
+  enableNotificationsBell: boolean;
+  enableAiAssistant: boolean;
+  enableBiometricLogin: boolean;
+  compactCardsMode: boolean;
+  hideFooter: boolean;
+  appNoticeBannerEnabled: boolean;
+  appNoticeBannerTitle: string;
+  appNoticeBannerMessage: string;
+  appNoticeBannerTone: "info" | "warning" | "emerald";
+  customFeatures: AppCustomFeatureItem[];
+}
+
+export interface AppSpecificSettingsConfig {
+  sessionSyncIntervalSec: number;
+  operationalDirectiveTitle: string;
+  operationalDirectiveBody: string;
+  showDirectiveOnDashboard: boolean;
+  strictOrderedSidebar: boolean;
+}
+
+export interface AppDesignConfig {
+  targetApp: DesignTargetApp;
+  presetName?: string;
+  // Identity & Logo
+  appName: string;
+  appSubtitle: string;
+  appSlogan: string;
+  logoPreset: AppDesignLogoPreset;
+  logoDataUrl: string | null;
+  // Colors & Backgrounds
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  canvasBgLight: string;
+  canvasBgDark: string;
+  surfaceBgLight: string;
+  surfaceBgDark: string;
+  sidebarBgLight: string;
+  sidebarBgDark: string;
+  backgroundStyle: AppDesignBackgroundStyle;
+  backgroundImageUrl?: string | null;
+  defaultThemeMode: "inherit" | "light" | "dark";
+  // Fonts & Typography
+  fontFamily: AppDesignFontFamily;
+  fontScale: "compact" | "normal" | "large";
+  headingWeight: "bold" | "extrabold" | "black";
+  // Buttons & Icons
+  buttonBgColor: string;
+  buttonTextColor: string;
+  buttonRadius: AppDesignButtonRadius;
+  buttonStyle: AppDesignButtonStyle;
+  iconStyle: AppDesignIconStyle;
+  iconColor: string;
+  // Menus, Sections & Views Order
+  sidebarStyle: AppDesignSidebarStyle;
+  groupOrder: string[];
+  groupTitles: Record<string, string>;
+  viewOrder: string[];
+  hiddenTabs?: string[];
+  tabLabels?: Record<string, string>;
+  bottomNavTabs: string[];
+  defaultLandingTab?: string;
+  dashboardSectionOrder: string[];
+  // Per-App Independent Features & Settings
+  features?: AppSpecificFeaturesConfig;
+  appSettings?: AppSpecificSettingsConfig;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface AppDesignHistorySnapshot {
+  id: string;
+  targetApp: DesignTargetApp;
+  label: string;
+  note?: string;
+  design: AppDesignConfig;
+  publishedAt: string;
+  publishedByUserId: string;
+  publishedByName: string;
+  isRollbackSnapshot?: boolean;
+}
+
+export interface AppDesignStateForTarget {
+  targetApp: DesignTargetApp;
+  draft: AppDesignConfig;
+  published: AppDesignConfig;
+  hasUnpublishedDraft: boolean;
+  publishedVersionNumber: number;
+  lastSavedAt?: string | null;
+  lastPublishedAt?: string | null;
+  lastPublishedBy?: string | null;
+  history: AppDesignHistorySnapshot[];
+}
+
+export interface SharedAppSettingsConfig {
+  systemName: string;
+  organizationName: string;
+  organizationSubtitle: string;
+  departmentName: string;
+  slogan: string;
+  operationalInstructions: string;
+  notificationsEnabled: boolean;
+  geofenceRadiusMeters: number;
+  allowSelfRegistration: boolean;
+  requireManagerApprovalForNewUsers: boolean;
+  biometricPolicyEnabled: boolean;
+  supportTitle: string;
+  supportPhone: string;
+  supportEmail: string;
+  footerText: string;
+  selectedModel: ModelId;
+  responseTone: ResponseTone;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface SharedAppSettingsHistorySnapshot {
+  id: string;
+  label: string;
+  note?: string;
+  settings: SharedAppSettingsConfig;
+  publishedAt: string;
+  publishedByUserId: string;
+  publishedByName: string;
+  isRollbackSnapshot?: boolean;
+}
+
+export interface SharedAppSettingsState {
+  draft: SharedAppSettingsConfig;
+  published: SharedAppSettingsConfig;
+  hasUnpublishedDraft: boolean;
+  publishedVersionNumber: number;
+  lastSavedAt?: string | null;
+  lastPublishedAt?: string | null;
+  lastPublishedBy?: string | null;
+  history: SharedAppSettingsHistorySnapshot[];
+}
+
+export interface AppDesignsStore {
+  manager: AppDesignStateForTarget;
+  employee: AppDesignStateForTarget;
+  shared?: SharedAppSettingsState;
+}
+
+// ============================================================
+// شات الموظفين الجماعي وإدارته من مركز المالك وإشعاراته الفورية
+// ============================================================
+
+export interface EmployeeChatSettings {
+  enabled: boolean;
+  isOpen: boolean;
+  chatTitle: string;
+  supervisionNotice: string;
+  allowAttachments: boolean;
+  allowImages: boolean;
+  allowFiles: boolean;
+  allowManagerDelete: boolean;
+  allowManagerToggleOpen: boolean;
+  maxMessageLength: number;
+  maxAttachmentSizeMb: number;
+  notifyAllEmployeesOnNewMessage: boolean;
+  notifyManagerOnNewMessage: boolean;
+  soundEnabledByDefault: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+  statusUpdatedAt?: string;
+  statusUpdatedBy?: string;
+}
+
+export interface EmployeeChatAttachment {
+  id: string;
+  fileName: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: "image" | "file";
+  url: string;
+  signedUrl?: string;
+}
+
+export interface EmployeeChatMessage {
+  id: string;
+  roomId: "employees_group";
+  senderUserId: string;
+  senderName: string;
+  senderEmployeeId: string;
+  senderRole: "manager" | "employee" | "owner";
+  senderTitle?: string;
+  senderAvatarUrl?: string | null;
+  text: string;
+  attachments: EmployeeChatAttachment[];
+  createdAt: string;
+}
+
+export interface EmployeeChatUserPreference {
+  userId: string;
+  muted: boolean;
+  lastReadAt: string;
+  lastReadMessageId?: string | null;
+  updatedAt: string;
+}
+
+export interface EmployeeChatHistorySnapshot {
+  id: string;
+  label: string;
+  note?: string;
+  settings: EmployeeChatSettings;
+  publishedAt: string;
+  publishedByUserId: string;
+  publishedByName: string;
+  isRollbackSnapshot?: boolean;
+}
+
+export interface EmployeeChatOwnerConfigState {
+  draft: EmployeeChatSettings;
+  published: EmployeeChatSettings;
+  hasUnpublishedDraft: boolean;
+  publishedVersionNumber: number;
+  lastSavedAt?: string | null;
+  lastPublishedAt?: string | null;
+  lastPublishedBy?: string | null;
+  history: EmployeeChatHistorySnapshot[];
+}
+
+export interface EmployeeChatSummary {
+  enabled: boolean;
+  isOpen: boolean;
+  chatTitle: string;
+  supervisionNotice: string;
+  unreadCount: number;
+  privateUnreadCount?: number;
+  totalUnreadCount?: number;
+  totalMessages: number;
+  muted: boolean;
+  soundEnabledByDefault: boolean;
+  lastMessage?: {
+    id: string;
+    senderName: string;
+    text: string;
+    hasAttachments: boolean;
+    createdAt: string;
+  } | null;
+}
+
+export interface EmployeeChatStateResponse {
+  config: EmployeeChatSettings;
+  messages: EmployeeChatMessage[];
+  unreadCount: number;
+  myPreference: EmployeeChatUserPreference;
+  onlineCount: number;
+  participantsCount: number;
+}
+
+export interface EmployeePrivateMessage {
+  id: string;
+  threadKey: string;
+  senderUserId: string;
+  senderName: string;
+  senderEmployeeId: string;
+  senderRole: "manager" | "employee" | "owner";
+  senderTitle?: string;
+  senderAvatarUrl?: string | null;
+  recipientUserId: string;
+  recipientName: string;
+  recipientEmployeeId: string;
+  recipientRole: "manager" | "employee" | "owner";
+  text: string;
+  attachments: EmployeeChatAttachment[];
+  createdAt: string;
+  readAt?: string | null;
+  pendingLocal?: boolean;
+}
+
+export interface EmployeeChatPeerThread {
+  peerUserId: string;
+  name: string;
+  employeeId: string;
+  role: "manager" | "employee" | "owner";
+  title?: string;
+  avatarUrl?: string | null;
+  isOnline: boolean;
+  unreadCount: number;
+  lastMessage?: {
+    id: string;
+    senderUserId: string;
+    text: string;
+    hasAttachments: boolean;
+    createdAt: string;
+  } | null;
+}
+
+export interface EmployeePrivateMessagesResponse {
+  peer: EmployeeChatPeerThread;
+  messages: EmployeePrivateMessage[];
+  config: EmployeeChatSettings;
+}

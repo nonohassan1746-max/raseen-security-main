@@ -1,5 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { AppSettings, BrandingAuditLogRecord, OrganizationBranding, AuthUser as User } from "../types";
+import {
+  AppDesignConfig,
+  AppSettings,
+  BrandingAuditLogRecord,
+  OrganizationBranding,
+  SharedAppSettingsConfig,
+  AuthUser as User,
+} from "../types";
 import {
   syncBus,
   SyncBusStatus,
@@ -56,6 +63,93 @@ export function applyBrandThemeVariables(primaryColor?: string, secondaryColor?:
   root.style.setProperty("--brand-primary-dark", shiftHexColor(primary, -6));
   root.style.setProperty("--brand-secondary", secondary);
   root.style.setProperty("--brand-secondary-light", shiftHexColor(secondary, 10));
+}
+
+const FONT_STACKS: Record<string, string> = {
+  Tajawal: "'Tajawal', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif",
+  Cairo: "'Cairo', 'Tajawal', system-ui, -apple-system, sans-serif",
+  "IBM Plex Sans Arabic": "'IBM Plex Sans Arabic', 'Tajawal', system-ui, sans-serif",
+  Almarai: "'Almarai', 'Tajawal', system-ui, sans-serif",
+  "Noto Kufi Arabic": "'Noto Kufi Arabic', 'Tajawal', system-ui, sans-serif",
+  "Readex Pro": "'Readex Pro', 'Tajawal', system-ui, sans-serif",
+};
+
+const RADIUS_VALUES: Record<string, string> = {
+  sm: "6px",
+  md: "10px",
+  lg: "14px",
+  full: "9999px",
+};
+
+export function applyActiveAppDesignVariables(
+  design: AppDesignConfig | null,
+  fallbackBranding: OrganizationBranding
+) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+
+  if (!design) {
+    applyBrandThemeVariables(fallbackBranding.primaryColor, fallbackBranding.secondaryColor);
+    root.style.setProperty("--font-sans", FONT_STACKS.Tajawal);
+    root.style.setProperty("--app-accent", "#22d3ee");
+    root.style.setProperty("--app-canvas-light", "#eef5fa");
+    root.style.setProperty("--app-canvas-dark", "#051424");
+    root.style.setProperty("--app-surface-light", "#ffffff");
+    root.style.setProperty("--app-surface-dark", "#09213a");
+    root.style.setProperty("--app-sidebar-light", "#eef5fa");
+    root.style.setProperty("--app-sidebar-dark", "#06182c");
+    root.style.setProperty("--app-btn-bg", fallbackBranding.secondaryColor || "#0891b2");
+    root.style.setProperty("--app-btn-text", "#ffffff");
+    root.style.setProperty("--app-btn-radius", "12px");
+    root.style.setProperty("--app-icon-color", fallbackBranding.secondaryColor || "#0891b2");
+    root.style.setProperty("--app-heading-weight", "800");
+    root.style.setProperty("--app-font-scale", "1");
+    root.removeAttribute("data-app-target");
+    root.removeAttribute("data-app-bg-style");
+    root.removeAttribute("data-app-btn-style");
+    root.removeAttribute("data-app-icon-style");
+    return;
+  }
+
+  applyBrandThemeVariables(design.primaryColor, design.secondaryColor);
+  root.style.setProperty(
+    "--font-sans",
+    FONT_STACKS[design.fontFamily] || FONT_STACKS.Tajawal
+  );
+  root.style.setProperty("--app-accent", design.accentColor || "#22d3ee");
+  root.style.setProperty("--app-canvas-light", design.canvasBgLight || "#eef5fa");
+  root.style.setProperty("--app-canvas-dark", design.canvasBgDark || "#051424");
+  root.style.setProperty("--app-surface-light", design.surfaceBgLight || "#ffffff");
+  root.style.setProperty("--app-surface-dark", design.surfaceBgDark || "#09213a");
+  root.style.setProperty("--app-sidebar-light", design.sidebarBgLight || "#eef5fa");
+  root.style.setProperty("--app-sidebar-dark", design.sidebarBgDark || "#06182c");
+  root.style.setProperty("--app-btn-bg", design.buttonBgColor || design.secondaryColor || "#0891b2");
+  root.style.setProperty("--app-btn-text", design.buttonTextColor || "#ffffff");
+  root.style.setProperty(
+    "--app-btn-radius",
+    RADIUS_VALUES[design.buttonRadius] || "12px"
+  );
+  root.style.setProperty("--app-icon-color", design.iconColor || design.secondaryColor || "#0891b2");
+  root.style.setProperty(
+    "--app-heading-weight",
+    design.headingWeight === "black"
+      ? "900"
+      : design.headingWeight === "extrabold"
+      ? "800"
+      : "700"
+  );
+  root.style.setProperty(
+    "--app-font-scale",
+    design.fontScale === "compact"
+      ? "0.94"
+      : design.fontScale === "large"
+      ? "1.06"
+      : "1"
+  );
+  root.setAttribute("data-app-target", design.targetApp);
+  root.setAttribute("data-app-bg-style", design.backgroundStyle || "solid");
+  root.setAttribute("data-app-btn-style", design.buttonStyle || "solid");
+  root.setAttribute("data-app-icon-style", design.iconStyle || "duotone");
 }
 
 function buildAuthHeaders(actor?: Partial<User> | null): Record<string, string> {
@@ -274,6 +368,9 @@ interface SettingsContextType {
     actor: Partial<User> | null
   ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   fetchBrandingAuditLogs: (actor: Partial<User> | null) => Promise<BrandingAuditLogRecord[]>;
+  activeAppDesign: AppDesignConfig | null;
+  sharedSettings: SharedAppSettingsConfig | null;
+  refreshAppDesign: (actor?: Partial<User> | null) => Promise<void>;
   unifiedRealtimeSync: (options?: {
     resources?: SyncResource[];
     actor?: Partial<User> | null;
@@ -289,7 +386,10 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        return { ...DEFAULT_SETTINGS, ...JSON.parse(saved) };
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return { ...DEFAULT_SETTINGS, ...parsed };
+        }
       }
     } catch (e) {
       console.error("Failed to load settings:", e);
@@ -301,7 +401,10 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const cached = localStorage.getItem(BRANDING_CACHE_KEY);
       if (cached) {
-        return { ...DEFAULT_RASEEN_BRANDING, ...JSON.parse(cached) };
+        const parsed = JSON.parse(cached);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return { ...DEFAULT_RASEEN_BRANDING, ...parsed };
+        }
       }
     } catch {
       // ignore cache errors
@@ -312,6 +415,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [tenants, setTenants] = useState<OrganizationBranding[]>([DEFAULT_RASEEN_BRANDING]);
   const [activeTenantId, setActiveTenantId] = useState<string>("raseen-default");
   const [brandingLoading, setBrandingLoading] = useState<boolean>(true);
+  const [activeAppDesign, setActiveAppDesign] = useState<AppDesignConfig | null>(null);
+  const [sharedSettings, setSharedSettings] = useState<SharedAppSettingsConfig | null>(null);
+  const lastActorRef = useRef<Partial<User> | null>(null);
   const unifiedSyncRef = useRef<UnifiedRealtimeSyncController | null>(null);
   const [realtimeSyncStatus, setRealtimeSyncStatus] = useState<UnifiedRealtimeSyncStatus>(() => {
     const initial = syncBus.getStatus();
@@ -400,26 +506,93 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [commitBrandingState]
   );
 
-  useEffect(() => {
-    applyBrandThemeVariables(branding.primaryColor, branding.secondaryColor);
-    if (typeof document !== "undefined") {
-      document.title = `${branding.systemName || "منظومة رَصِين للأمن والسلامة"} | ${branding.organizationName || "منظومة رَصِين"}`;
+  const refreshAppDesign = useCallback(async (actor?: Partial<User> | null) => {
+    if (actor !== undefined) {
+      lastActorRef.current = actor;
     }
-  }, [branding]);
+    const targetActor = actor !== undefined ? actor : lastActorRef.current;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    if (!targetActor?.id || targetActor.role === "owner") {
+      setActiveAppDesign(null);
+      try {
+        const res = await fetch("/api/shared-settings/active", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.shared && typeof data.shared === "object") {
+            setSharedSettings(data.shared as SharedAppSettingsConfig);
+          }
+        }
+      } catch {
+        // ignore transient errors
+      }
+      return;
+    }
+    try {
+      const res = await fetch("/api/app-design/active", {
+        cache: "no-store",
+        headers: buildAuthHeaders(targetActor),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.design && typeof data.design === "object") {
+        setActiveAppDesign(data.design as AppDesignConfig);
+      } else {
+        setActiveAppDesign(null);
+      }
+      if (data?.shared && typeof data.shared === "object") {
+        setSharedSettings(data.shared as SharedAppSettingsConfig);
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
+
+  useEffect(() => {
+    applyActiveAppDesignVariables(activeAppDesign, branding);
+    if (typeof document !== "undefined") {
+      const customAppName =
+        activeAppDesign?.appName &&
+        activeAppDesign.appName.trim() !== "منظومة رَصِين للأمن والسلامة"
+          ? activeAppDesign.appName
+          : null;
+      const titleBase =
+        customAppName ||
+        sharedSettings?.systemName ||
+        branding.systemName ||
+        "منظومة رَصِين للأمن والسلامة";
+      const subBase =
+        activeAppDesign?.appSubtitle ||
+        sharedSettings?.organizationName ||
+        branding.organizationName ||
+        "منظومة رَصِين";
+      document.title = `${titleBase} | ${subBase}`;
+    }
+  }, [branding, activeAppDesign, sharedSettings]);
+
+  useEffect(() => {
+    if (activeAppDesign?.defaultThemeMode === "light" || activeAppDesign?.defaultThemeMode === "dark") {
+      setSettings((prev) =>
+        prev.theme === activeAppDesign.defaultThemeMode
+          ? prev
+          : { ...prev, theme: activeAppDesign.defaultThemeMode as "light" | "dark" }
+      );
+    }
+  }, [activeAppDesign?.defaultThemeMode, activeAppDesign?.targetApp, activeAppDesign?.updatedAt]);
 
   useEffect(() => {
     refreshBranding();
     refreshSettings();
-  }, [refreshBranding, refreshSettings]);
+    void refreshAppDesign();
+  }, [refreshBranding, refreshSettings, refreshAppDesign]);
 
   // الدالة الموحدة للمزامنة الفورية (WebSockets + Polling التكيفي)
   useEffect(() => {
     const controller = createUnifiedRealtimeSync({
-      resources: ["settings", "branding"],
+      resources: ["settings", "branding", "app_design"],
       fallbackPollIntervalMs: 15000,
       heartbeatPollIntervalMs: 60000,
       onSync: async () => {
-        await Promise.all([refreshSettings(), refreshBranding()]);
+        await Promise.all([refreshSettings(), refreshBranding(), refreshAppDesign()]);
         const current = syncBus.getStatus();
         setRealtimeSyncStatus((prev) => ({
           ...prev,
@@ -445,7 +618,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         unifiedSyncRef.current = null;
       }
     };
-  }, [refreshBranding, refreshSettings]);
+  }, [refreshBranding, refreshSettings, refreshAppDesign]);
 
   const unifiedRealtimeSync = useCallback(
     async (options?: {
@@ -743,6 +916,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         switchTenantBranding,
         deleteTenantBranding,
         fetchBrandingAuditLogs,
+        activeAppDesign,
+        sharedSettings,
+        refreshAppDesign,
         unifiedRealtimeSync,
         realtimeSyncStatus,
       }}

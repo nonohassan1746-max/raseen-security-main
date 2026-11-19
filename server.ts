@@ -4,6 +4,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import fs from "fs";
 import crypto from "crypto";
+import zlib from "zlib";
 import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import { GoogleGenAI, Type } from "@google/genai";
@@ -69,6 +70,70 @@ function isStaticReferencePhotoReplay(photo: unknown): boolean {
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
+// Native lightweight gzip compression for JSON & static text/JS/CSS bundles (skips SSE streams & binary media)
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers["accept-encoding"] || "");
+  if (!acceptEncoding.includes("gzip")) return next();
+  if (req.path.endsWith("/stream") || req.path.startsWith("/ws/")) return next();
+
+  const origSend = res.send.bind(res);
+  res.send = ((body?: any) => {
+    try {
+      if (
+        res.headersSent ||
+        res.getHeader("Content-Encoding") ||
+        res.statusCode === 204 ||
+        res.statusCode === 304
+      ) {
+        return origSend(body);
+      }
+      const ct = String(res.getHeader("Content-Type") || "").toLowerCase();
+      if (ct.includes("text/event-stream")) {
+        return origSend(body);
+      }
+      const rawBuf = Buffer.isBuffer(body)
+        ? body
+        : typeof body === "string"
+        ? Buffer.from(body, "utf8")
+        : body && typeof body === "object"
+        ? Buffer.from(JSON.stringify(body), "utf8")
+        : null;
+
+      if (!rawBuf || rawBuf.length < 1024) {
+        return origSend(body);
+      }
+      const isTextLike =
+        !ct ||
+        ct.includes("application/json") ||
+        ct.includes("text/") ||
+        ct.includes("javascript") ||
+        ct.includes("svg");
+      if (!isTextLike) {
+        return origSend(body);
+      }
+
+      if (!ct && body && typeof body === "object" && !Buffer.isBuffer(body)) {
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+      }
+
+      zlib.gzip(rawBuf, { level: 6 }, (err, compressed) => {
+        if (err || res.headersSent) {
+          return origSend(body);
+        }
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        res.setHeader("Content-Length", String(compressed.length));
+        res.end(compressed);
+      });
+      return res;
+    } catch {
+      return origSend(body);
+    }
+  }) as typeof res.send;
+
+  next();
+});
+
 // Prevent mobile browsers / installed PWA WebViews from caching API responses
 app.use("/api", (req, res, next) => {
   if (!req.path.endsWith("/stream")) {
@@ -79,7 +144,7 @@ app.use("/api", (req, res, next) => {
   const method = req.method.toUpperCase();
   if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
     res.on("finish", () => {
-      if (res.statusCode >= 200 && res.statusCode < 300) {
+      if (res.statusCode >= 200 && res.statusCode < 300 && !res.locals.__syncEmitted) {
         const resources = mapApiPathToSyncResources(req.path);
         if (resources.length > 0) {
           emitSyncUpdate(resources, method, req.path);
@@ -114,6 +179,8 @@ const ai = new GoogleGenAI({
 // Database path
 const DB_FILE = path.resolve(__dirname, "database.json");
 const BACKUPS_DIR = path.resolve(__dirname, ".raseen_backups");
+const DYNAMIC_UPLOADS_DIR = path.resolve(__dirname, ".raseen_dynamic_uploads");
+const CHAT_UPLOADS_DIR = path.resolve(__dirname, ".raseen_chat_uploads");
 const OWNER_HMAC_SECRET_FILE = path.resolve(BACKUPS_DIR, ".owner_hmac_secret");
 
 type BiometricModality = "face_id" | "fingerprint" | "platform_biometric";
@@ -253,7 +320,7 @@ interface SystemSettings {
 }
 
 export interface OrganizationBranding {
-  tenantId: string;
+  fId: string;
   organizationName: string;
   organizationSubtitle: string;
   departmentName: string;
@@ -1078,6 +1145,12 @@ interface DatabaseSchema {
   ownerSecurityLogs?: OwnerSecurityLogRecord[];
   dynamicModules?: DynamicModuleDefinition[];
   dynamicModuleRecords?: DynamicModuleRecord[];
+  appDesigns?: AppDesignsStore;
+  employeeChatConfig?: EmployeeChatOwnerConfigState;
+  employeeChatMessages?: EmployeeChatMessage[];
+  employeeChatPreferences?: Record<string, EmployeeChatUserPreference>;
+  employeePrivateMessages?: EmployeePrivateMessage[];
+  employeePrivateReadState?: Record<string, Record<string, string>>;
   releaseGovernance?: ReleaseGovernanceState;
   coreEmployeesSeededV1?: boolean;
   ministryGeofenceConfig?: MinistryGeofenceConfig;
@@ -1277,7 +1350,27 @@ export type DynamicFieldType =
   | "time"
   | "select"
   | "boolean"
-  | "employee_select";
+  | "employee_select"
+  | "image"
+  | "video"
+  | "file"
+  | "media";
+
+export type DynamicAttachmentKind = "image" | "video" | "file";
+
+export interface DynamicAttachmentItem {
+  id: string;
+  fileName: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: DynamicAttachmentKind;
+  url: string;
+  signedUrl?: string;
+  uploadedAt: string;
+  uploadedByUserId?: string;
+  uploadedByName?: string;
+}
 
 export type DynamicRole = "owner" | "manager" | "employee";
 export type DynamicSidebarPlacement = "custom" | "operations" | "safety" | "leadership" | "intelligence";
@@ -1291,7 +1384,41 @@ export type DynamicModuleIcon =
   | "AlertTriangle"
   | "Users"
   | "Clock"
-  | "FolderPlus";
+  | "FolderPlus"
+  | "Camera"
+  | "Wrench"
+  | "Briefcase"
+  | "Paperclip"
+  | "Video";
+
+export type DynamicRequestCategory =
+  | "violation"
+  | "incident_report"
+  | "photo_request"
+  | "service_request"
+  | "task"
+  | "report"
+  | "custom";
+
+export type DynamicRequestStatus =
+  | "new"
+  | "in_progress"
+  | "approved"
+  | "completed"
+  | "rejected";
+
+export interface DynamicSectionTask {
+  id: string;
+  title: string;
+  description?: string;
+  priority: "normal" | "high" | "urgent";
+  assignedToRole?: "all" | "employee" | "manager";
+  dueDateLabel?: string;
+  completed: boolean;
+  completedByName?: string | null;
+  completedAt?: string | null;
+  order: number;
+}
 
 export interface DynamicFieldDefinition {
   id: string;
@@ -1311,7 +1438,25 @@ export interface DynamicModulePermissions {
   allowCreateRoles: DynamicRole[];
   allowEditRoles: DynamicRole[];
   allowDeleteRoles: DynamicRole[];
+  allowStatusChangeRoles?: DynamicRole[];
   employeeScope?: "all_records" | "own_records";
+}
+
+export interface DynamicRequestTemplate {
+  id: string;
+  key: string;
+  title: string;
+  category: DynamicRequestCategory;
+  description?: string;
+  icon?: DynamicModuleIcon;
+  enabled: boolean;
+  allowAttachments: boolean;
+  allowedAttachmentKinds: DynamicAttachmentKind[];
+  maxAttachments?: number;
+  enableStatusWorkflow?: boolean;
+  fields: DynamicFieldDefinition[];
+  permissions?: Partial<DynamicModulePermissions>;
+  order: number;
 }
 
 export interface DynamicModuleDefinition {
@@ -1319,22 +1464,208 @@ export interface DynamicModuleDefinition {
   slug: string;
   title: string;
   description?: string;
+  instructions?: string;
+  tasks?: DynamicSectionTask[];
   icon: DynamicModuleIcon;
   sidebarPlacement: DynamicSidebarPlacement;
   enabled: boolean;
+  published?: boolean;
+  hiddenFromMenu?: boolean;
   order: number;
   fields: DynamicFieldDefinition[];
+  allowAttachments?: boolean;
+  allowedAttachmentKinds?: DynamicAttachmentKind[];
+  maxAttachments?: number;
+  enableStatusWorkflow?: boolean;
+  requestTypes?: DynamicRequestTemplate[];
   permissions: DynamicModulePermissions;
   createdAt: string;
   updatedAt?: string;
   createdBy: string;
 }
 
+export type DesignTargetApp = "manager" | "employee";
+export type AppDesignFontFamily =
+  | "Tajawal"
+  | "Cairo"
+  | "IBM Plex Sans Arabic"
+  | "Almarai"
+  | "Noto Kufi Arabic"
+  | "Readex Pro";
+export type AppDesignBackgroundStyle = "solid" | "soft_gradient" | "mesh" | "minimal";
+export type AppDesignButtonRadius = "sm" | "md" | "lg" | "full";
+export type AppDesignButtonStyle = "solid" | "gradient" | "soft";
+export type AppDesignIconStyle = "duotone" | "outlined" | "badge_rounded" | "badge_circle";
+export type AppDesignSidebarStyle = "grouped" | "open_clean" | "compact_cards";
+export type AppDesignLogoPreset = "shield" | "crown" | "compass" | "radar" | "custom_image";
+
+export interface AppCustomFeatureItem {
+  id: string;
+  key?: string;
+  title: string;
+  value?: string;
+  badgeText?: string;
+  targetTab?: string;
+  description?: string;
+  enabled: boolean;
+  showOnDashboard: boolean;
+}
+
+export interface AppSpecificFeaturesConfig {
+  enableQuickActionsBar: boolean;
+  enableThemeSwitcher: boolean;
+  enableMobilePreviewToggle: boolean;
+  enableNotificationsBell: boolean;
+  enableAiAssistant: boolean;
+  enableBiometricLogin: boolean;
+  compactCardsMode: boolean;
+  hideFooter: boolean;
+  appNoticeBannerEnabled: boolean;
+  appNoticeBannerTitle: string;
+  appNoticeBannerMessage: string;
+  appNoticeBannerTone: "info" | "warning" | "emerald";
+  customFeatures: AppCustomFeatureItem[];
+}
+
+export interface AppSpecificSettingsConfig {
+  sessionSyncIntervalSec: number;
+  operationalDirectiveTitle: string;
+  operationalDirectiveBody: string;
+  showDirectiveOnDashboard: boolean;
+  strictOrderedSidebar: boolean;
+}
+
+export interface AppDesignConfig {
+  targetApp: DesignTargetApp;
+  presetName?: string;
+  appName: string;
+  appSubtitle: string;
+  appSlogan: string;
+  logoPreset: AppDesignLogoPreset;
+  logoDataUrl: string | null;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  canvasBgLight: string;
+  canvasBgDark: string;
+  surfaceBgLight: string;
+  surfaceBgDark: string;
+  sidebarBgLight: string;
+  sidebarBgDark: string;
+  backgroundStyle: AppDesignBackgroundStyle;
+  backgroundImageUrl?: string | null;
+  defaultThemeMode: "inherit" | "light" | "dark";
+  fontFamily: AppDesignFontFamily;
+  fontScale: "compact" | "normal" | "large";
+  headingWeight: "bold" | "extrabold" | "black";
+  buttonBgColor: string;
+  buttonTextColor: string;
+  buttonRadius: AppDesignButtonRadius;
+  buttonStyle: AppDesignButtonStyle;
+  iconStyle: AppDesignIconStyle;
+  iconColor: string;
+  sidebarStyle: AppDesignSidebarStyle;
+  groupOrder: string[];
+  groupTitles: Record<string, string>;
+  viewOrder: string[];
+  hiddenTabs?: string[];
+  tabLabels?: Record<string, string>;
+  bottomNavTabs: string[];
+  defaultLandingTab?: string;
+  dashboardSectionOrder: string[];
+  features?: AppSpecificFeaturesConfig;
+  appSettings?: AppSpecificSettingsConfig;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface AppDesignHistorySnapshot {
+  id: string;
+  targetApp: DesignTargetApp;
+  label: string;
+  note?: string;
+  design: AppDesignConfig;
+  publishedAt: string;
+  publishedByUserId: string;
+  publishedByName: string;
+  isRollbackSnapshot?: boolean;
+}
+
+export interface AppDesignStateForTarget {
+  targetApp: DesignTargetApp;
+  draft: AppDesignConfig;
+  published: AppDesignConfig;
+  hasUnpublishedDraft: boolean;
+  publishedVersionNumber: number;
+  lastSavedAt?: string | null;
+  lastPublishedAt?: string | null;
+  lastPublishedBy?: string | null;
+  history: AppDesignHistorySnapshot[];
+}
+
+export interface SharedAppSettingsConfig {
+  systemName: string;
+  organizationName: string;
+  organizationSubtitle: string;
+  departmentName: string;
+  slogan: string;
+  operationalInstructions: string;
+  notificationsEnabled: boolean;
+  geofenceRadiusMeters: number;
+  allowSelfRegistration: boolean;
+  requireManagerApprovalForNewUsers: boolean;
+  biometricPolicyEnabled: boolean;
+  supportTitle: string;
+  supportPhone: string;
+  supportEmail: string;
+  footerText: string;
+  selectedModel: string;
+  responseTone: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface SharedAppSettingsHistorySnapshot {
+  id: string;
+  label: string;
+  note?: string;
+  settings: SharedAppSettingsConfig;
+  publishedAt: string;
+  publishedByUserId: string;
+  publishedByName: string;
+  isRollbackSnapshot?: boolean;
+}
+
+export interface SharedAppSettingsState {
+  draft: SharedAppSettingsConfig;
+  published: SharedAppSettingsConfig;
+  hasUnpublishedDraft: boolean;
+  publishedVersionNumber: number;
+  lastSavedAt?: string | null;
+  lastPublishedAt?: string | null;
+  lastPublishedBy?: string | null;
+  history: SharedAppSettingsHistorySnapshot[];
+}
+
+export interface AppDesignsStore {
+  manager: AppDesignStateForTarget;
+  employee: AppDesignStateForTarget;
+  shared?: SharedAppSettingsState;
+}
+
 export interface DynamicModuleRecord {
   id: string;
   moduleId: string;
   code: string;
-  values: Record<string, string | number | boolean | null>;
+  requestTypeId?: string | null;
+  requestTypeTitle?: string | null;
+  requestCategory?: DynamicRequestCategory | null;
+  status?: DynamicRequestStatus | null;
+  statusNote?: string | null;
+  statusUpdatedAt?: string | null;
+  statusUpdatedByName?: string | null;
+  attachments?: DynamicAttachmentItem[];
+  values: Record<string, string | number | boolean | DynamicAttachmentItem[] | null>;
   createdByUserId: string;
   createdByName: string;
   createdByRole: DynamicRole;
@@ -1434,6 +1765,8 @@ interface OwnerSecurityLogRecord {
     | "version_published"
     | "version_rollback"
     | "dynamic_module_changed"
+    | "app_design_changed"
+    | "employee_chat_changed"
     | "changelog_recorded";
   actorUserId?: string | null;
   actorName: string;
@@ -1444,6 +1777,101 @@ interface OwnerSecurityLogRecord {
   time: string;
   timestamp: string;
   severity: "info" | "success" | "warning" | "critical";
+}
+
+export interface EmployeeChatSettings {
+  enabled: boolean;
+  isOpen: boolean;
+  chatTitle: string;
+  supervisionNotice: string;
+  allowAttachments: boolean;
+  allowImages: boolean;
+  allowFiles: boolean;
+  allowManagerDelete: boolean;
+  allowManagerToggleOpen: boolean;
+  maxMessageLength: number;
+  maxAttachmentSizeMb: number;
+  notifyAllEmployeesOnNewMessage: boolean;
+  notifyManagerOnNewMessage: boolean;
+  soundEnabledByDefault: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+  statusUpdatedAt?: string;
+  statusUpdatedBy?: string;
+}
+
+export interface EmployeeChatAttachment {
+  id: string;
+  fileName: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: "image" | "file";
+  url: string;
+  signedUrl?: string;
+}
+
+export interface EmployeeChatMessage {
+  id: string;
+  roomId: "employees_group";
+  senderUserId: string;
+  senderName: string;
+  senderEmployeeId: string;
+  senderRole: "manager" | "employee" | "owner";
+  senderTitle?: string;
+  senderAvatarUrl?: string | null;
+  text: string;
+  attachments: EmployeeChatAttachment[];
+  createdAt: string;
+}
+
+export interface EmployeeChatUserPreference {
+  userId: string;
+  muted: boolean;
+  lastReadAt: string;
+  lastReadMessageId?: string | null;
+  updatedAt: string;
+}
+
+export interface EmployeePrivateMessage {
+  id: string;
+  threadKey: string;
+  senderUserId: string;
+  senderName: string;
+  senderEmployeeId: string;
+  senderRole: "manager" | "employee" | "owner";
+  senderTitle?: string;
+  senderAvatarUrl?: string | null;
+  recipientUserId: string;
+  recipientName: string;
+  recipientEmployeeId: string;
+  recipientRole: "manager" | "employee" | "owner";
+  text: string;
+  attachments: EmployeeChatAttachment[];
+  createdAt: string;
+  readAt?: string | null;
+}
+
+export interface EmployeeChatHistorySnapshot {
+  id: string;
+  label: string;
+  note?: string;
+  settings: EmployeeChatSettings;
+  publishedAt: string;
+  publishedByUserId: string;
+  publishedByName: string;
+  isRollbackSnapshot?: boolean;
+}
+
+export interface EmployeeChatOwnerConfigState {
+  draft: EmployeeChatSettings;
+  published: EmployeeChatSettings;
+  hasUnpublishedDraft: boolean;
+  publishedVersionNumber: number;
+  lastSavedAt?: string | null;
+  lastPublishedAt?: string | null;
+  lastPublishedBy?: string | null;
+  history: EmployeeChatHistorySnapshot[];
 }
 
 export type ManagerPermissionKey =
@@ -2013,6 +2441,18 @@ function mapApiPathToSyncResources(reqPath: string): string[] {
   if (p.startsWith("/branding")) return ["branding", "settings"];
   if (p.startsWith("/system-settings")) return ["settings", "branding", "radar"];
   if (p.startsWith("/dynamic-modules")) return ["dynamic_modules"];
+  if (p.startsWith("/employee-chat")) {
+    if (
+      p.startsWith("/employee-chat/messages") ||
+      p.startsWith("/employee-chat/read") ||
+      p.startsWith("/employee-chat/private") ||
+      p.startsWith("/employee-chat/upload") ||
+      p.startsWith("/employee-chat/mute")
+    ) {
+      return [];
+    }
+    return ["employee_chat"];
+  }
   if (p.startsWith("/procedures")) {
     return ["incidents", "risks", "violations", "site_handovers", "permissions", "fingerprint_corrections", "notifications"];
   }
@@ -2021,7 +2461,14 @@ function mapApiPathToSyncResources(reqPath: string): string[] {
   return ["*"];
 }
 
+let cachedBuildIdValue = "";
+let cachedBuildIdAt = 0;
+
 function getCurrentAppBuildId(): string {
+  const now = Date.now();
+  if (cachedBuildIdValue && now - cachedBuildIdAt < 5000) {
+    return cachedBuildIdValue;
+  }
   const parts: string[] = [];
   const candidates = [
     path.resolve(__dirname, "dist/index.html"),
@@ -2038,7 +2485,9 @@ function getCurrentAppBuildId(): string {
       // ignore stat errors
     }
   }
-  return parts.length > 0 ? parts.join("|") : "dev-live";
+  cachedBuildIdValue = parts.length > 0 ? parts.join("|") : "dev-live";
+  cachedBuildIdAt = now;
+  return cachedBuildIdValue;
 }
 
 function emitSyncUpdate(resources: string[], method = "MUTATION", sourcePath = ""): void {
@@ -3362,14 +3811,87 @@ function computeEvaluationsForUsers(users: User[], db: DatabaseSchema): MonthlyE
   });
 }
 
+let cachedDbInstance: DatabaseSchema | null = null;
+let cachedDbMtimeMs = 0;
+let lastDbStatCheckAt = 0;
+let pendingDbWriteTimer: NodeJS.Timeout | null = null;
+let pendingDbWriteData: DatabaseSchema | null = null;
+let dbWriteInFlight: Promise<void> | null = null;
+
+function flushDBSync(): void {
+  if (pendingDbWriteTimer) {
+    clearTimeout(pendingDbWriteTimer);
+    pendingDbWriteTimer = null;
+  }
+  const target = pendingDbWriteData || cachedDbInstance;
+  pendingDbWriteData = null;
+  if (!target) return;
+  try {
+    const tmpPath = `${DB_FILE}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(target), "utf-8");
+    fs.renameSync(tmpPath, DB_FILE);
+    cachedDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
+    lastDbStatCheckAt = Date.now();
+  } catch (e) {
+    console.error("Error flushing database file:", e);
+  }
+}
+
+async function runQueuedDbWrite(): Promise<void> {
+  while (pendingDbWriteData) {
+    const snapshot = pendingDbWriteData;
+    pendingDbWriteData = null;
+    try {
+      const payload = JSON.stringify(snapshot);
+      const tmpPath = `${DB_FILE}.tmp`;
+      await fs.promises.writeFile(tmpPath, payload, "utf-8");
+      await fs.promises.rename(tmpPath, DB_FILE);
+      try {
+        const st = await fs.promises.stat(DB_FILE);
+        cachedDbMtimeMs = st.mtimeMs;
+        lastDbStatCheckAt = Date.now();
+      } catch {
+        // ignore stat refresh errors
+      }
+    } catch (e) {
+      console.error("Error writing database file async:", e);
+    }
+  }
+}
+
 function loadDB(): DatabaseSchema {
+  if (cachedDbInstance) {
+    const now = Date.now();
+    if (!pendingDbWriteTimer && !pendingDbWriteData && !dbWriteInFlight && now - lastDbStatCheckAt > 1500) {
+      lastDbStatCheckAt = now;
+      try {
+        if (fs.existsSync(DB_FILE)) {
+          const st = fs.statSync(DB_FILE);
+          if (Math.abs(st.mtimeMs - cachedDbMtimeMs) > 1) {
+            cachedDbInstance = null;
+          }
+        }
+      } catch {
+        // ignore stat errors
+      }
+    }
+    if (cachedDbInstance) {
+      return cachedDbInstance;
+    }
+  }
+
   try {
     if (fs.existsSync(DB_FILE)) {
+      const st = fs.statSync(DB_FILE);
       const raw = fs.readFileSync(DB_FILE, "utf-8");
       const parsed = JSON.parse(raw);
       if (!parsed.users) parsed.users = [];
       if (!parsed.shifts) parsed.shifts = [];
       if (!parsed.attendance) parsed.attendance = [];
+      if (!Array.isArray(parsed.employeePrivateMessages)) parsed.employeePrivateMessages = [];
+      if (!parsed.employeePrivateReadState || typeof parsed.employeePrivateReadState !== "object") {
+        parsed.employeePrivateReadState = {};
+      }
       if (!Array.isArray(parsed.equipment)) parsed.equipment = [];
       if (parsed.equipment.length === 0) {
         parsed.equipment = getInitialDatabase().equipment;
@@ -3556,7 +4078,15 @@ function loadDB(): DatabaseSchema {
       });
 
       if (changed) {
-        saveDB(parsed);
+        saveDB(parsed, { syncNow: true });
+      } else {
+        cachedDbInstance = parsed;
+        try {
+          cachedDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
+          lastDbStatCheckAt = Date.now();
+        } catch {
+          // ignore
+        }
       }
       return parsed;
     }
@@ -3601,10 +4131,12 @@ function loadDB(): DatabaseSchema {
   init.ownerSecurityLogs = [];
   init.dynamicModules = [];
   init.dynamicModuleRecords = [];
+  init.employeePrivateMessages = [];
+  init.employeePrivateReadState = {};
   init.autoBackupConfig = getDefaultAutoBackupConfig();
   init.ownerPublishEpoch = 1;
   ensureOwnerCollectionsAndEnvSeed(init);
-  saveDB(init);
+  saveDB(init, { syncNow: true });
   return init;
 }
 
@@ -3708,25 +4240,37 @@ async function sendPushNotificationToRecipients(
     let failed = 0;
     const invalidEndpoints = new Set<string>();
 
-    for (const sub of targetSubs) {
-      try {
-        await webpush.sendNotification(
+    const results = await Promise.allSettled(
+      targetSubs.map((sub) =>
+        webpush.sendNotification(
           {
             endpoint: sub.endpoint,
             keys: sub.keys,
           },
-          notificationPayload
-        );
-        sent++;
-      } catch (err: any) {
-        failed++;
+          notificationPayload,
+          { TTL: 86400, urgency: "high" }
+        )
+      )
+    );
+
+    results.forEach((result, idx) => {
+      if (result.status === "fulfilled") {
+        sent += 1;
+      } else {
+        failed += 1;
+        const err = result.reason as any;
+        const sub = targetSubs[idx];
         if (err?.statusCode === 404 || err?.statusCode === 410) {
           invalidEndpoints.add(sub.endpoint);
         } else {
-          console.warn(`[WebPush Delivery Warning] Endpoint: ${sub.endpoint.slice(0, 30)}... Status: ${err?.statusCode || err?.message}`);
+          console.warn(
+            `[WebPush Delivery Warning] Endpoint: ${sub.endpoint.slice(0, 30)}... Status: ${
+              err?.statusCode || err?.message
+            }`
+          );
         }
       }
-    }
+    });
 
     if (invalidEndpoints.size > 0) {
       db.pushSubscriptions = subs.filter((s) => !invalidEndpoints.has(s.endpoint));
@@ -3743,12 +4287,23 @@ async function sendPushNotificationToRecipients(
   }
 }
 
-
-function saveDB(data: DatabaseSchema): void {
-  try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), "utf-8");
-  } catch (e) {
-    console.error("Error saving database file:", e);
+function saveDB(data: DatabaseSchema, options?: { syncNow?: boolean }): void {
+  cachedDbInstance = data;
+  if (options?.syncNow) {
+    pendingDbWriteData = data;
+    flushDBSync();
+    return;
+  }
+  pendingDbWriteData = data;
+  if (!pendingDbWriteTimer) {
+    pendingDbWriteTimer = setTimeout(() => {
+      pendingDbWriteTimer = null;
+      if (!dbWriteInFlight) {
+        dbWriteInFlight = runQueuedDbWrite().finally(() => {
+          dbWriteInFlight = null;
+        });
+      }
+    }, 60);
   }
 }
 
@@ -3793,8 +4348,18 @@ function getRequiredPermissionsForApiRoute(
     return "OWNER_ONLY";
   }
 
-  // Runtime Dynamic Modules routes enforce per-module RBAC inside route handlers
-  if (cleanPath === "/dynamic-modules" || cleanPath.startsWith("/dynamic-modules/")) {
+  // Signed media serving endpoints enforce their own header or HMAC query authentication
+  if (cleanPath.startsWith("/dynamic-modules/files/") || cleanPath.startsWith("/employee-chat/files/")) {
+    return "PUBLIC";
+  }
+
+  // Runtime Dynamic Modules and Employee Chat routes enforce RBAC inside route handlers
+  if (
+    cleanPath === "/dynamic-modules" ||
+    cleanPath.startsWith("/dynamic-modules/") ||
+    cleanPath === "/employee-chat" ||
+    cleanPath.startsWith("/employee-chat/")
+  ) {
     return "ACTIVE_USER";
   }
 
@@ -3816,6 +4381,8 @@ function getRequiredPermissionsForApiRoute(
     cleanPath.startsWith("/auth/biometric/") ||
     cleanPath === "/sync/version" ||
     cleanPath === "/sync/stream" ||
+    cleanPath === "/app-design/active" ||
+    cleanPath === "/shared-settings/active" ||
     cleanPath === "/notifications/vapid-public-key"
   ) {
     return "PUBLIC";
@@ -4598,6 +5165,12 @@ app.post("/api/auth/register", async (req, res) => {
     }
 
     const db = loadDB();
+    const sharedStore = getSafeAppDesignsStore(db).shared;
+    if (sharedStore?.published?.allowSelfRegistration === false) {
+      return res.status(403).json({
+        error: "خدمة إنشاء الحسابات الجديدة متوقفة مؤقتاً من الإعدادات المشتركة في مركز المالك.",
+      });
+    }
     const duplicateUsername = db.users.some(
       (u) =>
         !u.isArchived &&
@@ -5260,9 +5833,25 @@ app.post("/api/auth/biometric/register/options", (req, res) => {
     }
 
     const db = loadDB();
+    const appsStore = getSafeAppDesignsStore(db);
+    if (appsStore.shared?.published?.biometricPolicyEnabled === false) {
+      return res.status(403).json({
+        error: "المصادقة بالبصمة وبصمة الوجه معطّلة حالياً من الإعدادات المشتركة لمركز المالك.",
+      });
+    }
     const user = db.users.find((u) => u.id === userId && !u.isArchived);
     if (!user) {
       return res.status(404).json({ error: "الحساب غير موجود." });
+    }
+    if (user.role === "manager" || user.role === "employee") {
+      const targetApp: DesignTargetApp = user.role === "manager" ? "manager" : "employee";
+      if (appsStore[targetApp]?.published?.features?.enableBiometricLogin === false) {
+        return res.status(403).json({
+          error: `خاصية الدخول بالبصمة معطّلة حالياً في ${
+            targetApp === "manager" ? "تطبيق المدير" : "تطبيق الموظفين"
+          }.`,
+        });
+      }
     }
     if (user.role === "owner") {
       const auth = authenticateOwnerRequest(req, db);
@@ -5539,9 +6128,25 @@ app.post("/api/auth/biometric/login/options", (req, res) => {
     }
 
     const db = loadDB();
+    const appsStore = getSafeAppDesignsStore(db);
+    if (appsStore.shared?.published?.biometricPolicyEnabled === false) {
+      return res.status(403).json({
+        error: "المصادقة بالبصمة وبصمة الوجه معطّلة حالياً من الإعدادات المشتركة لمركز المالك.",
+      });
+    }
     const user = findUserByIdentity(db.users, identity);
     if (!user || user.isArchived) {
       return res.status(404).json({ error: "لم يتم العثور على حساب مسجل بهذه البيانات." });
+    }
+    if (user.role === "manager" || user.role === "employee") {
+      const targetApp: DesignTargetApp = user.role === "manager" ? "manager" : "employee";
+      if (appsStore[targetApp]?.published?.features?.enableBiometricLogin === false) {
+        return res.status(403).json({
+          error: `خاصية الدخول بالبصمة معطّلة حالياً في ${
+            targetApp === "manager" ? "تطبيق المدير" : "تطبيق الموظفين"
+          }.`,
+        });
+      }
     }
 
     if (user.status === "pending_activation") {
@@ -9198,12 +9803,27 @@ app.get("/api/system-settings", (req, res) => {
     ? { ...db.settings, ...(gov?.stagedSettings || {}) }
     : db.settings;
 
+  const sharedPub = getSafeAppDesignsStore(db).shared?.published;
   const safeSettings = isVerifiedManager
-    ? rawSettings
+    ? {
+        ...rawSettings,
+        allowSelfRegistration: sharedPub?.allowSelfRegistration ?? true,
+        biometricPolicyEnabled: sharedPub?.biometricPolicyEnabled ?? true,
+        supportTitle: sharedPub?.supportTitle,
+        supportPhone: sharedPub?.supportPhone,
+        supportEmail: sharedPub?.supportEmail,
+        footerText: sharedPub?.footerText,
+      }
     : {
         ...rawSettings,
         managerName: "",
         updatedBy: undefined,
+        allowSelfRegistration: sharedPub?.allowSelfRegistration ?? true,
+        biometricPolicyEnabled: sharedPub?.biometricPolicyEnabled ?? true,
+        supportTitle: sharedPub?.supportTitle,
+        supportPhone: sharedPub?.supportPhone,
+        supportEmail: sharedPub?.supportEmail,
+        footerText: sharedPub?.footerText,
       };
 
   res.json({
@@ -20137,6 +20757,10 @@ const VALID_DYNAMIC_FIELD_TYPES: DynamicFieldType[] = [
   "select",
   "boolean",
   "employee_select",
+  "image",
+  "video",
+  "file",
+  "media",
 ];
 const VALID_DYNAMIC_ROLES: DynamicRole[] = ["owner", "manager", "employee"];
 const VALID_DYNAMIC_PLACEMENTS: DynamicSidebarPlacement[] = [
@@ -20157,7 +20781,50 @@ const VALID_DYNAMIC_ICONS: DynamicModuleIcon[] = [
   "Users",
   "Clock",
   "FolderPlus",
+  "Camera",
+  "Wrench",
+  "Briefcase",
+  "Paperclip",
+  "Video",
 ];
+const VALID_ATTACHMENT_KINDS: DynamicAttachmentKind[] = ["image", "video", "file"];
+const VALID_REQUEST_CATEGORIES: DynamicRequestCategory[] = [
+  "violation",
+  "incident_report",
+  "photo_request",
+  "service_request",
+  "task",
+  "report",
+  "custom",
+];
+const VALID_REQUEST_STATUSES: DynamicRequestStatus[] = [
+  "new",
+  "in_progress",
+  "approved",
+  "completed",
+  "rejected",
+];
+
+function ensureDynamicUploadsDir(): void {
+  if (!fs.existsSync(DYNAMIC_UPLOADS_DIR)) {
+    fs.mkdirSync(DYNAMIC_UPLOADS_DIR, { recursive: true, mode: 0o700 });
+  }
+}
+
+function sanitizeAttachmentKinds(
+  input: unknown,
+  fallback: DynamicAttachmentKind[] = ["image", "video", "file"]
+): DynamicAttachmentKind[] {
+  if (!Array.isArray(input)) return [...fallback];
+  const out: DynamicAttachmentKind[] = [];
+  for (const k of input) {
+    const val = String(k || "").trim() as DynamicAttachmentKind;
+    if (VALID_ATTACHMENT_KINDS.includes(val) && !out.includes(val)) {
+      out.push(val);
+    }
+  }
+  return out.length > 0 ? out : [...fallback];
+}
 
 function sanitizeRolesArray(input: unknown, fallback: DynamicRole[]): DynamicRole[] {
   if (!Array.isArray(input)) return fallback;
@@ -20171,42 +20838,18 @@ function sanitizeRolesArray(input: unknown, fallback: DynamicRole[]): DynamicRol
   return out;
 }
 
-function sanitizeDynamicModuleSchema(
-  body: any,
-  ownerName: string,
-  existing?: DynamicModuleDefinition
-): { ok: true; module: DynamicModuleDefinition } | { ok: false; error: string } {
-  const title = String(body?.title ?? existing?.title ?? "").trim();
-  if (title.length < 2) {
-    return { ok: false, error: "يرجى إدخال اسم القسم أو الخانة (حرفان على الأقل)." };
-  }
-  const description = String(body?.description ?? existing?.description ?? "").trim();
-  const rawIcon = String(body?.icon ?? existing?.icon ?? "Layers").trim() as DynamicModuleIcon;
-  const icon: DynamicModuleIcon = VALID_DYNAMIC_ICONS.includes(rawIcon) ? rawIcon : "Layers";
-  const rawPlacement = String(
-    body?.sidebarPlacement ?? existing?.sidebarPlacement ?? "custom"
-  ).trim() as DynamicSidebarPlacement;
-  const sidebarPlacement: DynamicSidebarPlacement = VALID_DYNAMIC_PLACEMENTS.includes(rawPlacement)
-    ? rawPlacement
-    : "custom";
-  const enabled = body?.enabled !== undefined ? Boolean(body.enabled) : existing?.enabled ?? true;
-  const order =
-    typeof body?.order === "number" && Number.isFinite(body.order)
-      ? Math.max(0, Math.round(body.order))
-      : existing?.order ?? 0;
-
-  const rawFields = Array.isArray(body?.fields) ? body.fields : existing?.fields || [];
-  if (rawFields.length === 0) {
-    return { ok: false, error: "يجب إضافة حقل واحد على الأقل داخل القسم." };
-  }
-
+function sanitizeDynamicFieldsList(
+  rawFieldsInput: unknown,
+  contextLabel = "القسم"
+): { ok: true; fields: DynamicFieldDefinition[] } | { ok: false; error: string } {
+  const rawFields = Array.isArray(rawFieldsInput) ? rawFieldsInput : [];
   const usedKeys = new Set<string>();
   const fields: DynamicFieldDefinition[] = [];
   for (let i = 0; i < rawFields.length; i++) {
     const f = rawFields[i] || {};
     const label = String(f.label || "").trim();
     if (!label) {
-      return { ok: false, error: `الحقل رقم ${i + 1} يفتقر إلى اسم ظاهر.` };
+      return { ok: false, error: `الحقل رقم ${i + 1} داخل "${contextLabel}" يفتقر إلى اسم ظاهر.` };
     }
     const rawType = String(f.type || "text").trim() as DynamicFieldType;
     const type: DynamicFieldType = VALID_DYNAMIC_FIELD_TYPES.includes(rawType) ? rawType : "text";
@@ -20234,11 +20877,14 @@ function sanitizeDynamicModuleSchema(
         : undefined;
 
     if (type === "select" && (!options || options.length === 0)) {
-      return { ok: false, error: `الحقل "${label}" من نوع قائمة منسدلة ويحتاج إلى خيار واحد على الأقل.` };
+      return {
+        ok: false,
+        error: `الحقل "${label}" من نوع قائمة منسدلة ويحتاج إلى خيار واحد على الأقل.`,
+      };
     }
 
     fields.push({
-      id: String(f.id || `fld-${Date.now()}-${i}`),
+      id: String(f.id || `fld-${Date.now()}-${i}-${crypto.randomBytes(1).toString("hex")}`),
       key,
       label,
       type,
@@ -20249,6 +20895,94 @@ function sanitizeDynamicModuleSchema(
       order: i,
     });
   }
+  return { ok: true, fields };
+}
+
+function sanitizeDynamicTasksList(
+  rawTasksInput: unknown,
+  existingTasks: DynamicSectionTask[] = []
+): DynamicSectionTask[] {
+  if (!Array.isArray(rawTasksInput)) return [...existingTasks];
+  const existingMap = new Map(existingTasks.map((t) => [t.id, t]));
+  const tasks: DynamicSectionTask[] = [];
+  for (let i = 0; i < rawTasksInput.length; i++) {
+    const raw = rawTasksInput[i] || {};
+    const title = String(raw.title || "").trim().slice(0, 240);
+    if (!title) continue;
+    const id = String(raw.id || `dyntask-${Date.now()}-${i}-${crypto.randomBytes(1).toString("hex")}`);
+    const prev = existingMap.get(id);
+    const rawPriority = String(raw.priority || "normal").trim();
+    const priority: "normal" | "high" | "urgent" =
+      rawPriority === "urgent" ? "urgent" : rawPriority === "high" ? "high" : "normal";
+    const rawRole = String(raw.assignedToRole || "all").trim();
+    const assignedToRole: "all" | "employee" | "manager" =
+      rawRole === "employee" ? "employee" : rawRole === "manager" ? "manager" : "all";
+    const completed = raw.completed !== undefined ? Boolean(raw.completed) : Boolean(prev?.completed);
+    tasks.push({
+      id,
+      title,
+      description: raw.description ? String(raw.description).trim().slice(0, 1000) : "",
+      priority,
+      assignedToRole,
+      dueDateLabel: raw.dueDateLabel ? String(raw.dueDateLabel).trim().slice(0, 80) : "",
+      completed,
+      completedByName: completed ? (raw.completedByName ?? prev?.completedByName ?? null) : null,
+      completedAt: completed ? (raw.completedAt ?? prev?.completedAt ?? null) : null,
+      order: i,
+    });
+  }
+  return tasks;
+}
+
+function sanitizeDynamicModuleSchema(
+  body: any,
+  ownerName: string,
+  existing?: DynamicModuleDefinition
+): { ok: true; module: DynamicModuleDefinition } | { ok: false; error: string } {
+  const title = String(body?.title ?? existing?.title ?? "").trim();
+  if (title.length < 2) {
+    return { ok: false, error: "يرجى إدخال اسم القسم أو الخانة (حرفان على الأقل)." };
+  }
+  const description = String(body?.description ?? existing?.description ?? "").trim();
+  const instructions = String(body?.instructions ?? existing?.instructions ?? "").trim().slice(0, 4000);
+  const tasks = sanitizeDynamicTasksList(body?.tasks, existing?.tasks || []);
+  const rawIcon = String(body?.icon ?? existing?.icon ?? "Layers").trim() as DynamicModuleIcon;
+  const icon: DynamicModuleIcon = VALID_DYNAMIC_ICONS.includes(rawIcon) ? rawIcon : "Layers";
+  const rawPlacement = String(
+    body?.sidebarPlacement ?? existing?.sidebarPlacement ?? "custom"
+  ).trim() as DynamicSidebarPlacement;
+  const sidebarPlacement: DynamicSidebarPlacement = VALID_DYNAMIC_PLACEMENTS.includes(rawPlacement)
+    ? rawPlacement
+    : "custom";
+  const enabled = body?.enabled !== undefined ? Boolean(body.enabled) : existing?.enabled ?? true;
+  const published =
+    body?.published !== undefined ? Boolean(body.published) : existing?.published ?? true;
+  const hiddenFromMenu =
+    body?.hiddenFromMenu !== undefined
+      ? Boolean(body.hiddenFromMenu)
+      : existing?.hiddenFromMenu ?? false;
+  const order =
+    typeof body?.order === "number" && Number.isFinite(body.order)
+      ? Math.max(0, Math.round(body.order))
+      : existing?.order ?? 0;
+
+  const allowAttachments =
+    body?.allowAttachments !== undefined
+      ? Boolean(body.allowAttachments)
+      : existing?.allowAttachments ?? true;
+  const allowedAttachmentKinds = sanitizeAttachmentKinds(
+    body?.allowedAttachmentKinds ?? existing?.allowedAttachmentKinds,
+    ["image", "video", "file"]
+  );
+  const maxAttachmentsRaw = Number(body?.maxAttachments ?? existing?.maxAttachments ?? 10);
+  const maxAttachments =
+    Number.isFinite(maxAttachmentsRaw) && maxAttachmentsRaw >= 1
+      ? Math.min(30, Math.round(maxAttachmentsRaw))
+      : 10;
+  const enableStatusWorkflow =
+    body?.enableStatusWorkflow !== undefined
+      ? Boolean(body.enableStatusWorkflow)
+      : existing?.enableStatusWorkflow ?? false;
 
   const rawPerms = body?.permissions || existing?.permissions || {};
   const visibleToRoles = sanitizeRolesArray(
@@ -20270,10 +21004,125 @@ function sanitizeDynamicModuleSchema(
     rawPerms.allowDeleteRoles,
     existing?.permissions.allowDeleteRoles || ["owner"]
   ).filter((r) => visibleToRoles.includes(r));
+  const allowStatusChangeRoles = sanitizeRolesArray(
+    rawPerms.allowStatusChangeRoles,
+    existing?.permissions.allowStatusChangeRoles || ["owner", "manager"]
+  ).filter((r) => visibleToRoles.includes(r));
 
   const primaryManagerOnly = Boolean(rawPerms.primaryManagerOnly);
   const employeeScope: "all_records" | "own_records" =
     rawPerms.employeeScope === "own_records" ? "own_records" : "all_records";
+
+  // Sanitize requestTypes (if any)
+  const rawRequestTypes = Array.isArray(body?.requestTypes)
+    ? body.requestTypes
+    : existing?.requestTypes || [];
+  const requestTypes: DynamicRequestTemplate[] = [];
+  const usedReqKeys = new Set<string>();
+  for (let idx = 0; idx < rawRequestTypes.length; idx++) {
+    const rt = rawRequestTypes[idx] || {};
+    const rtTitle = String(rt.title || "").trim();
+    if (!rtTitle) {
+      return { ok: false, error: `الطلب / النموذج رقم ${idx + 1} يفتقر إلى عنوان واضح.` };
+    }
+    const rawCat = String(rt.category || "custom").trim() as DynamicRequestCategory;
+    const category: DynamicRequestCategory = VALID_REQUEST_CATEGORIES.includes(rawCat)
+      ? rawCat
+      : "custom";
+    const rtIconRaw = String(rt.icon || "FileText").trim() as DynamicModuleIcon;
+    const rtIcon: DynamicModuleIcon = VALID_DYNAMIC_ICONS.includes(rtIconRaw)
+      ? rtIconRaw
+      : "FileText";
+    let rtKey = String(rt.key || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    if (!rtKey) rtKey = `req_${idx + 1}`;
+    while (usedReqKeys.has(rtKey)) rtKey = `${rtKey}_${idx + 1}`;
+    usedReqKeys.add(rtKey);
+
+    const parsedRtFields = sanitizeDynamicFieldsList(rt.fields, rtTitle);
+    if (!parsedRtFields.ok) {
+      return { ok: false, error: (parsedRtFields as { ok: false; error: string }).error };
+    }
+    const rtAllowAtt = rt.allowAttachments !== undefined ? Boolean(rt.allowAttachments) : true;
+    if (parsedRtFields.fields.length === 0 && !rtAllowAtt) {
+      return {
+        ok: false,
+        error: `يجب إضافة حقل واحد على الأقل أو تفعيل المرفقات في نموذج "${rtTitle}".`,
+      };
+    }
+
+    const rtPermsRaw = rt.permissions || null;
+    let rtPerms: Partial<DynamicModulePermissions> | undefined;
+    if (rtPermsRaw && typeof rtPermsRaw === "object") {
+      rtPerms = {};
+      if (Array.isArray(rtPermsRaw.visibleToRoles)) {
+        rtPerms.visibleToRoles = sanitizeRolesArray(rtPermsRaw.visibleToRoles, visibleToRoles);
+      }
+      if (Array.isArray(rtPermsRaw.allowCreateRoles)) {
+        rtPerms.allowCreateRoles = sanitizeRolesArray(
+          rtPermsRaw.allowCreateRoles,
+          allowCreateRoles
+        );
+      }
+      if (Array.isArray(rtPermsRaw.allowEditRoles)) {
+        rtPerms.allowEditRoles = sanitizeRolesArray(rtPermsRaw.allowEditRoles, allowEditRoles);
+      }
+      if (Array.isArray(rtPermsRaw.allowDeleteRoles)) {
+        rtPerms.allowDeleteRoles = sanitizeRolesArray(
+          rtPermsRaw.allowDeleteRoles,
+          allowDeleteRoles
+        );
+      }
+      if (Array.isArray(rtPermsRaw.allowStatusChangeRoles)) {
+        rtPerms.allowStatusChangeRoles = sanitizeRolesArray(
+          rtPermsRaw.allowStatusChangeRoles,
+          allowStatusChangeRoles
+        );
+      }
+    }
+
+    const rtMaxAtt = Number(rt.maxAttachments ?? 10);
+    requestTypes.push({
+      id: String(rt.id || `dynreq-${Date.now()}-${idx}-${crypto.randomBytes(1).toString("hex")}`),
+      key: rtKey,
+      title: rtTitle,
+      category,
+      description: rt.description ? String(rt.description).trim() : "",
+      icon: rtIcon,
+      enabled: rt.enabled !== undefined ? Boolean(rt.enabled) : true,
+      allowAttachments: rtAllowAtt,
+      allowedAttachmentKinds: sanitizeAttachmentKinds(rt.allowedAttachmentKinds, [
+        "image",
+        "video",
+        "file",
+      ]),
+      maxAttachments:
+        Number.isFinite(rtMaxAtt) && rtMaxAtt >= 1 ? Math.min(30, Math.round(rtMaxAtt)) : 10,
+      enableStatusWorkflow:
+        rt.enableStatusWorkflow !== undefined ? Boolean(rt.enableStatusWorkflow) : true,
+      fields: parsedRtFields.fields,
+      permissions: rtPerms,
+      order: idx,
+    });
+  }
+
+  // Sanitize direct module fields
+  const rawModuleFields =
+    body?.fields !== undefined ? body.fields : existing?.fields || [];
+  const parsedModuleFields = sanitizeDynamicFieldsList(rawModuleFields, title);
+  if (!parsedModuleFields.ok) {
+    return { ok: false, error: (parsedModuleFields as { ok: false; error: string }).error };
+  }
+
+  if (parsedModuleFields.fields.length === 0 && requestTypes.length === 0) {
+    return {
+      ok: false,
+      error: "يجب إضافة حقل واحد على الأقل أو إنشاء طلب/نموذج واحد على الأقل داخل القسم.",
+    };
+  }
 
   const nowIso = new Date().toISOString();
   const id = existing?.id || `dynmod-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
@@ -20291,17 +21140,27 @@ function sanitizeDynamicModuleSchema(
       slug: slugBase,
       title,
       description,
+      instructions,
+      tasks,
       icon,
       sidebarPlacement,
       enabled,
+      published,
+      hiddenFromMenu,
       order,
-      fields,
+      fields: parsedModuleFields.fields,
+      allowAttachments,
+      allowedAttachmentKinds,
+      maxAttachments,
+      enableStatusWorkflow,
+      requestTypes,
       permissions: {
         visibleToRoles,
         primaryManagerOnly,
         allowCreateRoles,
         allowEditRoles,
         allowDeleteRoles,
+        allowStatusChangeRoles,
         employeeScope,
       },
       createdAt: existing?.createdAt || nowIso,
@@ -20311,39 +21170,137 @@ function sanitizeDynamicModuleSchema(
   };
 }
 
+function getEffectiveRequestPermissions(
+  mod: DynamicModuleDefinition,
+  reqTemplate?: DynamicRequestTemplate | null
+): DynamicModulePermissions {
+  const base = mod.permissions;
+  const ov = reqTemplate?.permissions;
+  if (!ov) return base;
+  return {
+    visibleToRoles: ov.visibleToRoles && ov.visibleToRoles.length > 0 ? ov.visibleToRoles : base.visibleToRoles,
+    primaryManagerOnly: base.primaryManagerOnly,
+    allowCreateRoles: ov.allowCreateRoles ?? base.allowCreateRoles,
+    allowEditRoles: ov.allowEditRoles ?? base.allowEditRoles,
+    allowDeleteRoles: ov.allowDeleteRoles ?? base.allowDeleteRoles,
+    allowStatusChangeRoles: ov.allowStatusChangeRoles ?? base.allowStatusChangeRoles ?? ["owner", "manager"],
+    employeeScope: base.employeeScope,
+  };
+}
+
 function isCallerAuthorizedForDynamicModule(
   caller: User,
   mod: DynamicModuleDefinition,
-  action: "view" | "create" | "edit" | "delete"
+  action: "view" | "create" | "edit" | "delete" | "status",
+  reqTemplate?: DynamicRequestTemplate | null
 ): boolean {
   if (!caller || caller.status !== "active" || caller.isArchived) return false;
   const callerRole: DynamicRole =
     caller.role === "owner" ? "owner" : caller.role === "manager" ? "manager" : "employee";
 
-  if (callerRole === "manager" && mod.permissions.primaryManagerOnly && !isPrimaryManagerUserRecord(caller)) {
+  const perms = getEffectiveRequestPermissions(mod, reqTemplate);
+  if (callerRole === "manager" && perms.primaryManagerOnly && !isPrimaryManagerUserRecord(caller)) {
     return false;
   }
 
-  const visible = (mod.permissions.visibleToRoles || []).includes(callerRole);
+  // Must at least see parent module
+  if (!(mod.permissions.visibleToRoles || []).includes(callerRole)) return false;
+
+  const visible = (perms.visibleToRoles || []).includes(callerRole);
   if (!visible) return false;
   if (action === "view") return true;
-  if (action === "create") return (mod.permissions.allowCreateRoles || []).includes(callerRole);
-  if (action === "edit") return (mod.permissions.allowEditRoles || []).includes(callerRole);
-  if (action === "delete") return (mod.permissions.allowDeleteRoles || []).includes(callerRole);
+  if (action === "create") return (perms.allowCreateRoles || []).includes(callerRole);
+  if (action === "edit") return (perms.allowEditRoles || []).includes(callerRole);
+  if (action === "delete") return (perms.allowDeleteRoles || []).includes(callerRole);
+  if (action === "status") return (perms.allowStatusChangeRoles || ["owner", "manager"]).includes(callerRole);
   return false;
+}
+
+const SAFE_DYNAMIC_FILENAME_REGEX = /^dynfile-\d+-[a-f0-9]+\.[a-z0-9]+$/i;
+
+function sanitizeDynamicAttachmentsArray(
+  rawList: unknown,
+  allowedKinds: DynamicAttachmentKind[] = ["image", "video", "file"],
+  maxCount = 20
+): { ok: true; items: DynamicAttachmentItem[] } | { ok: false; error: string } {
+  if (rawList === undefined || rawList === null || rawList === "") {
+    return { ok: true, items: [] };
+  }
+  if (!Array.isArray(rawList)) {
+    return { ok: false, error: "صيغة المرفقات غير صالحة." };
+  }
+  if (rawList.length > maxCount) {
+    return { ok: false, error: `الحد الأقصى للمرفقات المسموح به هو ${maxCount}.` };
+  }
+  const items: DynamicAttachmentItem[] = [];
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== "object") continue;
+    const fileName = path.basename(String(raw.fileName || "").trim());
+    if (!SAFE_DYNAMIC_FILENAME_REGEX.test(fileName)) {
+      return { ok: false, error: "يوجد مرفق بمسار ملف غير صالح أو غير مرفوع عبر الخادم." };
+    }
+    const kindRaw = String(raw.kind || "file").trim() as DynamicAttachmentKind;
+    const kind: DynamicAttachmentKind = VALID_ATTACHMENT_KINDS.includes(kindRaw) ? kindRaw : "file";
+    if (!allowedKinds.includes(kind)) {
+      const kindLabels: Record<DynamicAttachmentKind, string> = {
+        image: "الصور",
+        video: "الفيديو",
+        file: "الملفات",
+      };
+      return { ok: false, error: `غير مسموح بإرفاق (${kindLabels[kind]}) في هذا النموذج.` };
+    }
+    items.push({
+      id: String(raw.id || `att-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`),
+      fileName,
+      originalName: String(raw.originalName || fileName).slice(0, 180),
+      mimeType: String(raw.mimeType || "application/octet-stream").slice(0, 120),
+      sizeBytes: Math.max(0, Number(raw.sizeBytes) || 0),
+      kind,
+      url: `/api/dynamic-modules/files/${encodeURIComponent(fileName)}`,
+      uploadedAt: String(raw.uploadedAt || new Date().toISOString()),
+      uploadedByUserId: raw.uploadedByUserId ? String(raw.uploadedByUserId) : undefined,
+      uploadedByName: raw.uploadedByName ? String(raw.uploadedByName) : undefined,
+    });
+  }
+  return { ok: true, items };
 }
 
 function validateAndExtractDynamicValues(
   fields: DynamicFieldDefinition[],
   rawValues: Record<string, any>
 ):
-  | { ok: true; values: Record<string, string | number | boolean | null> }
+  | { ok: true; values: Record<string, string | number | boolean | DynamicAttachmentItem[] | null> }
   | { ok: false; error: string } {
-  const result: Record<string, string | number | boolean | null> = {};
+  const result: Record<string, string | number | boolean | DynamicAttachmentItem[] | null> = {};
   const input = rawValues && typeof rawValues === "object" ? rawValues : {};
 
   for (const field of fields) {
     const raw = input[field.key];
+    if (
+      field.type === "image" ||
+      field.type === "video" ||
+      field.type === "file" ||
+      field.type === "media"
+    ) {
+      const allowedKinds: DynamicAttachmentKind[] =
+        field.type === "image"
+          ? ["image"]
+          : field.type === "video"
+          ? ["video"]
+          : field.type === "file"
+          ? ["file"]
+          : ["image", "video", "file"];
+      const parsedAtts = sanitizeDynamicAttachmentsArray(raw, allowedKinds, 20);
+      if (!parsedAtts.ok) {
+        return { ok: false, error: `حقل "${field.label}": ${(parsedAtts as { ok: false; error: string }).error}` };
+      }
+      if (field.required && parsedAtts.items.length === 0) {
+        return { ok: false, error: `الحقل "${field.label}" يتطلب إرفاق ملف واحد على الأقل.` };
+      }
+      result[field.key] = parsedAtts.items;
+      continue;
+    }
+
     if (field.type === "boolean") {
       result[field.key] = Boolean(raw === true || raw === "true" || raw === 1 || raw === "1");
       continue;
@@ -21221,7 +22178,7 @@ function executeSafeDatabaseRestore(
     severity: "warning",
   });
 
-  saveDB(nextDb);
+  saveDB(nextDb, { syncNow: true });
   emitSyncUpdate(["*"], "POST", "/api/owner/backups/restore");
   return { safetyBackup, restoredCounts: computeDbCounts(nextDb) };
 }
@@ -21433,6 +22390,129 @@ app.put("/api/owner/dynamic-modules/:id", (req, res) => {
   }
 });
 
+app.post("/api/owner/dynamic-modules/reorder", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const orderedIds = Array.isArray(req.body?.moduleIds)
+      ? req.body.moduleIds.map((id: any) => String(id || "").trim()).filter(Boolean)
+      : [];
+    if (orderedIds.length === 0) {
+      return res.status(400).json({ error: "يرجى إرسال ترتيب الأقسام المطلوب." });
+    }
+
+    const modules = db.dynamicModules || [];
+    const rankMap = new Map<string, number>();
+    orderedIds.forEach((id: string, idx: number) => rankMap.set(id, idx));
+
+    let fallbackIdx = orderedIds.length;
+    const reordered = [...modules]
+      .sort((a, b) => {
+        const ra = rankMap.has(a.id) ? rankMap.get(a.id)! : 10000 + (a.order ?? 0);
+        const rb = rankMap.has(b.id) ? rankMap.get(b.id)! : 10000 + (b.order ?? 0);
+        return ra - rb;
+      })
+      .map((m, idx) => ({
+        ...m,
+        order: rankMap.has(m.id) ? rankMap.get(m.id)! : fallbackIdx++,
+        updatedAt: new Date().toISOString(),
+      }))
+      .map((m, idx) => ({ ...m, order: idx }));
+
+    db.dynamicModules = reordered;
+
+    appendOwnerSecurityLog(db, {
+      actionType: "dynamic_module_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `إعادة ترتيب ${reordered.length} قسم ديناميكي في القائمة الجانبية.`,
+      severity: "info",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dynamic_modules", "settings"], "POST", "/api/owner/dynamic-modules/reorder");
+
+    const records = db.dynamicModuleRecords || [];
+    res.json({
+      message: "تم تحديث ترتيب الأقسام ومزامنته فوراً.",
+      modules: reordered.map((m) => ({
+        ...m,
+        recordsCount: records.filter((r) => r.moduleId === m.id).length,
+      })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إعادة ترتيب الأقسام." });
+  }
+});
+
+app.patch("/api/owner/dynamic-modules/:id/publish", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const idx = (db.dynamicModules || []).findIndex((m) => m.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: "القسم المخصص غير موجود." });
+
+    const target = db.dynamicModules![idx];
+    const nextPublished = req.body?.published !== undefined ? Boolean(req.body.published) : true;
+    db.dynamicModules![idx] = {
+      ...target,
+      published: nextPublished,
+      enabled: nextPublished ? true : target.enabled,
+      updatedAt: new Date().toISOString(),
+    };
+
+    appendOwnerSecurityLog(db, {
+      actionType: "dynamic_module_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `${nextPublished ? "اعتماد ونشر" : "إرجاع إلى مسودة"} القسم "${target.title}".`,
+      severity: nextPublished ? "success" : "info",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dynamic_modules", "settings"], "PATCH", "/api/owner/dynamic-modules/publish");
+
+    const recordsCount = (db.dynamicModuleRecords || []).filter(
+      (r) => r.moduleId === target.id
+    ).length;
+
+    res.json({
+      message: nextPublished
+        ? `تم اعتماد ونشر القسم "${target.title}" للمستخدمين المصرح لهم.`
+        : `تم تحويل القسم "${target.title}" إلى مسودة غير منشورة.`,
+      module: { ...db.dynamicModules![idx], recordsCount },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تغيير حالة نشر القسم." });
+  }
+});
+
+app.get("/api/owner/dynamic-modules/:moduleId/records", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const mod = (db.dynamicModules || []).find((m) => m.id === req.params.moduleId);
+    if (!mod) return res.status(404).json({ error: "القسم المخصص غير موجود." });
+
+    const records = (db.dynamicModuleRecords || [])
+      .filter((r) => r.moduleId === mod.id)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map((r) => attachSignedUrlsToRecord(r, auth.owner!.id));
+
+    res.json({ module: mod, records });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر جلب سجلات القسم للمالك." });
+  }
+});
+
 app.delete("/api/owner/dynamic-modules/:id", (req, res) => {
   try {
     const db = loadDB();
@@ -21611,6 +22691,1332 @@ app.put("/api/owner/profile", async (req, res) => {
 });
 
 // -------------------------------------------------------------
+// Owner-Exclusive Independent App Design Studio (Manager / Employee)
+// -------------------------------------------------------------
+const VALID_DESIGN_FONTS: AppDesignFontFamily[] = [
+  "Tajawal",
+  "Cairo",
+  "IBM Plex Sans Arabic",
+  "Almarai",
+  "Noto Kufi Arabic",
+  "Readex Pro",
+];
+const VALID_DESIGN_BG_STYLES: AppDesignBackgroundStyle[] = [
+  "solid",
+  "soft_gradient",
+  "mesh",
+  "minimal",
+];
+const VALID_DESIGN_BTN_RADIUS: AppDesignButtonRadius[] = ["sm", "md", "lg", "full"];
+const VALID_DESIGN_BTN_STYLES: AppDesignButtonStyle[] = ["solid", "gradient", "soft"];
+const VALID_DESIGN_ICON_STYLES: AppDesignIconStyle[] = [
+  "duotone",
+  "outlined",
+  "badge_rounded",
+  "badge_circle",
+];
+const VALID_DESIGN_SIDEBAR_STYLES: AppDesignSidebarStyle[] = [
+  "grouped",
+  "open_clean",
+  "compact_cards",
+];
+const VALID_DESIGN_LOGO_PRESETS: AppDesignLogoPreset[] = [
+  "shield",
+  "crown",
+  "compass",
+  "radar",
+  "custom_image",
+];
+
+const DEFAULT_SIDEBAR_GROUP_ORDER = [
+  "leadership",
+  "operations",
+  "safety",
+  "intelligence",
+  "custom",
+];
+
+const DEFAULT_DASHBOARD_SECTION_ORDER = [
+  "hero",
+  "kpis",
+  "quick_actions",
+  "alerts",
+  "sites",
+];
+
+const DEFAULT_MANAGER_VIEW_ORDER = [
+  "control_center",
+  "dashboard",
+  "employees",
+  "attendance",
+  "ministry_geofence",
+  "site_handover",
+  "radar",
+  "leave_permissions",
+  "fingerprint_corrections",
+  "circulars",
+  "violations",
+  "violation_monitoring",
+  "incidents",
+  "risks",
+  "equipment",
+  "fire_extinguishers",
+  "fire_training",
+  "first_aid_center",
+  "ai_intelligence_center",
+  "shifts",
+  "completed_tours",
+  "reports",
+  "managers_permissions",
+  "manager_review",
+  "settings",
+  "support",
+];
+
+const DEFAULT_EMPLOYEE_VIEW_ORDER = [
+  "dashboard",
+  "control_center",
+  "site_handover",
+  "attendance",
+  "ministry_geofence",
+  "fire_extinguishers",
+  "circulars",
+  "leave_permissions",
+  "fingerprint_corrections",
+  "radar",
+  "incidents",
+  "risks",
+  "equipment",
+  "fire_training",
+  "first_aid_center",
+  "ai_intelligence_center",
+  "violation_monitoring",
+  "violations",
+  "completed_tours",
+  "shifts",
+  "support",
+];
+
+function sanitizeHexColor(value: unknown, fallback: string): string {
+  const s = String(value || "").trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : fallback;
+}
+
+function sanitizeImageDataOrPath(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 1_200_000) return null;
+  if (
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed) ||
+    trimmed.startsWith("/assets/") ||
+    trimmed.startsWith("/api/dynamic-modules/files/")
+  ) {
+    return trimmed;
+  }
+  return null;
+}
+
+function sanitizeStringArray(value: unknown, fallback: string[], maxLen = 60): string[] {
+  if (!Array.isArray(value)) return [...fallback];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of value) {
+    const clean = String(item || "").trim().slice(0, 80);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+    if (out.length >= maxLen) break;
+  }
+  return out.length > 0 ? out : [...fallback];
+}
+
+function createDefaultAppDesignConfig(targetApp: DesignTargetApp): AppDesignConfig {
+  const nowIso = new Date().toISOString();
+  if (targetApp === "manager") {
+    return {
+      targetApp: "manager",
+      presetName: "التصميم القيادي الافتراضي",
+      appName: "منظومة رَصِين للأمن والسلامة",
+      appSubtitle: "بوابة القيادة والإدارة التنفيذية",
+      appSlogan: "معاً .. لبيئة عمل آمنة ومستدامة",
+      logoPreset: "shield",
+      logoDataUrl: null,
+      primaryColor: "#0a2540",
+      secondaryColor: "#0891b2",
+      accentColor: "#22d3ee",
+      canvasBgLight: "#eef5fa",
+      canvasBgDark: "#051424",
+      surfaceBgLight: "#ffffff",
+      surfaceBgDark: "#09213a",
+      sidebarBgLight: "#eef5fa",
+      sidebarBgDark: "#06182c",
+      backgroundStyle: "solid",
+      backgroundImageUrl: null,
+      defaultThemeMode: "inherit",
+      fontFamily: "Tajawal",
+      fontScale: "normal",
+      headingWeight: "black",
+      buttonBgColor: "#0891b2",
+      buttonTextColor: "#ffffff",
+      buttonRadius: "lg",
+      buttonStyle: "solid",
+      iconStyle: "duotone",
+      iconColor: "#0891b2",
+      sidebarStyle: "grouped",
+      groupOrder: [...DEFAULT_SIDEBAR_GROUP_ORDER],
+      groupTitles: {
+        leadership: "القيادة والإدارة",
+        operations: "التشغيل والحضور",
+        safety: "الأمن والسلامة",
+        intelligence: "التطوير والذكاء",
+        custom: "أقسام النظام المخصصة",
+      },
+      viewOrder: [...DEFAULT_MANAGER_VIEW_ORDER],
+      bottomNavTabs: ["control_center", "employees", "attendance", "circulars"],
+      defaultLandingTab: "control_center",
+      dashboardSectionOrder: [...DEFAULT_DASHBOARD_SECTION_ORDER],
+      updatedAt: nowIso,
+      updatedBy: "النظام الأساسي",
+    };
+  }
+  return {
+    targetApp: "employee",
+    presetName: "التصميم الميداني الافتراضي",
+    appName: "منظومة رَصِين للأمن والسلامة",
+    appSubtitle: "تطبيق الكوادر والعمليات الميدانية",
+    appSlogan: "معاً .. لبيئة عمل آمنة ومستدامة",
+    logoPreset: "shield",
+    logoDataUrl: null,
+    primaryColor: "#0a2540",
+    secondaryColor: "#0891b2",
+    accentColor: "#22d3ee",
+    canvasBgLight: "#eef5fa",
+    canvasBgDark: "#051424",
+    surfaceBgLight: "#ffffff",
+    surfaceBgDark: "#09213a",
+    sidebarBgLight: "#eef5fa",
+    sidebarBgDark: "#06182c",
+    backgroundStyle: "solid",
+    backgroundImageUrl: null,
+    defaultThemeMode: "inherit",
+    fontFamily: "Tajawal",
+    fontScale: "normal",
+    headingWeight: "bold",
+    buttonBgColor: "#0891b2",
+    buttonTextColor: "#ffffff",
+    buttonRadius: "lg",
+    buttonStyle: "solid",
+    iconStyle: "duotone",
+    iconColor: "#0891b2",
+    sidebarStyle: "grouped",
+    groupOrder: ["operations", "safety", "leadership", "intelligence", "custom"],
+    groupTitles: {
+      operations: "التشغيل والحضور",
+      safety: "الأمن والسلامة",
+      leadership: "القيادة والتعاميم",
+      intelligence: "الجولات والورديات",
+      custom: "أقسام النظام المخصصة",
+    },
+    viewOrder: [...DEFAULT_EMPLOYEE_VIEW_ORDER],
+    bottomNavTabs: ["dashboard", "site_handover", "fire_extinguishers", "circulars"],
+    defaultLandingTab: "dashboard",
+    dashboardSectionOrder: [...DEFAULT_DASHBOARD_SECTION_ORDER],
+    updatedAt: nowIso,
+    updatedBy: "النظام الأساسي",
+  };
+}
+
+function createDefaultAppFeaturesConfig(): AppSpecificFeaturesConfig {
+  return {
+    enableQuickActionsBar: true,
+    enableThemeSwitcher: true,
+    enableMobilePreviewToggle: true,
+    enableNotificationsBell: true,
+    enableAiAssistant: true,
+    enableBiometricLogin: true,
+    compactCardsMode: false,
+    hideFooter: false,
+    appNoticeBannerEnabled: false,
+    appNoticeBannerTitle: "",
+    appNoticeBannerMessage: "",
+    appNoticeBannerTone: "info",
+    customFeatures: [],
+  };
+}
+
+function createDefaultAppSpecificSettingsConfig(
+  targetApp: DesignTargetApp
+): AppSpecificSettingsConfig {
+  return {
+    sessionSyncIntervalSec: targetApp === "manager" ? 15 : 30,
+    operationalDirectiveTitle:
+      targetApp === "manager"
+        ? "توجيهات القيادة والمراجعة"
+        : "توجيهات التشغيل الميداني",
+    operationalDirectiveBody: "",
+    showDirectiveOnDashboard: false,
+    strictOrderedSidebar: true,
+  };
+}
+
+function sanitizeCustomFeatures(raw: unknown): AppCustomFeatureItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AppCustomFeatureItem[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const title = String(obj.title || "").trim().slice(0, 80);
+    if (!title) continue;
+    const id =
+      String(obj.id || "").trim().slice(0, 64) ||
+      `cf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      key: String(obj.key || id).trim().slice(0, 48),
+      title,
+      value: String(obj.value || obj.badgeText || "").trim().slice(0, 120),
+      badgeText: String(obj.badgeText || obj.value || "").trim().slice(0, 48) || undefined,
+      targetTab: String(obj.targetTab || "").trim().slice(0, 60) || undefined,
+      description: String(obj.description || "").trim().slice(0, 200) || undefined,
+      enabled: obj.enabled !== false,
+      showOnDashboard: obj.showOnDashboard !== false,
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function sanitizeAppDesignConfig(
+  raw: any,
+  targetApp: DesignTargetApp,
+  baseConfig: AppDesignConfig,
+  actorName: string
+): AppDesignConfig {
+  const input = raw && typeof raw === "object" ? raw : {};
+  const def = createDefaultAppDesignConfig(targetApp);
+  const src = { ...baseConfig, ...input };
+
+  const groupTitlesRaw =
+    input.groupTitles && typeof input.groupTitles === "object"
+      ? input.groupTitles
+      : src.groupTitles || def.groupTitles;
+  const cleanGroupTitles: Record<string, string> = {};
+  for (const gKey of DEFAULT_SIDEBAR_GROUP_ORDER) {
+    const val = String(groupTitlesRaw[gKey] || def.groupTitles[gKey] || "").trim().slice(0, 60);
+    if (val) cleanGroupTitles[gKey] = val;
+  }
+
+  const groupOrder = sanitizeStringArray(input.groupOrder ?? src.groupOrder, def.groupOrder, 10).filter(
+    (g) => DEFAULT_SIDEBAR_GROUP_ORDER.includes(g)
+  );
+  for (const g of DEFAULT_SIDEBAR_GROUP_ORDER) {
+    if (!groupOrder.includes(g)) groupOrder.push(g);
+  }
+
+  const bottomTabsRaw = sanitizeStringArray(
+    input.bottomNavTabs ?? src.bottomNavTabs,
+    def.bottomNavTabs,
+    4
+  ).slice(0, 4);
+
+  const sectionOrderRaw = sanitizeStringArray(
+    input.dashboardSectionOrder ?? src.dashboardSectionOrder,
+    def.dashboardSectionOrder,
+    10
+  ).filter((s) => DEFAULT_DASHBOARD_SECTION_ORDER.includes(s));
+  for (const s of DEFAULT_DASHBOARD_SECTION_ORDER) {
+    if (!sectionOrderRaw.includes(s)) sectionOrderRaw.push(s);
+  }
+
+  const hiddenTabsRaw = Array.isArray(input.hiddenTabs ?? src.hiddenTabs)
+    ? sanitizeStringArray(input.hiddenTabs ?? src.hiddenTabs, [], 40).filter(
+        (t) => t !== "owner_center" && t !== "support"
+      )
+    : [];
+
+  const tabLabelsRaw =
+    input.tabLabels && typeof input.tabLabels === "object"
+      ? input.tabLabels
+      : src.tabLabels || {};
+  const cleanTabLabels: Record<string, string> = {};
+  for (const [k, v] of Object.entries(tabLabelsRaw)) {
+    const cleanKey = String(k || "").trim().slice(0, 60);
+    const cleanVal = String(v || "").trim().slice(0, 60);
+    if (cleanKey && cleanVal) {
+      cleanTabLabels[cleanKey] = cleanVal;
+    }
+  }
+
+  const defFeatures = createDefaultAppFeaturesConfig();
+  const rawFeatures = {
+    ...defFeatures,
+    ...(src.features || {}),
+    ...(input.features && typeof input.features === "object" ? input.features : {}),
+  };
+  const cleanFeatures: AppSpecificFeaturesConfig = {
+    enableQuickActionsBar: rawFeatures.enableQuickActionsBar !== false,
+    enableThemeSwitcher: rawFeatures.enableThemeSwitcher !== false,
+    enableMobilePreviewToggle: rawFeatures.enableMobilePreviewToggle !== false,
+    enableNotificationsBell: rawFeatures.enableNotificationsBell !== false,
+    enableAiAssistant: rawFeatures.enableAiAssistant !== false,
+    enableBiometricLogin: rawFeatures.enableBiometricLogin !== false,
+    compactCardsMode: Boolean(rawFeatures.compactCardsMode),
+    hideFooter: Boolean(rawFeatures.hideFooter),
+    appNoticeBannerEnabled: Boolean(rawFeatures.appNoticeBannerEnabled),
+    appNoticeBannerTitle: String(rawFeatures.appNoticeBannerTitle || "").trim().slice(0, 100),
+    appNoticeBannerMessage: String(rawFeatures.appNoticeBannerMessage || "").trim().slice(0, 320),
+    appNoticeBannerTone:
+      rawFeatures.appNoticeBannerTone === "warning" || rawFeatures.appNoticeBannerTone === "emerald"
+        ? rawFeatures.appNoticeBannerTone
+        : "info",
+    customFeatures: sanitizeCustomFeatures(rawFeatures.customFeatures),
+  };
+
+  const defAppSettings = createDefaultAppSpecificSettingsConfig(targetApp);
+  const rawAppSettings = {
+    ...defAppSettings,
+    ...(src.appSettings || {}),
+    ...(input.appSettings && typeof input.appSettings === "object" ? input.appSettings : {}),
+  };
+  const parsedSyncSec = Number(rawAppSettings.sessionSyncIntervalSec || defAppSettings.sessionSyncIntervalSec);
+  const cleanAppSettings: AppSpecificSettingsConfig = {
+    sessionSyncIntervalSec: Number.isFinite(parsedSyncSec)
+      ? Math.min(300, Math.max(10, Math.round(parsedSyncSec)))
+      : defAppSettings.sessionSyncIntervalSec,
+    operationalDirectiveTitle:
+      String(rawAppSettings.operationalDirectiveTitle || defAppSettings.operationalDirectiveTitle)
+        .trim()
+        .slice(0, 100) || defAppSettings.operationalDirectiveTitle,
+    operationalDirectiveBody: String(rawAppSettings.operationalDirectiveBody || "")
+      .trim()
+      .slice(0, 500),
+    showDirectiveOnDashboard: Boolean(rawAppSettings.showDirectiveOnDashboard),
+    strictOrderedSidebar: rawAppSettings.strictOrderedSidebar !== false,
+  };
+
+  const logoDataUrl =
+    input.logoDataUrl === null
+      ? null
+      : input.logoDataUrl !== undefined
+      ? sanitizeImageDataOrPath(input.logoDataUrl)
+      : sanitizeImageDataOrPath(src.logoDataUrl);
+
+  const backgroundImageUrl =
+    input.backgroundImageUrl === null
+      ? null
+      : input.backgroundImageUrl !== undefined
+      ? sanitizeImageDataOrPath(input.backgroundImageUrl)
+      : sanitizeImageDataOrPath(src.backgroundImageUrl);
+
+  return {
+    targetApp,
+    presetName: String(src.presetName || def.presetName || "").trim().slice(0, 80) || undefined,
+    appName: String(src.appName || def.appName).trim().slice(0, 80) || def.appName,
+    appSubtitle: String(src.appSubtitle || def.appSubtitle).trim().slice(0, 80) || def.appSubtitle,
+    appSlogan: String(src.appSlogan || def.appSlogan).trim().slice(0, 120) || def.appSlogan,
+    logoPreset: VALID_DESIGN_LOGO_PRESETS.includes(src.logoPreset)
+      ? src.logoPreset
+      : def.logoPreset,
+    logoDataUrl,
+    primaryColor: sanitizeHexColor(src.primaryColor, def.primaryColor),
+    secondaryColor: sanitizeHexColor(src.secondaryColor, def.secondaryColor),
+    accentColor: sanitizeHexColor(src.accentColor, def.accentColor),
+    canvasBgLight: sanitizeHexColor(src.canvasBgLight, def.canvasBgLight),
+    canvasBgDark: sanitizeHexColor(src.canvasBgDark, def.canvasBgDark),
+    surfaceBgLight: sanitizeHexColor(src.surfaceBgLight, def.surfaceBgLight),
+    surfaceBgDark: sanitizeHexColor(src.surfaceBgDark, def.surfaceBgDark),
+    sidebarBgLight: sanitizeHexColor(src.sidebarBgLight, def.sidebarBgLight),
+    sidebarBgDark: sanitizeHexColor(src.sidebarBgDark, def.sidebarBgDark),
+    backgroundStyle: VALID_DESIGN_BG_STYLES.includes(src.backgroundStyle)
+      ? src.backgroundStyle
+      : def.backgroundStyle,
+    backgroundImageUrl,
+    defaultThemeMode:
+      src.defaultThemeMode === "light" || src.defaultThemeMode === "dark"
+        ? src.defaultThemeMode
+        : "inherit",
+    fontFamily: VALID_DESIGN_FONTS.includes(src.fontFamily)
+      ? src.fontFamily
+      : def.fontFamily,
+    fontScale:
+      src.fontScale === "compact" || src.fontScale === "large"
+        ? src.fontScale
+        : "normal",
+    headingWeight:
+      src.headingWeight === "bold" || src.headingWeight === "extrabold"
+        ? src.headingWeight
+        : "black",
+    buttonBgColor: sanitizeHexColor(src.buttonBgColor, def.buttonBgColor),
+    buttonTextColor: sanitizeHexColor(src.buttonTextColor, def.buttonTextColor),
+    buttonRadius: VALID_DESIGN_BTN_RADIUS.includes(src.buttonRadius)
+      ? src.buttonRadius
+      : def.buttonRadius,
+    buttonStyle: VALID_DESIGN_BTN_STYLES.includes(src.buttonStyle)
+      ? src.buttonStyle
+      : def.buttonStyle,
+    iconStyle: VALID_DESIGN_ICON_STYLES.includes(src.iconStyle)
+      ? src.iconStyle
+      : def.iconStyle,
+    iconColor: sanitizeHexColor(src.iconColor, def.iconColor),
+    sidebarStyle: VALID_DESIGN_SIDEBAR_STYLES.includes(src.sidebarStyle)
+      ? src.sidebarStyle
+      : def.sidebarStyle,
+    groupOrder,
+    groupTitles: cleanGroupTitles,
+    viewOrder: sanitizeStringArray(input.viewOrder ?? src.viewOrder, def.viewOrder, 60),
+    hiddenTabs: hiddenTabsRaw,
+    tabLabels: cleanTabLabels,
+    bottomNavTabs: bottomTabsRaw.length > 0 ? bottomTabsRaw : [...def.bottomNavTabs],
+    defaultLandingTab:
+      String(src.defaultLandingTab || def.defaultLandingTab || "").trim().slice(0, 60) ||
+      def.defaultLandingTab,
+    dashboardSectionOrder: sectionOrderRaw,
+    features: cleanFeatures,
+    appSettings: cleanAppSettings,
+    updatedAt: new Date().toISOString(),
+    updatedBy: actorName,
+  };
+}
+
+function buildDefaultTargetState(targetApp: DesignTargetApp): AppDesignStateForTarget {
+  const def = {
+    ...createDefaultAppDesignConfig(targetApp),
+    features: createDefaultAppFeaturesConfig(),
+    appSettings: createDefaultAppSpecificSettingsConfig(targetApp),
+    hiddenTabs: [],
+    tabLabels: {},
+  };
+  return {
+    targetApp,
+    draft: def,
+    published: JSON.parse(JSON.stringify(def)),
+    hasUnpublishedDraft: false,
+    publishedVersionNumber: 1,
+    lastSavedAt: null,
+    lastPublishedAt: null,
+    lastPublishedBy: null,
+    history: [],
+  };
+}
+
+function createDefaultSharedAppSettings(db?: DatabaseSchema): SharedAppSettingsConfig {
+  const activeTenant = db
+    ? (db.tenants || []).find((t) => t.tenantId === db.activeTenantId) || (db.tenants || [])[0]
+    : undefined;
+  const s = db?.settings;
+  const radius = Number(
+    db?.ministryGeofenceConfig?.radiusMeters ?? s?.geofenceRadiusMeters ?? 50
+  );
+  return {
+    systemName: activeTenant?.systemName || s?.systemName || "منظومة رَصِين للأمن والسلامة",
+    organizationName: activeTenant?.organizationName || s?.organizationName || "منظومة رَصِين",
+    organizationSubtitle: activeTenant?.organizationSubtitle || "RASEEN SECURITY & SAFETY",
+    departmentName: activeTenant?.departmentName || s?.departmentName || "إدارة الأمن والسلامة",
+    slogan: activeTenant?.slogan || s?.slogan || "معاً .. لبيئة عمل آمنة ومستدامة",
+    operationalInstructions:
+      s?.operationalInstructions ||
+      s?.systemInstruction ||
+      "الالتزام الكامل بالزي الرسمي، تفقد نقاط التفتيش في موعدها، ورفع البلاغات والمخالفات فور رصدها.",
+    notificationsEnabled: s?.notificationsEnabled !== false,
+    geofenceRadiusMeters: Number.isFinite(radius) ? Math.min(2000, Math.max(10, radius)) : 50,
+    allowSelfRegistration: true,
+    requireManagerApprovalForNewUsers: true,
+    biometricPolicyEnabled: true,
+    supportTitle: "مركز الدعم والمساعدة الموحد",
+    supportPhone: "920000911",
+    supportEmail: "support@raseen.local",
+    footerText: "النظام يعمل بشكل طبيعي",
+    selectedModel: String(s?.selectedModel || "gemini-3.8-flash"),
+    responseTone: String(s?.responseTone || "balanced"),
+    updatedAt: new Date().toISOString(),
+    updatedBy: "النظام الأساسي",
+  };
+}
+
+function sanitizeSharedAppSettings(
+  raw: any,
+  base: SharedAppSettingsConfig,
+  actorName: string
+): SharedAppSettingsConfig {
+  const input = raw && typeof raw === "object" ? raw : {};
+  const src = { ...base, ...input };
+  const parsedRadius = Number(src.geofenceRadiusMeters ?? base.geofenceRadiusMeters ?? 50);
+  const validModels = ["gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-4-argon"];
+  const validTones = ["concise", "balanced", "creative"];
+  return {
+    systemName: String(src.systemName || base.systemName).trim().slice(0, 100) || base.systemName,
+    organizationName:
+      String(src.organizationName || base.organizationName).trim().slice(0, 100) ||
+      base.organizationName,
+    organizationSubtitle:
+      String(src.organizationSubtitle || base.organizationSubtitle).trim().slice(0, 100) ||
+      base.organizationSubtitle,
+    departmentName:
+      String(src.departmentName || base.departmentName).trim().slice(0, 100) ||
+      base.departmentName,
+    slogan: String(src.slogan || base.slogan).trim().slice(0, 140) || base.slogan,
+    operationalInstructions: String(src.operationalInstructions || "")
+      .trim()
+      .slice(0, 800),
+    notificationsEnabled: src.notificationsEnabled !== false,
+    geofenceRadiusMeters: Number.isFinite(parsedRadius)
+      ? Math.min(2000, Math.max(10, Math.round(parsedRadius)))
+      : 50,
+    allowSelfRegistration: src.allowSelfRegistration !== false,
+    requireManagerApprovalForNewUsers: src.requireManagerApprovalForNewUsers !== false,
+    biometricPolicyEnabled: src.biometricPolicyEnabled !== false,
+    supportTitle:
+      String(src.supportTitle || base.supportTitle).trim().slice(0, 100) || base.supportTitle,
+    supportPhone:
+      String(src.supportPhone || base.supportPhone).trim().slice(0, 40) || base.supportPhone,
+    supportEmail:
+      String(src.supportEmail || base.supportEmail).trim().slice(0, 100) || base.supportEmail,
+    footerText:
+      String(src.footerText || base.footerText).trim().slice(0, 120) || base.footerText,
+    selectedModel: validModels.includes(String(src.selectedModel))
+      ? String(src.selectedModel)
+      : base.selectedModel,
+    responseTone: validTones.includes(String(src.responseTone))
+      ? String(src.responseTone)
+      : base.responseTone,
+    updatedAt: new Date().toISOString(),
+    updatedBy: actorName,
+  };
+}
+
+function buildDefaultSharedState(db?: DatabaseSchema): SharedAppSettingsState {
+  const def = createDefaultSharedAppSettings(db);
+  return {
+    draft: def,
+    published: JSON.parse(JSON.stringify(def)),
+    hasUnpublishedDraft: false,
+    publishedVersionNumber: 1,
+    lastSavedAt: null,
+    lastPublishedAt: null,
+    lastPublishedBy: null,
+    history: [],
+  };
+}
+
+function applyPublishedSharedSettingsToDB(
+  db: DatabaseSchema,
+  pub: SharedAppSettingsConfig,
+  actorName: string
+): void {
+  const nowIso = new Date().toISOString();
+  db.settings = {
+    ...db.settings,
+    systemName: pub.systemName,
+    organizationName: pub.organizationName,
+    departmentName: pub.departmentName,
+    slogan: pub.slogan,
+    operationalInstructions: pub.operationalInstructions,
+    systemInstruction: pub.operationalInstructions || db.settings.systemInstruction,
+    notificationsEnabled: pub.notificationsEnabled,
+    geofenceRadiusMeters: pub.geofenceRadiusMeters,
+    selectedModel: pub.selectedModel,
+    responseTone: pub.responseTone,
+    updatedAt: nowIso,
+    updatedBy: actorName,
+  };
+
+  if (db.ministryGeofenceConfig) {
+    db.ministryGeofenceConfig.radiusMeters = pub.geofenceRadiusMeters;
+    db.ministryGeofenceConfig.ministryName = pub.organizationName;
+    db.ministryGeofenceConfig.updatedAt = nowIso;
+    db.ministryGeofenceConfig.updatedBy = actorName;
+  }
+
+  if (Array.isArray(db.tenants) && db.tenants.length > 0) {
+    const activeId = db.activeTenantId || db.tenants[0].tenantId;
+    const tIdx = db.tenants.findIndex((t) => t.tenantId === activeId);
+    if (tIdx !== -1) {
+      db.tenants[tIdx] = {
+        ...db.tenants[tIdx],
+        systemName: pub.systemName,
+        organizationName: pub.organizationName,
+        organizationSubtitle: pub.organizationSubtitle,
+        departmentName: pub.departmentName,
+        slogan: pub.slogan,
+        isDefaultRaseen: false,
+        updatedAt: nowIso,
+        updatedBy: actorName,
+      };
+    }
+  }
+}
+
+function getSafeAppDesignsStore(db: DatabaseSchema): AppDesignsStore {
+  const existing = db.appDesigns;
+  const managerState =
+    existing && existing.manager
+      ? {
+          ...buildDefaultTargetState("manager"),
+          ...existing.manager,
+          targetApp: "manager" as const,
+          draft: sanitizeAppDesignConfig(
+            existing.manager.draft,
+            "manager",
+            createDefaultAppDesignConfig("manager"),
+            existing.manager.draft?.updatedBy || "المالك"
+          ),
+          published: sanitizeAppDesignConfig(
+            existing.manager.published,
+            "manager",
+            createDefaultAppDesignConfig("manager"),
+            existing.manager.published?.updatedBy || "المالك"
+          ),
+          history: Array.isArray(existing.manager.history) ? existing.manager.history : [],
+        }
+      : buildDefaultTargetState("manager");
+
+  const employeeState =
+    existing && existing.employee
+      ? {
+          ...buildDefaultTargetState("employee"),
+          ...existing.employee,
+          targetApp: "employee" as const,
+          draft: sanitizeAppDesignConfig(
+            existing.employee.draft,
+            "employee",
+            createDefaultAppDesignConfig("employee"),
+            existing.employee.draft?.updatedBy || "المالك"
+          ),
+          published: sanitizeAppDesignConfig(
+            existing.employee.published,
+            "employee",
+            createDefaultAppDesignConfig("employee"),
+            existing.employee.published?.updatedBy || "المالك"
+          ),
+          history: Array.isArray(existing.employee.history) ? existing.employee.history : [],
+        }
+      : buildDefaultTargetState("employee");
+
+  const sharedBase = createDefaultSharedAppSettings(db);
+  const sharedState: SharedAppSettingsState =
+    existing && existing.shared
+      ? {
+          ...buildDefaultSharedState(db),
+          ...existing.shared,
+          draft: sanitizeSharedAppSettings(
+            existing.shared.draft,
+            sharedBase,
+            existing.shared.draft?.updatedBy || "المالك"
+          ),
+          published: sanitizeSharedAppSettings(
+            existing.shared.published,
+            sharedBase,
+            existing.shared.published?.updatedBy || "المالك"
+          ),
+          history: Array.isArray(existing.shared.history) ? existing.shared.history : [],
+        }
+      : buildDefaultSharedState(db);
+
+  return { manager: managerState, employee: employeeState, shared: sharedState };
+}
+
+function parseDesignTargetParam(val: string): DesignTargetApp | null {
+  const clean = String(val || "").trim().toLowerCase();
+  if (clean === "manager" || clean === "employee") return clean;
+  return null;
+}
+
+// Runtime active design & shared settings endpoint (strictly delivers published design for caller's own app + shared baseline)
+app.get("/api/app-design/active", (req, res) => {
+  try {
+    const db = loadDB();
+    const store = getSafeAppDesignsStore(db);
+    const callerId = String(req.headers["x-user-id"] || req.query.userId || "").trim();
+    const caller = callerId
+      ? db.users.find((u) => u.id === callerId && !u.isArchived && u.status === "active")
+      : undefined;
+
+    if (!caller || caller.role === "owner") {
+      return res.json({
+        targetApp: null,
+        design: null,
+        version: 0,
+        shared: store.shared?.published || null,
+      });
+    }
+
+    const targetApp: DesignTargetApp = caller.role === "manager" ? "manager" : "employee";
+    const targetState = store[targetApp];
+    return res.json({
+      targetApp,
+      design: targetState.published,
+      version: targetState.publishedVersionNumber,
+      lastPublishedAt: targetState.lastPublishedAt || null,
+      shared: store.shared?.published || null,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر جلب إعدادات تصميم التطبيق." });
+  }
+});
+
+app.get("/api/shared-settings/active", (_req, res) => {
+  try {
+    const db = loadDB();
+    const store = getSafeAppDesignsStore(db);
+    res.json({
+      shared: store.shared?.published || createDefaultSharedAppSettings(db),
+      version: store.shared?.publishedVersionNumber || 1,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر جلب الإعدادات المشتركة." });
+  }
+});
+
+// Owner-only: fetch full studio state (drafts, published, history for manager, employee, and shared)
+app.get("/api/owner/app-designs", (req, res) => {
+  const db = loadDB();
+  const auth = authenticateOwnerRequest(req, db);
+  if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+  const store = getSafeAppDesignsStore(db);
+  res.json({ appDesigns: store, designs: store });
+});
+
+// Owner-only: save SHARED settings draft (affects BOTH apps only after publish)
+app.post("/api/owner/app-designs/shared/draft", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const store = getSafeAppDesignsStore(db);
+    const currentShared = store.shared || buildDefaultSharedState(db);
+    const incomingDraft = req.body?.settings || req.body?.sharedSettings || req.body;
+    const nextDraft = sanitizeSharedAppSettings(
+      incomingDraft,
+      currentShared.draft,
+      auth.owner.name
+    );
+
+    const nowIso = new Date().toISOString();
+    store.shared = {
+      ...currentShared,
+      draft: nextDraft,
+      hasUnpublishedDraft: true,
+      lastSavedAt: nowIso,
+    };
+    db.appDesigns = store;
+
+    appendOwnerSecurityLog(db, {
+      actionType: "app_design_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: "حفظ مسودة الإعدادات المشتركة لتطبيق المدير وتطبيق الموظفين دون نشرها بعد.",
+      severity: "info",
+    });
+
+    saveDB(db);
+    res.json({
+      message: "تم حفظ مسودة الإعدادات المشتركة بنجاح (لن تسري على التطبيقين حتى اعتماد ونشر التحديث).",
+      sharedState: store.shared,
+      appDesigns: store,
+      designs: store,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ مسودة الإعدادات المشتركة." });
+  }
+});
+
+// Owner-only: approve & publish SHARED settings (applies to BOTH manager & employee apps)
+app.post("/api/owner/app-designs/shared/publish", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const store = getSafeAppDesignsStore(db);
+    const currentShared = store.shared || buildDefaultSharedState(db);
+    const incoming = req.body?.settings || req.body?.sharedSettings || currentShared.draft;
+    const publishedSettings = sanitizeSharedAppSettings(
+      incoming,
+      currentShared.draft,
+      auth.owner.name
+    );
+    const note = String(req.body?.note || "").trim().slice(0, 200);
+    const nowIso = new Date().toISOString();
+
+    const prevSnap: SharedAppSettingsHistorySnapshot = {
+      id: `shd-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      label: `الإصدار المشترك #${currentShared.publishedVersionNumber}`,
+      note: note || `حفظ تلقائي قبل نشر التحديث المشترك #${currentShared.publishedVersionNumber + 1}`,
+      settings: JSON.parse(JSON.stringify(currentShared.published)),
+      publishedAt: currentShared.lastPublishedAt || currentShared.published.updatedAt || nowIso,
+      publishedByUserId: auth.owner.id,
+      publishedByName: currentShared.lastPublishedBy || auth.owner.name,
+    };
+
+    const nextVersionNumber = (currentShared.publishedVersionNumber || 1) + 1;
+    store.shared = {
+      draft: JSON.parse(JSON.stringify(publishedSettings)),
+      published: publishedSettings,
+      hasUnpublishedDraft: false,
+      publishedVersionNumber: nextVersionNumber,
+      lastSavedAt: nowIso,
+      lastPublishedAt: nowIso,
+      lastPublishedBy: auth.owner.name,
+      history: [prevSnap, ...(currentShared.history || [])].slice(0, 25),
+    };
+    db.appDesigns = store;
+    applyPublishedSharedSettingsToDB(db, publishedSettings, auth.owner.name);
+
+    appendOwnerChangeLog(db, {
+      title: `اعتماد ونشر الإعدادات المشتركة (الإصدار #${nextVersionNumber})`,
+      category: "enhancement",
+      description: `تطبيق الإعدادات المشتركة على تطبيق المدير وتطبيق الموظفين معاً (${publishedSettings.organizationName}، النطاق ${publishedSettings.geofenceRadiusMeters}م).`,
+      affectedModules: ["إدارة التطبيقات", "الإعدادات المشتركة", "settings", "branding"],
+      versionTag: (db.appVersions || []).find((v) => v.status === "active")?.version || null,
+      executedByUserId: auth.owner.id,
+      executedByName: auth.owner.name,
+      source: "auto_system",
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "app_design_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `اعتماد ونشر الإعدادات المشتركة للتطبيقين (الإصدار #${nextVersionNumber}).`,
+      severity: "success",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["app_design", "settings", "branding", "ministry_geofence"], "POST", req.path);
+
+    res.json({
+      message: "تم اعتماد ونشر الإعدادات المشتركة وتحديث تطبيق المدير وتطبيق الموظفين فوراً.",
+      sharedState: store.shared,
+      appDesigns: store,
+      designs: store,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر اعتماد ونشر الإعدادات المشتركة." });
+  }
+});
+
+// Owner-only: rollback SHARED settings
+app.post("/api/owner/app-designs/shared/rollback", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const store = getSafeAppDesignsStore(db);
+    const currentShared = store.shared || buildDefaultSharedState(db);
+    const historyList = currentShared.history || [];
+    if (historyList.length === 0) {
+      return res.status(400).json({ error: "لا توجد نسخة سابقة محفوظة للإعدادات المشتركة." });
+    }
+
+    const requestedId = String(req.body?.snapshotId || "").trim();
+    const targetSnap = requestedId
+      ? historyList.find((h) => h.id === requestedId)
+      : historyList[0];
+    if (!targetSnap) {
+      return res.status(404).json({ error: "النسخة المحددة غير موجودة." });
+    }
+
+    const nowIso = new Date().toISOString();
+    const currentAsHistory: SharedAppSettingsHistorySnapshot = {
+      id: `shd-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      label: `الإصدار #${currentShared.publishedVersionNumber} (قبل الاستعادة)`,
+      note: "حفظ تلقائي قبل الرجوع للإعدادات المشتركة السابقة",
+      settings: JSON.parse(JSON.stringify(currentShared.published)),
+      publishedAt: currentShared.lastPublishedAt || nowIso,
+      publishedByUserId: auth.owner.id,
+      publishedByName: currentShared.lastPublishedBy || auth.owner.name,
+      isRollbackSnapshot: true,
+    };
+
+    const restored = sanitizeSharedAppSettings(
+      targetSnap.settings,
+      createDefaultSharedAppSettings(db),
+      auth.owner.name
+    );
+    const nextVersionNumber = (currentShared.publishedVersionNumber || 1) + 1;
+
+    store.shared = {
+      draft: JSON.parse(JSON.stringify(restored)),
+      published: restored,
+      hasUnpublishedDraft: false,
+      publishedVersionNumber: nextVersionNumber,
+      lastSavedAt: nowIso,
+      lastPublishedAt: nowIso,
+      lastPublishedBy: auth.owner.name,
+      history: [currentAsHistory, ...historyList.filter((h) => h.id !== targetSnap.id)].slice(0, 25),
+    };
+    db.appDesigns = store;
+    applyPublishedSharedSettingsToDB(db, restored, auth.owner.name);
+
+    saveDB(db);
+    emitSyncUpdate(["app_design", "settings", "branding", "ministry_geofence"], "POST", req.path);
+
+    res.json({
+      message: `تمت استعادة ونشر الإعدادات المشتركة (${targetSnap.label}) للتطبيقين.`,
+      sharedState: store.shared,
+      appDesigns: store,
+      designs: store,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر استعادة الإعدادات المشتركة السابقة." });
+  }
+});
+
+// Owner-only: reset SHARED settings to defaults
+app.post("/api/owner/app-designs/shared/reset", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const publishImmediately = req.body?.publishImmediately !== false;
+    const store = getSafeAppDesignsStore(db);
+    const currentShared = store.shared || buildDefaultSharedState(db);
+    const defaultShared = createDefaultSharedAppSettings();
+    defaultShared.updatedBy = auth.owner.name;
+    const nowIso = new Date().toISOString();
+
+    if (publishImmediately) {
+      const prevSnap: SharedAppSettingsHistorySnapshot = {
+        id: `shd-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+        label: `الإصدار #${currentShared.publishedVersionNumber} (قبل الاستعادة الافتراضية)`,
+        settings: JSON.parse(JSON.stringify(currentShared.published)),
+        publishedAt: currentShared.lastPublishedAt || nowIso,
+        publishedByUserId: auth.owner.id,
+        publishedByName: currentShared.lastPublishedBy || auth.owner.name,
+      };
+      store.shared = {
+        draft: JSON.parse(JSON.stringify(defaultShared)),
+        published: defaultShared,
+        hasUnpublishedDraft: false,
+        publishedVersionNumber: (currentShared.publishedVersionNumber || 1) + 1,
+        lastSavedAt: nowIso,
+        lastPublishedAt: nowIso,
+        lastPublishedBy: auth.owner.name,
+        history: [prevSnap, ...(currentShared.history || [])].slice(0, 25),
+      };
+      applyPublishedSharedSettingsToDB(db, defaultShared, auth.owner.name);
+      emitSyncUpdate(["app_design", "settings", "branding", "ministry_geofence"], "POST", req.path);
+    } else {
+      store.shared = {
+        ...currentShared,
+        draft: defaultShared,
+        hasUnpublishedDraft: true,
+        lastSavedAt: nowIso,
+      };
+    }
+
+    db.appDesigns = store;
+    saveDB(db);
+    res.json({
+      message: publishImmediately
+        ? "تمت استعادة ونشر الإعدادات المشتركة الافتراضية للتطبيقين."
+        : "تم تحميل الإعدادات المشتركة الافتراضية في المسودة.",
+      sharedState: store.shared,
+      appDesigns: store,
+      designs: store,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر استعادة الإعدادات المشتركة الافتراضية." });
+  }
+});
+
+// Owner-only: save design draft for manager OR employee without publishing live
+app.post("/api/owner/app-designs/:targetApp/draft", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const targetApp = parseDesignTargetParam(req.params.targetApp);
+    if (!targetApp) return res.status(400).json({ error: "نوع التطبيق المستهدف غير صالح." });
+
+    const store = getSafeAppDesignsStore(db);
+    const current = store[targetApp];
+    const nextDraft = sanitizeAppDesignConfig(
+      req.body?.design || req.body,
+      targetApp,
+      current.draft,
+      auth.owner.name
+    );
+
+    const nowIso = new Date().toISOString();
+    store[targetApp] = {
+      ...current,
+      draft: nextDraft,
+      hasUnpublishedDraft: true,
+      lastSavedAt: nowIso,
+    };
+    db.appDesigns = store;
+
+    appendOwnerSecurityLog(db, {
+      actionType: "app_design_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `حفظ مسودة تصميم (${targetApp === "manager" ? "تطبيق المدير" : "تطبيق الموظفين"}) دون التأثير على التطبيق الآخر.`,
+      severity: "info",
+    });
+
+    saveDB(db);
+    res.json({
+      message: `تم حفظ مسودة تصميم ${targetApp === "manager" ? "تطبيق المدير" : "تطبيق الموظفين"} بنجاح.`,
+      state: store[targetApp],
+      appDesigns: store,
+      designs: store,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ مسودة التصميم." });
+  }
+});
+
+// Owner-only: approve & publish design for ONLY the selected targetApp
+app.post("/api/owner/app-designs/:targetApp/publish", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const targetApp = parseDesignTargetParam(req.params.targetApp);
+    if (!targetApp) return res.status(400).json({ error: "نوع التطبيق المستهدف غير صالح." });
+
+    const store = getSafeAppDesignsStore(db);
+    const current = store[targetApp];
+    const incomingDesign = req.body?.design || current.draft;
+    const publishedDesign = sanitizeAppDesignConfig(
+      incomingDesign,
+      targetApp,
+      current.draft,
+      auth.owner.name
+    );
+    const note = String(req.body?.note || "").trim().slice(0, 200);
+    const nowIso = new Date().toISOString();
+
+    const prevSnapshot: AppDesignHistorySnapshot = {
+      id: `dsg-${targetApp}-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      targetApp,
+      label: `النسخة #${current.publishedVersionNumber} (${current.published.presetName || current.published.fontFamily})`,
+      note: note || `نسخة محفوظة تلقائياً قبل نشر التحديث #${current.publishedVersionNumber + 1}`,
+      design: JSON.parse(JSON.stringify(current.published)),
+      publishedAt: current.lastPublishedAt || current.published.updatedAt || nowIso,
+      publishedByUserId: auth.owner.id,
+      publishedByName: current.lastPublishedBy || auth.owner.name,
+    };
+
+    const nextHistory = [prevSnapshot, ...(current.history || [])].slice(0, 25);
+    const nextVersionNumber = (current.publishedVersionNumber || 1) + 1;
+
+    store[targetApp] = {
+      targetApp,
+      draft: JSON.parse(JSON.stringify(publishedDesign)),
+      published: publishedDesign,
+      hasUnpublishedDraft: false,
+      publishedVersionNumber: nextVersionNumber,
+      lastSavedAt: nowIso,
+      lastPublishedAt: nowIso,
+      lastPublishedBy: auth.owner.name,
+      history: nextHistory,
+    };
+    db.appDesigns = store;
+
+    const targetLabel = targetApp === "manager" ? "تطبيق المدير" : "تطبيق الموظفين";
+    appendOwnerChangeLog(db, {
+      title: `اعتماد ونشر تصميم ${targetLabel} (النسخة #${nextVersionNumber})`,
+      category: "ui",
+      description: `تحديث الألوان، الخط (${publishedDesign.fontFamily})، الأيقونات والقوائم في ${targetLabel} فقط دون التأثير على التطبيق الآخر أو البيانات أو الصلاحيات.`,
+      affectedModules: ["تصميم التطبيقات", `appDesigns.${targetApp}`],
+      versionTag: (db.appVersions || []).find((v) => v.status === "active")?.version || null,
+      executedByUserId: auth.owner.id,
+      executedByName: auth.owner.name,
+      source: "auto_system",
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "app_design_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `اعتماد ونشر تصميم ${targetLabel} (الإصدار #${nextVersionNumber}).`,
+      severity: "success",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["app_design", "settings"], "POST", req.path);
+
+    res.json({
+      message: `تم اعتماد ونشر التصميم الجديد في ${targetLabel} فقط وتحديثه فوراً للمستخدمين المعنيين.`,
+      state: store[targetApp],
+      appDesigns: store,
+      designs: store,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر اعتماد ونشر التصميم." });
+  }
+});
+
+// Owner-only: rollback to previous design for the selected targetApp
+app.post("/api/owner/app-designs/:targetApp/rollback", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const targetApp = parseDesignTargetParam(req.params.targetApp);
+    if (!targetApp) return res.status(400).json({ error: "نوع التطبيق المستهدف غير صالح." });
+
+    const store = getSafeAppDesignsStore(db);
+    const current = store[targetApp];
+    const historyList = current.history || [];
+    if (historyList.length === 0) {
+      return res.status(400).json({
+        error: "لا يوجد تصميم سابق محفوظ في السجل للاستعادة حالياً.",
+      });
+    }
+
+    const requestedId = String(req.body?.snapshotId || "").trim();
+    const targetSnap = requestedId
+      ? historyList.find((h) => h.id === requestedId)
+      : historyList[0];
+
+    if (!targetSnap) {
+      return res.status(404).json({ error: "النسخة التصميمية المحددة غير موجودة." });
+    }
+
+    const nowIso = new Date().toISOString();
+    const currentAsHistory: AppDesignHistorySnapshot = {
+      id: `dsg-${targetApp}-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      targetApp,
+      label: `النسخة #${current.publishedVersionNumber} (قبل الاستعادة)`,
+      note: "حفظ تلقائي قبل الرجوع للتصميم السابق",
+      design: JSON.parse(JSON.stringify(current.published)),
+      publishedAt: current.lastPublishedAt || nowIso,
+      publishedByUserId: auth.owner.id,
+      publishedByName: current.lastPublishedBy || auth.owner.name,
+      isRollbackSnapshot: true,
+    };
+
+    const restoredDesign = sanitizeAppDesignConfig(
+      targetSnap.design,
+      targetApp,
+      createDefaultAppDesignConfig(targetApp),
+      auth.owner.name
+    );
+
+    const remainingHistory = historyList.filter((h) => h.id !== targetSnap.id);
+    const nextHistory = [currentAsHistory, ...remainingHistory].slice(0, 25);
+    const nextVersionNumber = (current.publishedVersionNumber || 1) + 1;
+
+    store[targetApp] = {
+      targetApp,
+      draft: JSON.parse(JSON.stringify(restoredDesign)),
+      published: restoredDesign,
+      hasUnpublishedDraft: false,
+      publishedVersionNumber: nextVersionNumber,
+      lastSavedAt: nowIso,
+      lastPublishedAt: nowIso,
+      lastPublishedBy: auth.owner.name,
+      history: nextHistory,
+    };
+    db.appDesigns = store;
+
+    const targetLabel = targetApp === "manager" ? "تطبيق المدير" : "تطبيق الموظفين";
+    appendOwnerSecurityLog(db, {
+      actionType: "app_design_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `الرجوع بالتصميم في ${targetLabel} إلى: ${targetSnap.label}.`,
+      severity: "warning",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["app_design", "settings"], "POST", req.path);
+
+    res.json({
+      message: `تم الرجوع إلى التصميم السابق (${targetSnap.label}) في ${targetLabel} ونشره فوراً.`,
+      state: store[targetApp],
+      appDesigns: store,
+      designs: store,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر استعادة التصميم السابق." });
+  }
+});
+
+// Owner-only: reset design back to Raseen defaults for selected targetApp
+app.post("/api/owner/app-designs/:targetApp/reset", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const targetApp = parseDesignTargetParam(req.params.targetApp);
+    if (!targetApp) return res.status(400).json({ error: "نوع التطبيق المستهدف غير صالح." });
+
+    const publishImmediately = Boolean(req.body?.publishImmediately);
+    const store = getSafeAppDesignsStore(db);
+    const current = store[targetApp];
+    const defaultDesign = createDefaultAppDesignConfig(targetApp);
+    defaultDesign.updatedBy = auth.owner.name;
+    const nowIso = new Date().toISOString();
+
+    if (publishImmediately) {
+      const prevSnap: AppDesignHistorySnapshot = {
+        id: `dsg-${targetApp}-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+        targetApp,
+        label: `النسخة #${current.publishedVersionNumber} (قبل الاستعادة الافتراضية)`,
+        design: JSON.parse(JSON.stringify(current.published)),
+        publishedAt: current.lastPublishedAt || nowIso,
+        publishedByUserId: auth.owner.id,
+        publishedByName: current.lastPublishedBy || auth.owner.name,
+      };
+      store[targetApp] = {
+        targetApp,
+        draft: JSON.parse(JSON.stringify(defaultDesign)),
+        published: defaultDesign,
+        hasUnpublishedDraft: false,
+        publishedVersionNumber: (current.publishedVersionNumber || 1) + 1,
+        lastSavedAt: nowIso,
+        lastPublishedAt: nowIso,
+        lastPublishedBy: auth.owner.name,
+        history: [prevSnap, ...(current.history || [])].slice(0, 25),
+      };
+      emitSyncUpdate(["app_design", "settings"], "POST", req.path);
+    } else {
+      store[targetApp] = {
+        ...current,
+        draft: defaultDesign,
+        hasUnpublishedDraft: true,
+        lastSavedAt: nowIso,
+      };
+    }
+
+    db.appDesigns = store;
+    saveDB(db);
+
+    res.json({
+      message: publishImmediately
+        ? `تمت استعادة ونشر التصميم الافتراضي في ${targetApp === "manager" ? "تطبيق المدير" : "تطبيق الموظفين"}.`
+        : "تم تحميل التصميم الافتراضي في المسودة للمعاينة.",
+      state: store[targetApp],
+      appDesigns: store,
+      designs: store,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر استعادة التصميم الافتراضي." });
+  }
+});
+
+// -------------------------------------------------------------
 // Runtime Dynamic Modules & Records APIs (Strictly Per-Role RBAC)
 // -------------------------------------------------------------
 function resolveActiveDynamicCaller(req: express.Request, db: DatabaseSchema): User | null {
@@ -21625,6 +24031,292 @@ function resolveActiveDynamicCaller(req: express.Request, db: DatabaseSchema): U
   return user;
 }
 
+const DYNAMIC_ALLOWED_MIME_BY_EXT: Record<string, { mime: string; kind: DynamicAttachmentKind }> = {
+  ".jpg": { mime: "image/jpeg", kind: "image" },
+  ".jpeg": { mime: "image/jpeg", kind: "image" },
+  ".png": { mime: "image/png", kind: "image" },
+  ".webp": { mime: "image/webp", kind: "image" },
+  ".gif": { mime: "image/gif", kind: "image" },
+  ".heic": { mime: "image/heic", kind: "image" },
+  ".heif": { mime: "image/heif", kind: "image" },
+  ".mp4": { mime: "video/mp4", kind: "video" },
+  ".mov": { mime: "video/quicktime", kind: "video" },
+  ".webm": { mime: "video/webm", kind: "video" },
+  ".m4v": { mime: "video/x-m4v", kind: "video" },
+  ".3gp": { mime: "video/3gpp", kind: "video" },
+  ".mkv": { mime: "video/x-matroska", kind: "video" },
+  ".pdf": { mime: "application/pdf", kind: "file" },
+  ".doc": { mime: "application/msword", kind: "file" },
+  ".docx": { mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", kind: "file" },
+  ".xls": { mime: "application/vnd.ms-excel", kind: "file" },
+  ".xlsx": { mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", kind: "file" },
+  ".ppt": { mime: "application/vnd.ms-powerpoint", kind: "file" },
+  ".pptx": { mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", kind: "file" },
+  ".txt": { mime: "text/plain; charset=utf-8", kind: "file" },
+  ".csv": { mime: "text/csv; charset=utf-8", kind: "file" },
+  ".zip": { mime: "application/zip", kind: "file" },
+};
+
+function signDynamicMediaUrl(fileName: string, userId: string): string {
+  const safeName = path.basename(fileName);
+  const exp = Date.now() + 12 * 60 * 60 * 1000;
+  const payload = `${safeName}:${userId}:${exp}`;
+  const sig = crypto.createHmac("sha256", getOwnerHmacSecret()).update(payload).digest("base64url");
+  return `/api/dynamic-modules/files/${encodeURIComponent(safeName)}?uid=${encodeURIComponent(
+    userId
+  )}&exp=${exp}&sig=${sig}`;
+}
+
+function verifyDynamicMediaQuery(req: express.Request, db: DatabaseSchema, fileName: string): boolean {
+  const uid = String(req.query.uid || "").trim();
+  const exp = Number(req.query.exp || 0);
+  const sig = String(req.query.sig || "").trim();
+  if (!uid || !exp || !sig || Date.now() > exp) return false;
+  const user = db.users.find((u) => u.id === uid && !u.isArchived && u.status === "active");
+  if (!user) return false;
+  const expected = crypto
+    .createHmac("sha256", getOwnerHmacSecret())
+    .update(`${path.basename(fileName)}:${uid}:${exp}`)
+    .digest("base64url");
+  const a = Buffer.from(sig, "utf-8");
+  const b = Buffer.from(expected, "utf-8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function attachSignedUrlsToRecord(
+  rec: DynamicModuleRecord,
+  viewerUserId: string
+): DynamicModuleRecord {
+  const signItem = (item: DynamicAttachmentItem): DynamicAttachmentItem => ({
+    ...item,
+    signedUrl: signDynamicMediaUrl(item.fileName, viewerUserId),
+  });
+  const nextValues: Record<string, any> = {};
+  for (const [k, v] of Object.entries(rec.values || {})) {
+    if (Array.isArray(v)) {
+      nextValues[k] = v.map((entry: any) =>
+        entry && typeof entry === "object" && entry.fileName ? signItem(entry) : entry
+      );
+    } else {
+      nextValues[k] = v;
+    }
+  }
+  return {
+    ...rec,
+    values: nextValues,
+    attachments: Array.isArray(rec.attachments) ? rec.attachments.map(signItem) : [],
+  };
+}
+
+function cleanupUnreferencedDynamicFile(db: DatabaseSchema, fileName: string): void {
+  const safeName = path.basename(fileName);
+  if (!SAFE_DYNAMIC_FILENAME_REGEX.test(safeName)) return;
+  const stillUsed = (db.dynamicModuleRecords || []).some((rec) => {
+    if ((rec.attachments || []).some((a) => a.fileName === safeName)) return true;
+    return Object.values(rec.values || {}).some(
+      (v) => Array.isArray(v) && v.some((a: any) => a && a.fileName === safeName)
+    );
+  });
+  if (!stillUsed) {
+    const filePath = path.resolve(DYNAMIC_UPLOADS_DIR, safeName);
+    if (fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+}
+
+app.post(
+  "/api/dynamic-modules/upload",
+  express.raw({ limit: "60mb", type: () => true }),
+  (req, res) => {
+    try {
+      const db = loadDB();
+      const caller = resolveActiveDynamicCaller(req, db);
+      if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد لرفع المرفقات." });
+
+      const moduleId = String(req.headers["x-module-id"] || req.query.moduleId || req.body?.moduleId || "").trim();
+      const requestTypeId = String(
+        req.headers["x-request-type-id"] || req.query.requestTypeId || req.body?.requestTypeId || ""
+      ).trim();
+
+      let targetMod: DynamicModuleDefinition | undefined;
+      let targetReq: DynamicRequestTemplate | null = null;
+      if (moduleId) {
+        targetMod = (db.dynamicModules || []).find(
+          (m) =>
+            m.id === moduleId &&
+            m.enabled &&
+            (caller.role === "owner" || m.published !== false)
+        );
+        if (!targetMod) {
+          return res.status(404).json({ error: "القسم المحدد غير موجود أو معطّل." });
+        }
+        if (requestTypeId) {
+          targetReq =
+            (targetMod.requestTypes || []).find((rt) => rt.id === requestTypeId && rt.enabled) ||
+            null;
+        }
+        if (
+          !isCallerAuthorizedForDynamicModule(caller, targetMod, "create", targetReq) &&
+          !isCallerAuthorizedForDynamicModule(caller, targetMod, "edit", targetReq)
+        ) {
+          return res.status(403).json({ error: "لا تملك صلاحية رفع مرفقات داخل هذا القسم." });
+        }
+      } else {
+        const hasAnyWritableMod =
+          caller.role === "owner" ||
+          (db.dynamicModules || []).some(
+            (m) =>
+              m.enabled &&
+              m.published !== false &&
+              (isCallerAuthorizedForDynamicModule(caller, m, "create") ||
+                isCallerAuthorizedForDynamicModule(caller, m, "edit"))
+          );
+        if (!hasAnyWritableMod) {
+          return res.status(403).json({ error: "لا تملك صلاحية رفع المرفقات." });
+        }
+      }
+
+      let originalName = "attachment";
+      let mimeType = "";
+      let fileBuffer: Buffer | null = null;
+
+      if (Buffer.isBuffer(req.body)) {
+        fileBuffer = req.body;
+        const headerName = String(req.headers["x-file-name"] || req.query.fileName || "attachment");
+        try {
+          originalName = decodeURIComponent(headerName);
+        } catch {
+          originalName = headerName;
+        }
+        mimeType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+      } else if (req.body && typeof req.body === "object" && typeof req.body.dataUrl === "string") {
+        originalName = String(req.body.fileName || "attachment");
+        const m = req.body.dataUrl.match(/^data:([^;]+);base64,(.+)$/i);
+        if (!m) {
+          return res.status(400).json({ error: "صيغة بيانات الملف غير صالحة." });
+        }
+        mimeType = String(req.body.mimeType || m[1] || "").toLowerCase();
+        fileBuffer = Buffer.from(m[2], "base64");
+      } else {
+        return res.status(400).json({ error: "لم يتم استلام بيانات الملف." });
+      }
+
+      if (!fileBuffer || fileBuffer.length === 0) {
+        return res.status(400).json({ error: "الملف المرفوع فارغ." });
+      }
+      if (fileBuffer.length > 50 * 1024 * 1024) {
+        return res.status(413).json({ error: "حجم الملف يتجاوز الحد الأقصى المسموح (50 ميجابايت)." });
+      }
+
+      let ext = path.extname(originalName).toLowerCase();
+      if (!ext && mimeType) {
+        const matchedEntry = Object.entries(DYNAMIC_ALLOWED_MIME_BY_EXT).find(
+          ([, info]) => info.mime.split(";")[0] === mimeType
+        );
+        if (matchedEntry) ext = matchedEntry[0];
+        else if (mimeType.startsWith("image/")) ext = ".jpg";
+        else if (mimeType.startsWith("video/")) ext = ".mp4";
+      }
+
+      const extInfo = DYNAMIC_ALLOWED_MIME_BY_EXT[ext];
+      if (!extInfo) {
+        return res.status(400).json({
+          error: `نوع الملف (${ext || mimeType || "غير معروف"}) غير مدعوم. الأنواع المسموحة: الصور، الفيديو، PDF، مستندات Office، والنصوص المضغوطة.`,
+        });
+      }
+
+      const resolvedMime = mimeType || extInfo.mime;
+      if (resolvedMime === "image/svg+xml" || resolvedMime === "text/html") {
+        return res.status(400).json({ error: "صيغة الملف غير مسموحة لأسباب أمنية." });
+      }
+
+      ensureDynamicUploadsDir();
+      const storedFileName = `dynfile-${Date.now()}-${crypto.randomBytes(4).toString("hex")}${ext}`;
+      const diskPath = path.resolve(DYNAMIC_UPLOADS_DIR, storedFileName);
+      fs.writeFileSync(diskPath, fileBuffer);
+
+      const attachment: DynamicAttachmentItem = {
+        id: `att-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+        fileName: storedFileName,
+        originalName: path.basename(originalName).slice(0, 180),
+        mimeType: resolvedMime,
+        sizeBytes: fileBuffer.length,
+        kind: extInfo.kind,
+        url: `/api/dynamic-modules/files/${encodeURIComponent(storedFileName)}`,
+        signedUrl: signDynamicMediaUrl(storedFileName, caller.id),
+        uploadedAt: new Date().toISOString(),
+        uploadedByUserId: caller.id,
+        uploadedByName: caller.name,
+      };
+
+      res.status(201).json({ message: "تم رفع الملف بنجاح.", attachment });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "تعذر رفع المرفق." });
+    }
+  }
+);
+
+app.get("/api/dynamic-modules/files/:fileName", (req, res) => {
+  try {
+    const db = loadDB();
+    const safeName = path.basename(String(req.params.fileName || ""));
+    if (!SAFE_DYNAMIC_FILENAME_REGEX.test(safeName)) {
+      return res.status(400).json({ error: "اسم الملف غير صالح." });
+    }
+
+    const caller = resolveActiveDynamicCaller(req, db);
+    const sigValid = verifyDynamicMediaQuery(req, db, safeName);
+    if (!caller && !sigValid) {
+      return res.status(401).json({ error: "غير مصرح بالوصول إلى هذا الملف." });
+    }
+
+    const diskPath = path.resolve(DYNAMIC_UPLOADS_DIR, safeName);
+    if (!fs.existsSync(diskPath)) {
+      return res.status(404).json({ error: "الملف غير موجود." });
+    }
+
+    const ext = path.extname(safeName).toLowerCase();
+    const extInfo = DYNAMIC_ALLOWED_MIME_BY_EXT[ext];
+    const mime = extInfo?.mime || "application/octet-stream";
+    const stat = fs.statSync(diskPath);
+    const totalSize = stat.size;
+
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Accept-Ranges", "bytes");
+    if (extInfo?.kind === "file" && ext !== ".pdf") {
+      res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+    }
+
+    const range = req.headers.range;
+    if (range) {
+      const parts = range.replace(/bytes=/, "").split("-");
+      const start = Math.max(0, parseInt(parts[0], 10) || 0);
+      const end = parts[1] ? Math.min(totalSize - 1, parseInt(parts[1], 10)) : totalSize - 1;
+      if (start >= totalSize || end < start) {
+        res.status(416).setHeader("Content-Range", `bytes */${totalSize}`);
+        return res.end();
+      }
+      const chunkSize = end - start + 1;
+      res.status(206);
+      res.setHeader("Content-Range", `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader("Content-Length", String(chunkSize));
+      fs.createReadStream(diskPath, { start, end }).pipe(res);
+    } else {
+      res.setHeader("Content-Length", String(totalSize));
+      fs.createReadStream(diskPath).pipe(res);
+    }
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر عرض الملف." });
+  }
+});
+
 app.get("/api/dynamic-modules", (req, res) => {
   try {
     const db = loadDB();
@@ -21634,10 +24326,18 @@ app.get("/api/dynamic-modules", (req, res) => {
     }
     const records = db.dynamicModuleRecords || [];
     const authorizedModules = (db.dynamicModules || [])
-      .filter((m) => m.enabled && isCallerAuthorizedForDynamicModule(caller, m, "view"))
+      .filter(
+        (m) =>
+          m.enabled &&
+          m.published !== false &&
+          isCallerAuthorizedForDynamicModule(caller, m, "view")
+      )
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       .map((m) => ({
         ...m,
+        requestTypes: (m.requestTypes || []).filter(
+          (rt) => rt.enabled && isCallerAuthorizedForDynamicModule(caller, m, "view", rt)
+        ),
         recordsCount: records.filter((r) => r.moduleId === m.id).length,
       }));
 
@@ -21647,15 +24347,72 @@ app.get("/api/dynamic-modules", (req, res) => {
   }
 });
 
+app.patch("/api/dynamic-modules/:moduleId/tasks/:taskId", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveDynamicCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    const modIdx = (db.dynamicModules || []).findIndex(
+      (m) =>
+        m.id === req.params.moduleId &&
+        m.enabled &&
+        (caller.role === "owner" || m.published !== false)
+    );
+    if (modIdx === -1) return res.status(404).json({ error: "القسم غير موجود أو معطّل." });
+    const mod = db.dynamicModules![modIdx];
+
+    if (!isCallerAuthorizedForDynamicModule(caller, mod, "view")) {
+      return res.status(403).json({ error: "لا تملك صلاحية الوصول إلى مهام هذا القسم." });
+    }
+
+    const tasks = Array.isArray(mod.tasks) ? [...mod.tasks] : [];
+    const tIdx = tasks.findIndex((t) => t.id === req.params.taskId);
+    if (tIdx === -1) return res.status(404).json({ error: "المهمة غير موجودة." });
+
+    const task = tasks[tIdx];
+    if (task.assignedToRole === "manager" && caller.role === "employee") {
+      return res.status(403).json({ error: "هذه المهمة مخصصة للمدراء فقط." });
+    }
+
+    const nextCompleted =
+      req.body?.completed !== undefined ? Boolean(req.body.completed) : !task.completed;
+    const nowIso = new Date().toISOString();
+    const updatedTask: DynamicSectionTask = {
+      ...task,
+      completed: nextCompleted,
+      completedByName: nextCompleted ? caller.name : null,
+      completedAt: nextCompleted ? nowIso : null,
+    };
+    tasks[tIdx] = updatedTask;
+    db.dynamicModules![modIdx] = { ...mod, tasks, updatedAt: nowIso };
+
+    saveDB(db);
+    emitSyncUpdate(["dynamic_modules"], "PATCH", "/api/dynamic-modules/tasks");
+
+    res.json({
+      message: nextCompleted ? "تم تحديد المهمة كمكتملة." : "تم إعادة فتح المهمة.",
+      task: updatedTask,
+      module: db.dynamicModules![modIdx],
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث حالة المهمة." });
+  }
+});
+
 app.get("/api/dynamic-modules/:moduleId/records", (req, res) => {
   try {
     const db = loadDB();
     const caller = resolveActiveDynamicCaller(req, db);
     if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
 
-    const mod = (db.dynamicModules || []).find((m) => m.id === req.params.moduleId && m.enabled);
+    const mod = (db.dynamicModules || []).find(
+      (m) =>
+        m.id === req.params.moduleId &&
+        (caller.role === "owner" || (m.enabled && m.published !== false))
+    );
     if (!mod) return res.status(404).json({ error: "القسم غير موجود أو معطّل." });
-    if (!isCallerAuthorizedForDynamicModule(caller, mod, "view")) {
+    if (caller.role !== "owner" && !isCallerAuthorizedForDynamicModule(caller, mod, "view")) {
       return res.status(403).json({ error: "لا تملك صلاحية عرض سجلات هذا القسم." });
     }
 
@@ -21663,11 +24420,29 @@ app.get("/api/dynamic-modules/:moduleId/records", (req, res) => {
     if (caller.role === "employee" && mod.permissions.employeeScope === "own_records") {
       records = records.filter((r) => r.createdByUserId === caller.id);
     }
-    records = [...records].sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
+    // Filter out records belonging to a requestType this caller isn't allowed to view
+    if (caller.role !== "owner") {
+      records = records.filter((r) => {
+        if (!r.requestTypeId) return true;
+        const rt = (mod.requestTypes || []).find((t) => t.id === r.requestTypeId);
+        if (!rt) return true;
+        return isCallerAuthorizedForDynamicModule(caller, mod, "view", rt);
+      });
+    }
+    records = [...records]
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map((r) => attachSignedUrlsToRecord(r, caller.id));
 
-    res.json({ module: mod, records });
+    const filteredMod: DynamicModuleDefinition = {
+      ...mod,
+      requestTypes: (mod.requestTypes || []).filter(
+        (rt) =>
+          caller.role === "owner" ||
+          (rt.enabled && isCallerAuthorizedForDynamicModule(caller, mod, "view", rt))
+      ),
+    };
+
+    res.json({ module: filteredMod, records });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "تعذر جلب سجلات القسم." });
   }
@@ -21679,28 +24454,73 @@ app.post("/api/dynamic-modules/:moduleId/records", (req, res) => {
     const caller = resolveActiveDynamicCaller(req, db);
     if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
 
-    const mod = (db.dynamicModules || []).find((m) => m.id === req.params.moduleId && m.enabled);
+    const mod = (db.dynamicModules || []).find(
+      (m) =>
+        m.id === req.params.moduleId &&
+        m.enabled &&
+        (caller.role === "owner" || m.published !== false)
+    );
     if (!mod) return res.status(404).json({ error: "القسم غير موجود أو معطّل." });
-    if (!isCallerAuthorizedForDynamicModule(caller, mod, "create")) {
-      return res.status(403).json({ error: "لا تملك صلاحية إضافة سجلات في هذا القسم." });
+
+    const requestTypeId = req.body?.requestTypeId ? String(req.body.requestTypeId).trim() : "";
+    let reqTemplate: DynamicRequestTemplate | null = null;
+    if (requestTypeId) {
+      reqTemplate = (mod.requestTypes || []).find((t) => t.id === requestTypeId && t.enabled) || null;
+      if (!reqTemplate) {
+        return res.status(404).json({ error: "نوع الطلب أو النموذج المحدد غير موجود أو معطّل." });
+      }
+    } else if ((mod.requestTypes || []).some((t) => t.enabled) && mod.fields.length === 0) {
+      return res.status(400).json({ error: "يرجى تحديد نوع الطلب أو النموذج المطلوب إرساله." });
     }
 
-    const validated = validateAndExtractDynamicValues(mod.fields, req.body?.values || req.body);
+    if (!isCallerAuthorizedForDynamicModule(caller, mod, "create", reqTemplate)) {
+      return res.status(403).json({ error: "لا تملك صلاحية إضافة سجلات أو طلبات في هذا القسم." });
+    }
+
+    const activeFields = reqTemplate ? reqTemplate.fields : mod.fields;
+    const validated = validateAndExtractDynamicValues(activeFields, req.body?.values || req.body);
     if (!validated.ok) {
       return res.status(400).json({ error: (validated as { ok: false; error: string }).error });
     }
 
+    const allowAtt = reqTemplate ? reqTemplate.allowAttachments : mod.allowAttachments !== false;
+    const allowedKinds = reqTemplate
+      ? reqTemplate.allowedAttachmentKinds
+      : mod.allowedAttachmentKinds || ["image", "video", "file"];
+    const maxAtt = reqTemplate ? reqTemplate.maxAttachments || 10 : mod.maxAttachments || 10;
+
+    const rawAttachments = req.body?.attachments;
+    if (!allowAtt && Array.isArray(rawAttachments) && rawAttachments.length > 0) {
+      return res.status(400).json({ error: "المرفقات غير مفعلة لهذا النموذج." });
+    }
+    const parsedAttachments = sanitizeDynamicAttachmentsArray(
+      allowAtt ? rawAttachments : [],
+      allowedKinds,
+      maxAtt
+    );
+    if (!parsedAttachments.ok) {
+      return res.status(400).json({ error: (parsedAttachments as { ok: false; error: string }).error });
+    }
+
     if (!Array.isArray(db.dynamicModuleRecords)) db.dynamicModuleRecords = [];
-    const seq =
-      db.dynamicModuleRecords.filter((r) => r.moduleId === mod.id).length + 1;
+    const seq = db.dynamicModuleRecords.filter((r) => r.moduleId === mod.id).length + 1;
     const nowIso = new Date().toISOString();
     const callerRole: DynamicRole =
       caller.role === "owner" ? "owner" : caller.role === "manager" ? "manager" : "employee";
 
+    const useWorkflow = reqTemplate
+      ? Boolean(reqTemplate.enableStatusWorkflow)
+      : Boolean(mod.enableStatusWorkflow);
+
     const rec: DynamicModuleRecord = {
       id: `dynrec-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
       moduleId: mod.id,
-      code: `DYN-${String(seq).padStart(4, "0")}`,
+      code: `${reqTemplate ? "REQ" : "DYN"}-${String(seq).padStart(4, "0")}`,
+      requestTypeId: reqTemplate?.id || null,
+      requestTypeTitle: reqTemplate?.title || null,
+      requestCategory: reqTemplate?.category || null,
+      status: useWorkflow ? "new" : null,
+      attachments: parsedAttachments.items,
       values: validated.values,
       createdByUserId: caller.id,
       createdByName: caller.name,
@@ -21712,7 +24532,12 @@ app.post("/api/dynamic-modules/:moduleId/records", (req, res) => {
     saveDB(db);
     emitSyncUpdate(["dynamic_modules"], "POST", "/api/dynamic-modules/records");
 
-    res.status(201).json({ message: "تم حفظ السجل الجديد بنجاح.", record: rec });
+    res.status(201).json({
+      message: reqTemplate
+        ? `تم حفظ وإرسال "${reqTemplate.title}" بنجاح.`
+        : "تم حفظ السجل الجديد بنجاح.",
+      record: attachSignedUrlsToRecord(rec, caller.id),
+    });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "تعذر إضافة السجل." });
   }
@@ -21724,16 +24549,26 @@ app.put("/api/dynamic-modules/:moduleId/records/:recordId", (req, res) => {
     const caller = resolveActiveDynamicCaller(req, db);
     if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
 
-    const mod = (db.dynamicModules || []).find((m) => m.id === req.params.moduleId && m.enabled);
+    const mod = (db.dynamicModules || []).find(
+      (m) =>
+        m.id === req.params.moduleId &&
+        m.enabled &&
+        (caller.role === "owner" || m.published !== false)
+    );
     if (!mod) return res.status(404).json({ error: "القسم غير موجود أو معطّل." });
-    if (!isCallerAuthorizedForDynamicModule(caller, mod, "edit")) {
-      return res.status(403).json({ error: "لا تملك صلاحية تعديل السجلات في هذا القسم." });
-    }
 
     const rec = (db.dynamicModuleRecords || []).find(
       (r) => r.id === req.params.recordId && r.moduleId === mod.id
     );
     if (!rec) return res.status(404).json({ error: "السجل غير موجود." });
+
+    const reqTemplate = rec.requestTypeId
+      ? (mod.requestTypes || []).find((t) => t.id === rec.requestTypeId) || null
+      : null;
+
+    if (!isCallerAuthorizedForDynamicModule(caller, mod, "edit", reqTemplate)) {
+      return res.status(403).json({ error: "لا تملك صلاحية تعديل السجلات في هذا القسم." });
+    }
 
     if (
       caller.role === "employee" &&
@@ -21743,9 +24578,30 @@ app.put("/api/dynamic-modules/:moduleId/records/:recordId", (req, res) => {
       return res.status(403).json({ error: "لا يمكنك تعديل سجلات أنشأها مستخدم آخر." });
     }
 
-    const validated = validateAndExtractDynamicValues(mod.fields, req.body?.values || req.body);
+    const activeFields = reqTemplate ? reqTemplate.fields : mod.fields;
+    const validated = validateAndExtractDynamicValues(activeFields, req.body?.values || req.body);
     if (!validated.ok) {
       return res.status(400).json({ error: (validated as { ok: false; error: string }).error });
+    }
+
+    if (req.body?.attachments !== undefined) {
+      const allowAtt = reqTemplate ? reqTemplate.allowAttachments : mod.allowAttachments !== false;
+      const allowedKinds = reqTemplate
+        ? reqTemplate.allowedAttachmentKinds
+        : mod.allowedAttachmentKinds || ["image", "video", "file"];
+      const maxAtt = reqTemplate ? reqTemplate.maxAttachments || 10 : mod.maxAttachments || 10;
+      if (!allowAtt && Array.isArray(req.body.attachments) && req.body.attachments.length > 0) {
+        return res.status(400).json({ error: "المرفقات غير مفعلة لهذا النموذج." });
+      }
+      const parsedAttachments = sanitizeDynamicAttachmentsArray(
+        allowAtt ? req.body.attachments : [],
+        allowedKinds,
+        maxAtt
+      );
+      if (!parsedAttachments.ok) {
+        return res.status(400).json({ error: (parsedAttachments as { ok: false; error: string }).error });
+      }
+      rec.attachments = parsedAttachments.items;
     }
 
     rec.values = validated.values;
@@ -21755,9 +24611,60 @@ app.put("/api/dynamic-modules/:moduleId/records/:recordId", (req, res) => {
     saveDB(db);
     emitSyncUpdate(["dynamic_modules"], "PUT", "/api/dynamic-modules/records");
 
-    res.json({ message: "تم تحديث السجل بنجاح.", record: rec });
+    res.json({
+      message: "تم تحديث السجل بنجاح.",
+      record: attachSignedUrlsToRecord(rec, caller.id),
+    });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "تعذر تحديث السجل." });
+  }
+});
+
+app.patch("/api/dynamic-modules/:moduleId/records/:recordId/status", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveDynamicCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    const mod = (db.dynamicModules || []).find(
+      (m) =>
+        m.id === req.params.moduleId &&
+        (caller.role === "owner" || (m.enabled && m.published !== false))
+    );
+    if (!mod) return res.status(404).json({ error: "القسم غير موجود أو معطّل." });
+
+    const rec = (db.dynamicModuleRecords || []).find(
+      (r) => r.id === req.params.recordId && r.moduleId === mod.id
+    );
+    if (!rec) return res.status(404).json({ error: "السجل غير موجود." });
+
+    const reqTemplate = rec.requestTypeId
+      ? (mod.requestTypes || []).find((t) => t.id === rec.requestTypeId) || null
+      : null;
+
+    if (caller.role !== "owner" && !isCallerAuthorizedForDynamicModule(caller, mod, "status", reqTemplate)) {
+      return res.status(403).json({ error: "لا تملك صلاحية تغيير حالة أو اعتماد هذا الطلب." });
+    }
+
+    const nextStatus = String(req.body?.status || "").trim() as DynamicRequestStatus;
+    if (!VALID_REQUEST_STATUSES.includes(nextStatus)) {
+      return res.status(400).json({ error: "حالة الطلب غير صالحة." });
+    }
+
+    rec.status = nextStatus;
+    rec.statusNote = req.body?.statusNote ? String(req.body.statusNote).trim().slice(0, 500) : null;
+    rec.statusUpdatedAt = new Date().toISOString();
+    rec.statusUpdatedByName = caller.name;
+
+    saveDB(db);
+    emitSyncUpdate(["dynamic_modules"], "PATCH", "/api/dynamic-modules/records/status");
+
+    res.json({
+      message: "تم تحديث حالة الطلب بنجاح.",
+      record: attachSignedUrlsToRecord(rec, caller.id),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث حالة الطلب." });
   }
 });
 
@@ -21767,16 +24674,25 @@ app.delete("/api/dynamic-modules/:moduleId/records/:recordId", (req, res) => {
     const caller = resolveActiveDynamicCaller(req, db);
     if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
 
-    const mod = (db.dynamicModules || []).find((m) => m.id === req.params.moduleId && m.enabled);
+    const mod = (db.dynamicModules || []).find(
+      (m) =>
+        m.id === req.params.moduleId &&
+        (caller.role === "owner" || (m.enabled && m.published !== false))
+    );
     if (!mod) return res.status(404).json({ error: "القسم غير موجود أو معطّل." });
-    if (!isCallerAuthorizedForDynamicModule(caller, mod, "delete")) {
-      return res.status(403).json({ error: "لا تملك صلاحية حذف السجلات في هذا القسم." });
-    }
 
     const rec = (db.dynamicModuleRecords || []).find(
       (r) => r.id === req.params.recordId && r.moduleId === mod.id
     );
     if (!rec) return res.status(404).json({ error: "السجل غير موجود." });
+
+    const reqTemplate = rec.requestTypeId
+      ? (mod.requestTypes || []).find((t) => t.id === rec.requestTypeId) || null
+      : null;
+
+    if (caller.role !== "owner" && !isCallerAuthorizedForDynamicModule(caller, mod, "delete", reqTemplate)) {
+      return res.status(403).json({ error: "لا تملك صلاحية حذف السجلات في هذا القسم." });
+    }
 
     if (
       caller.role === "employee" &&
@@ -21786,16 +24702,1690 @@ app.delete("/api/dynamic-modules/:moduleId/records/:recordId", (req, res) => {
       return res.status(403).json({ error: "لا يمكنك حذف سجلات أنشأها مستخدم آخر." });
     }
 
+    const removedFiles: string[] = [];
+    for (const att of rec.attachments || []) {
+      if (att.fileName) removedFiles.push(att.fileName);
+    }
+    for (const val of Object.values(rec.values || {})) {
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          if (item && typeof item === "object" && (item as any).fileName) {
+            removedFiles.push((item as any).fileName);
+          }
+        }
+      }
+    }
+
     db.dynamicModuleRecords = (db.dynamicModuleRecords || []).filter(
       (r) => !(r.id === req.params.recordId && r.moduleId === mod.id)
     );
 
     saveDB(db);
+    for (const f of removedFiles) {
+      cleanupUnreferencedDynamicFile(db, f);
+    }
     emitSyncUpdate(["dynamic_modules"], "DELETE", "/api/dynamic-modules/records");
 
     res.json({ message: "تم حذف السجل بنجاح." });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "تعذر حذف السجل." });
+  }
+});
+
+// -------------------------------------------------------------
+// Employee Group Chat, Manager Supervision & Owner Management
+// -------------------------------------------------------------
+
+interface ChatWsClient {
+  ws: WebSocket;
+  userId: string;
+  role: "owner" | "manager" | "employee";
+}
+
+const chatWsClients = new Set<ChatWsClient>();
+
+interface ChatWsBroadcastOptions {
+  targetUserIds?: string[];
+  decorateGroupMessage?: { db: DatabaseSchema; message: EmployeeChatMessage };
+  decorateDmMessage?: { db: DatabaseSchema; dmMessage: EmployeePrivateMessage };
+}
+
+function getOnlineChatUserIds(): string[] {
+  const uniqueIds = new Set<string>();
+  chatWsClients.forEach((c) => {
+    if (c.ws.readyState === WebSocket.OPEN) {
+      uniqueIds.add(c.userId);
+    }
+  });
+  return Array.from(uniqueIds);
+}
+
+function getUniqueOnlineChatCount(): number {
+  return getOnlineChatUserIds().length;
+}
+
+function broadcastChatWsEvent(
+  eventType: string,
+  payload: Record<string, unknown>,
+  options?: ChatWsBroadcastOptions
+): void {
+  if (chatWsClients.size === 0) return;
+  const targetSet = options?.targetUserIds ? new Set(options.targetUserIds) : null;
+  const timestamp = new Date().toISOString();
+  const needsPerViewerDecoration = Boolean(
+    options?.decorateGroupMessage || options?.decorateDmMessage
+  );
+  const sharedSerialized = needsPerViewerDecoration
+    ? null
+    : JSON.stringify({
+        type: eventType,
+        ...payload,
+        timestamp,
+      });
+
+  chatWsClients.forEach((client) => {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      if (targetSet && !targetSet.has(client.userId)) return;
+      try {
+        if (sharedSerialized !== null) {
+          client.ws.send(sharedSerialized);
+        } else {
+          const perViewerPayload: Record<string, unknown> = { ...payload };
+          if (options?.decorateGroupMessage) {
+            perViewerPayload.message = decorateChatMessageForViewer(
+              options.decorateGroupMessage.message,
+              options.decorateGroupMessage.db,
+              client.userId
+            );
+          }
+          if (options?.decorateDmMessage) {
+            perViewerPayload.dmMessage = decorateDmMessageForViewer(
+              options.decorateDmMessage.dmMessage,
+              options.decorateDmMessage.db,
+              client.userId
+            );
+          }
+          client.ws.send(
+            JSON.stringify({
+              type: eventType,
+              ...perViewerPayload,
+              timestamp,
+            })
+          );
+        }
+      } catch {
+        chatWsClients.delete(client);
+      }
+    } else if (
+      client.ws.readyState === WebSocket.CLOSING ||
+      client.ws.readyState === WebSocket.CLOSED
+    ) {
+      chatWsClients.delete(client);
+    }
+  });
+}
+
+function createDefaultEmployeeChatSettings(): EmployeeChatSettings {
+  const now = new Date().toISOString();
+  return {
+    enabled: true,
+    isOpen: true,
+    chatTitle: "شات الموظفين",
+    supervisionNotice:
+      "تنبيه: هذه المحادثة الجماعية مخصصة للتنسيق والعمل الميداني، وجميع الرسائل والمرفقات محفوظة وتخضع لإشراف المدير.",
+    allowAttachments: true,
+    allowImages: true,
+    allowFiles: true,
+    allowManagerDelete: true,
+    allowManagerToggleOpen: true,
+    maxMessageLength: 1200,
+    maxAttachmentSizeMb: 15,
+    notifyAllEmployeesOnNewMessage: true,
+    notifyManagerOnNewMessage: true,
+    soundEnabledByDefault: true,
+    updatedAt: now,
+    updatedBy: "مالك المنظومة",
+    statusUpdatedAt: now,
+    statusUpdatedBy: "النظام الأساسي",
+  };
+}
+
+function sanitizeEmployeeChatSettings(
+  raw: unknown,
+  fallback: EmployeeChatSettings,
+  actorName?: string,
+  preserveOperationalOpenState = false
+): EmployeeChatSettings {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const maxLenRaw = Number(obj.maxMessageLength ?? fallback.maxMessageLength);
+  const maxSizeRaw = Number(obj.maxAttachmentSizeMb ?? fallback.maxAttachmentSizeMb);
+  const nextIsOpen = preserveOperationalOpenState
+    ? fallback.isOpen
+    : typeof obj.isOpen === "boolean"
+    ? obj.isOpen
+    : fallback.isOpen;
+
+  return {
+    enabled: typeof obj.enabled === "boolean" ? obj.enabled : fallback.enabled,
+    isOpen: nextIsOpen,
+    chatTitle:
+      String(obj.chatTitle || fallback.chatTitle || "شات الموظفين").trim().slice(0, 80) ||
+      "شات الموظفين",
+    supervisionNotice:
+      String(obj.supervisionNotice ?? fallback.supervisionNotice)
+        .trim()
+        .slice(0, 320) ||
+      "تنبيه: جميع الرسائل محفوظة وتخضع لإشراف المدير.",
+    allowAttachments:
+      typeof obj.allowAttachments === "boolean"
+        ? obj.allowAttachments
+        : fallback.allowAttachments,
+    allowImages:
+      typeof obj.allowImages === "boolean" ? obj.allowImages : fallback.allowImages,
+    allowFiles:
+      typeof obj.allowFiles === "boolean" ? obj.allowFiles : fallback.allowFiles,
+    allowManagerDelete:
+      typeof obj.allowManagerDelete === "boolean"
+        ? obj.allowManagerDelete
+        : fallback.allowManagerDelete,
+    allowManagerToggleOpen:
+      typeof obj.allowManagerToggleOpen === "boolean"
+        ? obj.allowManagerToggleOpen
+        : fallback.allowManagerToggleOpen,
+    maxMessageLength: Number.isFinite(maxLenRaw)
+      ? Math.min(4000, Math.max(100, Math.round(maxLenRaw)))
+      : 1200,
+    maxAttachmentSizeMb: Number.isFinite(maxSizeRaw)
+      ? Math.min(40, Math.max(2, Math.round(maxSizeRaw)))
+      : 15,
+    notifyAllEmployeesOnNewMessage:
+      typeof obj.notifyAllEmployeesOnNewMessage === "boolean"
+        ? obj.notifyAllEmployeesOnNewMessage
+        : fallback.notifyAllEmployeesOnNewMessage,
+    notifyManagerOnNewMessage:
+      typeof obj.notifyManagerOnNewMessage === "boolean"
+        ? obj.notifyManagerOnNewMessage
+        : fallback.notifyManagerOnNewMessage,
+    soundEnabledByDefault:
+      typeof obj.soundEnabledByDefault === "boolean"
+        ? obj.soundEnabledByDefault
+        : fallback.soundEnabledByDefault,
+    updatedAt: new Date().toISOString(),
+    updatedBy: actorName || fallback.updatedBy,
+    statusUpdatedAt: fallback.statusUpdatedAt,
+    statusUpdatedBy: fallback.statusUpdatedBy,
+  };
+}
+
+function getSafeEmployeeChatConfigState(db: DatabaseSchema): EmployeeChatOwnerConfigState {
+  const def = createDefaultEmployeeChatSettings();
+  const existing = db.employeeChatConfig;
+  if (!existing || typeof existing !== "object" || !existing.published) {
+    return {
+      draft: { ...def },
+      published: { ...def },
+      hasUnpublishedDraft: false,
+      publishedVersionNumber: 1,
+      lastSavedAt: def.updatedAt,
+      lastPublishedAt: def.updatedAt,
+      lastPublishedBy: "النظام الأساسي",
+      history: [],
+    };
+  }
+  const published = sanitizeEmployeeChatSettings(existing.published, def, existing.published.updatedBy);
+  const draft = sanitizeEmployeeChatSettings(existing.draft || published, published, existing.draft?.updatedBy);
+  return {
+    draft,
+    published,
+    hasUnpublishedDraft: Boolean(existing.hasUnpublishedDraft),
+    publishedVersionNumber: Number(existing.publishedVersionNumber || 1),
+    lastSavedAt: existing.lastSavedAt || published.updatedAt,
+    lastPublishedAt: existing.lastPublishedAt || published.updatedAt,
+    lastPublishedBy: existing.lastPublishedBy || "النظام الأساسي",
+    history: Array.isArray(existing.history) ? existing.history : [],
+  };
+}
+
+function getOrCreateUserChatPreference(
+  db: DatabaseSchema,
+  userId: string
+): EmployeeChatUserPreference {
+  const existing = db.employeeChatPreferences?.[userId];
+  if (existing) {
+    return {
+      userId,
+      muted: Boolean(existing.muted),
+      lastReadAt: existing.lastReadAt || "1970-01-01T00:00:00.000Z",
+      lastReadMessageId: existing.lastReadMessageId || null,
+      updatedAt: existing.updatedAt || new Date().toISOString(),
+    };
+  }
+  return {
+    userId,
+    muted: false,
+    lastReadAt: "1970-01-01T00:00:00.000Z",
+    lastReadMessageId: null,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function computeChatUnreadCount(
+  db: DatabaseSchema,
+  userId: string
+): number {
+  const pref = getOrCreateUserChatPreference(db, userId);
+  const lastReadMs = Date.parse(pref.lastReadAt || "1970-01-01T00:00:00.000Z") || 0;
+  return (db.employeeChatMessages || []).filter((m) => {
+    if (m.senderUserId === userId) return false;
+    const msgMs = Date.parse(m.createdAt || "") || 0;
+    return msgMs > lastReadMs;
+  }).length;
+}
+
+function buildDmThreadKey(userA: string, userB: string): string {
+  return [String(userA || ""), String(userB || "")].sort().join("__");
+}
+
+function computePrivateUnreadByPeer(
+  db: DatabaseSchema,
+  userId: string
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  const readByPeer = db.employeePrivateReadState?.[userId] || {};
+  for (const m of db.employeePrivateMessages || []) {
+    if (m.recipientUserId !== userId) continue;
+    if (m.readAt) continue;
+    const peerLastReadMs = Date.parse(readByPeer[m.senderUserId] || "1970-01-01T00:00:00.000Z") || 0;
+    const msgMs = Date.parse(m.createdAt || "") || 0;
+    if (msgMs > peerLastReadMs) {
+      counts.set(m.senderUserId, (counts.get(m.senderUserId) || 0) + 1);
+    }
+  }
+  return counts;
+}
+
+function computePrivateUnreadCountForUser(db: DatabaseSchema, userId: string): number {
+  let total = 0;
+  computePrivateUnreadByPeer(db, userId).forEach((n) => {
+    total += n;
+  });
+  return total;
+}
+
+const SAFE_CHAT_FILENAME_REGEX = /^chatfile-\d+-[a-f0-9]+\.[a-z0-9]{1,8}$/i;
+
+const CHAT_ALLOWED_MIME_BY_EXT: Record<string, { mime: string; kind: "image" | "file" }> = {
+  ".jpg": { mime: "image/jpeg", kind: "image" },
+  ".jpeg": { mime: "image/jpeg", kind: "image" },
+  ".png": { mime: "image/png", kind: "image" },
+  ".webp": { mime: "image/webp", kind: "image" },
+  ".gif": { mime: "image/gif", kind: "image" },
+  ".heic": { mime: "image/heic", kind: "image" },
+  ".pdf": { mime: "application/pdf", kind: "file" },
+  ".doc": { mime: "application/msword", kind: "file" },
+  ".docx": { mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", kind: "file" },
+  ".xls": { mime: "application/vnd.ms-excel", kind: "file" },
+  ".xlsx": { mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", kind: "file" },
+  ".ppt": { mime: "application/vnd.ms-powerpoint", kind: "file" },
+  ".pptx": { mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", kind: "file" },
+  ".txt": { mime: "text/plain; charset=utf-8", kind: "file" },
+  ".csv": { mime: "text/csv; charset=utf-8", kind: "file" },
+  ".zip": { mime: "application/zip", kind: "file" },
+};
+
+function ensureChatUploadsDir(): void {
+  if (!fs.existsSync(CHAT_UPLOADS_DIR)) {
+    fs.mkdirSync(CHAT_UPLOADS_DIR, { recursive: true });
+  }
+}
+
+function signChatMediaUrl(fileName: string, userId: string): string {
+  const safeName = path.basename(fileName);
+  const exp = Date.now() + 12 * 60 * 60 * 1000;
+  const payload = `chat:${safeName}:${userId}:${exp}`;
+  const sig = crypto.createHmac("sha256", getOwnerHmacSecret()).update(payload).digest("base64url");
+  return `/api/employee-chat/files/${encodeURIComponent(safeName)}?uid=${encodeURIComponent(
+    userId
+  )}&exp=${exp}&sig=${sig}`;
+}
+
+function verifyChatMediaQuery(req: express.Request, db: DatabaseSchema, fileName: string): boolean {
+  const uid = String(req.query.uid || "").trim();
+  const exp = Number(req.query.exp || 0);
+  const sig = String(req.query.sig || "").trim();
+  if (!uid || !exp || !sig || Date.now() > exp) return false;
+  const user = db.users.find((u) => u.id === uid && !u.isArchived && u.status === "active");
+  if (!user) return false;
+  const expected = crypto
+    .createHmac("sha256", getOwnerHmacSecret())
+    .update(`chat:${path.basename(fileName)}:${uid}:${exp}`)
+    .digest("base64url");
+  const a = Buffer.from(sig, "utf-8");
+  const b = Buffer.from(expected, "utf-8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function decorateChatMessageForViewer(
+  msg: EmployeeChatMessage,
+  db: DatabaseSchema,
+  viewerUserId: string
+): EmployeeChatMessage {
+  const sender = (db.users || []).find((u) => u.id === msg.senderUserId);
+  return {
+    ...msg,
+    senderAvatarUrl: msg.senderAvatarUrl || sender?.avatarUrl || null,
+    attachments: (msg.attachments || []).map((att) => ({
+      ...att,
+      signedUrl: signChatMediaUrl(att.fileName, viewerUserId),
+    })),
+  };
+}
+
+function decorateDmMessageForViewer(
+  dm: EmployeePrivateMessage,
+  db: DatabaseSchema,
+  viewerUserId: string
+): EmployeePrivateMessage {
+  const sender = (db.users || []).find((u) => u.id === dm.senderUserId);
+  return {
+    ...dm,
+    senderAvatarUrl: dm.senderAvatarUrl || sender?.avatarUrl || null,
+    attachments: (dm.attachments || []).map((att) => ({
+      ...att,
+      signedUrl: signChatMediaUrl(att.fileName, viewerUserId),
+    })),
+  };
+}
+
+function resolveActiveChatCaller(req: express.Request, db: DatabaseSchema): User | null {
+  const userId = String(req.headers["x-user-id"] || req.query.userId || "").trim();
+  if (!userId) return null;
+  const found = (db.users || []).find(
+    (u) => u.id === userId && u.status === "active" && !u.isArchived
+  );
+  return found || null;
+}
+
+async function sendChatPushToSubscribers(
+  db: DatabaseSchema,
+  message: EmployeeChatMessage,
+  config: EmployeeChatSettings
+): Promise<void> {
+  if (!config.enabled || !config.isOpen) return;
+  if (db.settings?.notificationsEnabled === false) return;
+  const subs = db.pushSubscriptions || [];
+  if (subs.length === 0) return;
+
+  const usersById = new Map((db.users || []).map((u) => [u.id, u]));
+  const prefs = db.employeeChatPreferences || {};
+
+  const targetSubs = subs.filter((sub) => {
+    if (sub.userId === message.senderUserId) return false;
+    const u = usersById.get(sub.userId);
+    if (!u || u.status !== "active" || u.isArchived) return false;
+    if (u.role === "owner") return false;
+    if (u.role === "employee" && !config.notifyAllEmployeesOnNewMessage) return false;
+    if (u.role === "manager" && !config.notifyManagerOnNewMessage) return false;
+    if (prefs[u.id]?.muted === true) return false;
+    return true;
+  });
+
+  if (targetSubs.length === 0) return;
+
+  const snippet =
+    message.text.trim() ||
+    (message.attachments.some((a) => a.kind === "image")
+      ? "📷 أرسل صورة جديدة"
+      : "📎 أرسل ملفاً مرفقاً");
+
+  const payload = JSON.stringify({
+    title: `${config.chatTitle || "شات الموظفين"} • ${message.senderName}`,
+    body: snippet.length > 140 ? `${snippet.slice(0, 137)}...` : snippet,
+    icon: "/pwa-192x192.png",
+    badge: "/pwa-192x192.png",
+    tag: "raseen-employee-chat",
+    url: "/?tab=employee_chat",
+    data: {
+      type: "employee_chat",
+      tab: "employee_chat",
+      messageId: message.id,
+      senderUserId: message.senderUserId,
+      senderName: message.senderName,
+    },
+  });
+
+  const invalidEndpoints = new Set<string>();
+  const results = await Promise.allSettled(
+    targetSubs.map((sub) =>
+      webpush.sendNotification(
+        { endpoint: sub.endpoint, keys: sub.keys },
+        payload,
+        { TTL: 86400, urgency: "high" }
+      )
+    )
+  );
+  results.forEach((result, idx) => {
+    if (result.status === "rejected") {
+      const err: any = result.reason;
+      if (err?.statusCode === 404 || err?.statusCode === 410) {
+        invalidEndpoints.add(targetSubs[idx].endpoint);
+      }
+    }
+  });
+
+  if (invalidEndpoints.size > 0) {
+    const freshDb = loadDB();
+    freshDb.pushSubscriptions = (freshDb.pushSubscriptions || []).filter(
+      (s) => !invalidEndpoints.has(s.endpoint)
+    );
+    saveDB(freshDb);
+  }
+}
+
+async function sendPrivateChatPush(
+  db: DatabaseSchema,
+  dmMessage: EmployeePrivateMessage,
+  config: EmployeeChatSettings
+): Promise<void> {
+  if (!config.enabled) return;
+  if (db.settings?.notificationsEnabled === false) return;
+  const subs = db.pushSubscriptions || [];
+  if (subs.length === 0) return;
+
+  const recipient = (db.users || []).find(
+    (u) =>
+      u.id === dmMessage.recipientUserId &&
+      u.status === "active" &&
+      !u.isArchived &&
+      u.role !== "owner"
+  );
+  if (!recipient) return;
+
+  const prefs = db.employeeChatPreferences || {};
+  if (prefs[recipient.id]?.muted === true) return;
+
+  const targetSubs = subs.filter((sub) => sub.userId === recipient.id);
+  if (targetSubs.length === 0) return;
+
+  const snippet =
+    dmMessage.text.trim() ||
+    (dmMessage.attachments.some((a) => a.kind === "image")
+      ? "📷 أرسل لك صورة خاصة"
+      : "📎 أرسل لك ملفاً مرفقاً");
+
+  const payload = JSON.stringify({
+    title: `رسالة خاصة • ${dmMessage.senderName}`,
+    body: snippet.length > 140 ? `${snippet.slice(0, 137)}...` : snippet,
+    icon: "/pwa-192x192.png",
+    badge: "/pwa-192x192.png",
+    tag: `raseen-dm-${dmMessage.senderUserId}`,
+    url: `/?tab=employee_chat&dmPeerId=${encodeURIComponent(dmMessage.senderUserId)}`,
+    data: {
+      type: "employee_private_chat",
+      tab: "employee_chat",
+      dmPeerId: dmMessage.senderUserId,
+      messageId: dmMessage.id,
+      senderUserId: dmMessage.senderUserId,
+      senderName: dmMessage.senderName,
+    },
+  });
+
+  const invalidEndpoints = new Set<string>();
+  const results = await Promise.allSettled(
+    targetSubs.map((sub) =>
+      webpush.sendNotification(
+        { endpoint: sub.endpoint, keys: sub.keys },
+        payload,
+        { TTL: 86400, urgency: "high" }
+      )
+    )
+  );
+  results.forEach((result, idx) => {
+    if (result.status === "rejected") {
+      const err: any = result.reason;
+      if (err?.statusCode === 404 || err?.statusCode === 410) {
+        invalidEndpoints.add(targetSubs[idx].endpoint);
+      }
+    }
+  });
+
+  if (invalidEndpoints.size > 0) {
+    const freshDb = loadDB();
+    freshDb.pushSubscriptions = (freshDb.pushSubscriptions || []).filter(
+      (s) => !invalidEndpoints.has(s.endpoint)
+    );
+    saveDB(freshDb);
+  }
+}
+
+// Owner-only: fetch Employee Chat configuration state & live metrics
+app.get("/api/owner/employee-chat", (req, res) => {
+  const db = loadDB();
+  const auth = authenticateOwnerRequest(req, db);
+  if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+  const chatState = getSafeEmployeeChatConfigState(db);
+  const messages = db.employeeChatMessages || [];
+  const activeEmployeesCount = (db.users || []).filter(
+    (u) => u.role === "employee" && u.status === "active" && !u.isArchived
+  ).length;
+  const activeManagersCount = (db.users || []).filter(
+    (u) => u.role === "manager" && u.status === "active" && !u.isArchived
+  ).length;
+
+  res.json({
+    chatState,
+    stats: {
+      totalMessages: messages.length,
+      attachmentsCount: messages.reduce((acc, m) => acc + (m.attachments?.length || 0), 0),
+      activeEmployeesCount,
+      activeManagersCount,
+      onlineCount: getUniqueOnlineChatCount(),
+      lastMessageAt: messages.length > 0 ? messages[messages.length - 1].createdAt : null,
+    },
+  });
+});
+
+// Owner-only: save draft of Employee Chat settings (for live preview before publishing)
+app.post("/api/owner/employee-chat/draft", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const current = getSafeEmployeeChatConfigState(db);
+    const incoming = req.body?.settings || req.body;
+    const nextDraft = sanitizeEmployeeChatSettings(incoming, current.draft, auth.owner.name);
+    const nowIso = new Date().toISOString();
+
+    const nextState: EmployeeChatOwnerConfigState = {
+      ...current,
+      draft: nextDraft,
+      hasUnpublishedDraft: true,
+      lastSavedAt: nowIso,
+    };
+    db.employeeChatConfig = nextState;
+
+    appendOwnerSecurityLog(db, {
+      actionType: "employee_chat_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: "حفظ مسودة إعدادات وصلاحيات شات الموظفين للمعاينة قبل النشر.",
+      severity: "info",
+    });
+
+    saveDB(db);
+    res.json({
+      message: "تم حفظ مسودة إعدادات شات الموظفين للمعاينة.",
+      chatState: nextState,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ مسودة شات الموظفين." });
+  }
+});
+
+// Owner-only: approve & publish Employee Chat settings to Employee & Manager apps
+app.post("/api/owner/employee-chat/publish", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const current = getSafeEmployeeChatConfigState(db);
+    const incoming = req.body?.settings || current.draft;
+    const published = sanitizeEmployeeChatSettings(incoming, current.draft, auth.owner.name);
+    const note = String(req.body?.note || "").trim().slice(0, 200);
+    const nowIso = new Date().toISOString();
+
+    const snap: EmployeeChatHistorySnapshot = {
+      id: `echat-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      label: `الإصدار #${current.publishedVersionNumber}`,
+      note: note || `نسخة تلقائية قبل نشر التحديث #${current.publishedVersionNumber + 1}`,
+      settings: JSON.parse(JSON.stringify(current.published)),
+      publishedAt: current.lastPublishedAt || current.published.updatedAt || nowIso,
+      publishedByUserId: auth.owner.id,
+      publishedByName: current.lastPublishedBy || auth.owner.name,
+    };
+
+    const nextVersion = (current.publishedVersionNumber || 1) + 1;
+    const nextState: EmployeeChatOwnerConfigState = {
+      draft: JSON.parse(JSON.stringify(published)),
+      published,
+      hasUnpublishedDraft: false,
+      publishedVersionNumber: nextVersion,
+      lastSavedAt: nowIso,
+      lastPublishedAt: nowIso,
+      lastPublishedBy: auth.owner.name,
+      history: [snap, ...(current.history || [])].slice(0, 20),
+    };
+    db.employeeChatConfig = nextState;
+
+    appendOwnerChangeLog(db, {
+      title: `نشر إعدادات شات الموظفين (الإصدار #${nextVersion})`,
+      category: "feature",
+      description: `${published.enabled ? "تفعيل" : "تعطيل"} شات الموظفين (${published.chatTitle}) — الحالة التشغيلية: ${published.isOpen ? "مفتوح للمشاركة" : "مغلق للقراءة فقط"}.`,
+      affectedModules: ["إدارة شات الموظفين", "تطبيق الموظفين", "employee_chat"],
+      versionTag: (db.appVersions || []).find((v) => v.status === "active")?.version || null,
+      executedByUserId: auth.owner.id,
+      executedByName: auth.owner.name,
+      source: "auto_system",
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "employee_chat_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `اعتماد ونشر إعدادات شات الموظفين (#${nextVersion}) — التفعيل: ${published.enabled ? "مفعّل" : "معطّل"}.`,
+      severity: "success",
+    });
+
+    saveDB(db);
+    broadcastChatWsEvent("chat:config_updated", { config: published });
+    res.locals.__syncEmitted = true;
+    emitSyncUpdate(["employee_chat", "settings"], "POST", req.path);
+
+    res.json({
+      message: published.enabled
+        ? "تم اعتماد ونشر إعدادات شات الموظفين وتفعيلها فوراً."
+        : "تم تعطيل شات الموظفين وإخفاؤه من تطبيق الموظفين فوراً.",
+      chatState: nextState,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر اعتماد ونشر إعدادات شات الموظفين." });
+  }
+});
+
+// Owner-only: rollback Employee Chat settings to previous snapshot
+app.post("/api/owner/employee-chat/rollback", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const current = getSafeEmployeeChatConfigState(db);
+    if (!current.history || current.history.length === 0) {
+      return res.status(400).json({ error: "لا توجد نسخة سابقة محفوظة لإعدادات الشات." });
+    }
+    const requestedId = String(req.body?.snapshotId || "").trim();
+    const targetSnap = requestedId
+      ? current.history.find((h) => h.id === requestedId)
+      : current.history[0];
+    if (!targetSnap) {
+      return res.status(404).json({ error: "النسخة المحددة غير موجودة." });
+    }
+
+    const nowIso = new Date().toISOString();
+    const backupSnap: EmployeeChatHistorySnapshot = {
+      id: `echat-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      label: `الإصدار #${current.publishedVersionNumber} (قبل الاستعادة)`,
+      settings: JSON.parse(JSON.stringify(current.published)),
+      publishedAt: current.lastPublishedAt || nowIso,
+      publishedByUserId: auth.owner.id,
+      publishedByName: current.lastPublishedBy || auth.owner.name,
+      isRollbackSnapshot: true,
+    };
+
+    const restored = sanitizeEmployeeChatSettings(
+      targetSnap.settings,
+      createDefaultEmployeeChatSettings(),
+      auth.owner.name
+    );
+    const nextVersion = (current.publishedVersionNumber || 1) + 1;
+    const nextState: EmployeeChatOwnerConfigState = {
+      draft: JSON.parse(JSON.stringify(restored)),
+      published: restored,
+      hasUnpublishedDraft: false,
+      publishedVersionNumber: nextVersion,
+      lastSavedAt: nowIso,
+      lastPublishedAt: nowIso,
+      lastPublishedBy: auth.owner.name,
+      history: [backupSnap, ...current.history.filter((h) => h.id !== targetSnap.id)].slice(0, 20),
+    };
+    db.employeeChatConfig = nextState;
+
+    saveDB(db);
+    broadcastChatWsEvent("chat:config_updated", { config: restored });
+    res.locals.__syncEmitted = true;
+    emitSyncUpdate(["employee_chat", "settings"], "POST", req.path);
+
+    res.json({
+      message: `تمت استعادة إعدادات شات الموظفين (${targetSnap.label}).`,
+      chatState: nextState,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر استعادة إعدادات الشات السابقة." });
+  }
+});
+
+// Runtime: lightweight summary & unread counter for icons/badges (Group + Private 1-to-1)
+app.get("/api/employee-chat/summary", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveChatCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    const config = getSafeEmployeeChatConfigState(db).published;
+    const pref = getOrCreateUserChatPreference(db, caller.id);
+    const messages = db.employeeChatMessages || [];
+    const lastMsg = messages.length > 0 ? messages[messages.length - 1] : null;
+    const unreadCount = config.enabled ? computeChatUnreadCount(db, caller.id) : 0;
+    const privateUnreadCount = config.enabled ? computePrivateUnreadCountForUser(db, caller.id) : 0;
+
+    res.json({
+      enabled: config.enabled,
+      isOpen: config.isOpen,
+      chatTitle: config.chatTitle,
+      supervisionNotice: config.supervisionNotice,
+      unreadCount,
+      privateUnreadCount,
+      totalUnreadCount: unreadCount + privateUnreadCount,
+      totalMessages: messages.length,
+      onlineCount: getUniqueOnlineChatCount(),
+      muted: pref.muted,
+      soundEnabledByDefault: config.soundEnabledByDefault,
+      lastMessage: lastMsg
+        ? {
+            id: lastMsg.id,
+            senderName: lastMsg.senderName,
+            text: lastMsg.text,
+            hasAttachments: Boolean(lastMsg.attachments && lastMsg.attachments.length > 0),
+            createdAt: lastMsg.createdAt,
+          }
+        : null,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر جلب ملخص شات الموظفين." });
+  }
+});
+
+// Runtime: full chat state & persisted messages for authorized participants
+app.get("/api/employee-chat/state", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveChatCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+    if (caller.role !== "employee" && caller.role !== "manager" && caller.role !== "owner") {
+      return res.status(403).json({ error: "غير مصرح بدخول شات الموظفين." });
+    }
+
+    const config = getSafeEmployeeChatConfigState(db).published;
+    if (!config.enabled && caller.role !== "owner") {
+      return res.status(403).json({
+        error: "تم تعطيل خاصية شات الموظفين حالياً من مركز المالك.",
+        disabledByOwner: true,
+      });
+    }
+
+    const markRead = String(req.query.markRead || "") === "true";
+    const messages = (db.employeeChatMessages || []).map((m) =>
+      decorateChatMessageForViewer(m, db, caller.id)
+    );
+    const pref = getOrCreateUserChatPreference(db, caller.id);
+    if (markRead) {
+      const nowIso = new Date().toISOString();
+      if (!db.employeeChatPreferences) db.employeeChatPreferences = {};
+      const latestMsg = messages.length > 0 ? messages[messages.length - 1] : null;
+      db.employeeChatPreferences[caller.id] = {
+        ...pref,
+        lastReadAt: latestMsg && latestMsg.createdAt > nowIso ? latestMsg.createdAt : nowIso,
+        lastReadMessageId: latestMsg?.id || pref.lastReadMessageId || null,
+        updatedAt: nowIso,
+      };
+      saveDB(db);
+    }
+
+    const unreadCount = markRead ? 0 : computeChatUnreadCount(db, caller.id);
+    const participantsCount = (db.users || []).filter(
+      (u) => (u.role === "employee" || u.role === "manager") && u.status === "active" && !u.isArchived
+    ).length;
+
+    res.json({
+      config,
+      messages,
+      unreadCount,
+      myPreference: getOrCreateUserChatPreference(db, caller.id),
+      onlineCount: getUniqueOnlineChatCount(),
+      participantsCount,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل محادثات الموظفين." });
+  }
+});
+
+// Runtime: upload image or file attachment for Employee Chat
+app.post(
+  "/api/employee-chat/upload",
+  express.raw({ limit: "45mb", type: () => true }),
+  async (req, res) => {
+    try {
+      const db = loadDB();
+      const caller = resolveActiveChatCaller(req, db);
+      if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+      if (caller.role !== "employee" && caller.role !== "manager" && caller.role !== "owner") {
+        return res.status(403).json({ error: "غير مصرح برفع مرفقات الشات." });
+      }
+
+      const scope = String(req.headers["x-chat-scope"] || req.query.scope || "group").trim();
+      const config = getSafeEmployeeChatConfigState(db).published;
+      if (!config.enabled) {
+        return res.status(403).json({ error: "خاصية شات الموظفين معطلة حالياً من مركز المالك." });
+      }
+      if (scope !== "private" && !config.isOpen) {
+        return res.status(403).json({ error: "الشات الجماعي مغلق حالياً من قِبل المدير — متاح للقراءة فقط." });
+      }
+      if (!config.allowAttachments) {
+        return res.status(403).json({ error: "إرفاق الصور والملفات معطّل حسب إعدادات الشات." });
+      }
+
+      let originalName = "chat-file";
+      let mimeType = "";
+      let fileBuffer: Buffer | null = null;
+
+      if (Buffer.isBuffer(req.body)) {
+        fileBuffer = req.body;
+        const headerName = String(req.headers["x-file-name"] || req.query.fileName || "chat-file");
+        try {
+          originalName = decodeURIComponent(headerName);
+        } catch {
+          originalName = headerName;
+        }
+        mimeType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+      } else if (req.body && typeof req.body === "object" && typeof req.body.dataUrl === "string") {
+        originalName = String(req.body.fileName || "chat-file");
+        const m = req.body.dataUrl.match(/^data:([^;]+);base64,(.+)$/i);
+        if (!m) {
+          return res.status(400).json({ error: "صيغة بيانات الملف غير صالحة." });
+        }
+        mimeType = String(req.body.mimeType || m[1] || "").toLowerCase();
+        fileBuffer = Buffer.from(m[2], "base64");
+      } else {
+        return res.status(400).json({ error: "لم يتم استلام بيانات الملف." });
+      }
+
+      if (!fileBuffer || fileBuffer.length === 0) {
+        return res.status(400).json({ error: "الملف المرفوع فارغ." });
+      }
+      const maxBytes = (config.maxAttachmentSizeMb || 15) * 1024 * 1024;
+      if (fileBuffer.length > maxBytes) {
+        return res.status(413).json({
+          error: `حجم الملف يتجاوز الحد الأقصى المسموح (${config.maxAttachmentSizeMb || 15} ميجابايت).`,
+        });
+      }
+
+      let ext = path.extname(originalName).toLowerCase();
+      if (!ext && mimeType) {
+        const matched = Object.entries(CHAT_ALLOWED_MIME_BY_EXT).find(
+          ([, info]) => info.mime.split(";")[0] === mimeType
+        );
+        if (matched) ext = matched[0];
+        else if (mimeType.startsWith("image/")) ext = ".jpg";
+      }
+
+      const extInfo = CHAT_ALLOWED_MIME_BY_EXT[ext];
+      if (!extInfo) {
+        return res.status(400).json({
+          error: `صيغة الملف (${ext || mimeType || "غير معروف"}) غير مدعومة في الشات.`,
+        });
+      }
+      if (extInfo.kind === "image" && !config.allowImages) {
+        return res.status(403).json({ error: "إرسال الصور معطّل حالياً في إعدادات الشات." });
+      }
+      if (extInfo.kind === "file" && !config.allowFiles) {
+        return res.status(403).json({ error: "إرسال الملفات والمستندات معطّل حالياً في إعدادات الشات." });
+      }
+
+      const resolvedMime = mimeType || extInfo.mime;
+      if (resolvedMime === "image/svg+xml" || resolvedMime === "text/html") {
+        return res.status(400).json({ error: "صيغة الملف غير مسموحة لأسباب أمنية." });
+      }
+
+      ensureChatUploadsDir();
+      const storedFileName = `chatfile-${Date.now()}-${crypto.randomBytes(4).toString("hex")}${ext}`;
+      await fs.promises.writeFile(path.resolve(CHAT_UPLOADS_DIR, storedFileName), fileBuffer);
+
+      const attachment: EmployeeChatAttachment = {
+        id: `catt-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+        fileName: storedFileName,
+        originalName: path.basename(originalName).slice(0, 180),
+        mimeType: resolvedMime,
+        sizeBytes: fileBuffer.length,
+        kind: extInfo.kind,
+        url: `/api/employee-chat/files/${encodeURIComponent(storedFileName)}`,
+        signedUrl: signChatMediaUrl(storedFileName, caller.id),
+      };
+
+      res.status(201).json({ message: "تم رفع المرفق بنجاح.", attachment });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "تعذر رفع مرفق الشات." });
+    }
+  }
+);
+
+// Serve Chat uploaded image/file securely (HMAC signed or active caller)
+app.get("/api/employee-chat/files/:fileName", (req, res) => {
+  try {
+    const db = loadDB();
+    const safeName = path.basename(String(req.params.fileName || ""));
+    if (!SAFE_CHAT_FILENAME_REGEX.test(safeName)) {
+      return res.status(400).json({ error: "اسم الملف غير صالح." });
+    }
+    const caller = resolveActiveChatCaller(req, db);
+    const sigValid = verifyChatMediaQuery(req, db, safeName);
+    if (!caller && !sigValid) {
+      return res.status(401).json({ error: "غير مصرح بالوصول إلى مرفقات الشات." });
+    }
+
+    const diskPath = path.resolve(CHAT_UPLOADS_DIR, safeName);
+    if (!fs.existsSync(diskPath)) {
+      return res.status(404).json({ error: "الملف غير موجود." });
+    }
+
+    const ext = path.extname(safeName).toLowerCase();
+    const extInfo = CHAT_ALLOWED_MIME_BY_EXT[ext];
+    const mime = extInfo?.mime || "application/octet-stream";
+    const stat = fs.statSync(diskPath);
+
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Content-Length", String(stat.size));
+    if (extInfo?.kind === "file" && ext !== ".pdf") {
+      res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+    }
+    fs.createReadStream(diskPath).pipe(res);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر عرض مرفق الشات." });
+  }
+});
+
+// Runtime: send new message in Employee Group Chat (persisted + WS broadcast + Background Web Push)
+app.post("/api/employee-chat/messages", async (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveChatCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+    if (caller.role !== "employee" && caller.role !== "manager" && caller.role !== "owner") {
+      return res.status(403).json({ error: "غير مصرح بالمشاركة في شات الموظفين." });
+    }
+
+    const config = getSafeEmployeeChatConfigState(db).published;
+    if (!config.enabled) {
+      return res.status(403).json({ error: "خاصية شات الموظفين معطلة حالياً من مركز المالك." });
+    }
+    if (!config.isOpen) {
+      return res.status(403).json({
+        error: "الشات مغلق حالياً من قِبل المدير — متاح للقراءة فقط ولا يمكن إرسال رسائل جديدة.",
+      });
+    }
+
+    const text = String(req.body?.text || "").trim().slice(0, config.maxMessageLength || 1200);
+    const rawAttachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
+    const attachments: EmployeeChatAttachment[] = [];
+
+    for (const item of rawAttachments.slice(0, 6)) {
+      if (!item || typeof item !== "object") continue;
+      const fileName = path.basename(String(item.fileName || ""));
+      if (!SAFE_CHAT_FILENAME_REGEX.test(fileName)) continue;
+      const kind = item.kind === "image" ? "image" : "file";
+      if (!config.allowAttachments) {
+        return res.status(403).json({ error: "المرفقات معطلة من إعدادات الشات." });
+      }
+      if (kind === "image" && !config.allowImages) {
+        return res.status(403).json({ error: "إرسال الصور معطّل حالياً." });
+      }
+      if (kind === "file" && !config.allowFiles) {
+        return res.status(403).json({ error: "إرسال الملفات معطّل حالياً." });
+      }
+      attachments.push({
+        id: String(item.id || `catt-${Date.now()}`),
+        fileName,
+        originalName: String(item.originalName || fileName).slice(0, 180),
+        mimeType: String(item.mimeType || "application/octet-stream").slice(0, 120),
+        sizeBytes: Math.max(0, Number(item.sizeBytes || 0)),
+        kind,
+        url: `/api/employee-chat/files/${encodeURIComponent(fileName)}`,
+      });
+    }
+
+    if (!text && attachments.length === 0) {
+      return res.status(400).json({ error: "يرجى كتابة رسالة أو إرفاق صورة/ملف." });
+    }
+
+    const nowIso = new Date().toISOString();
+    const message: EmployeeChatMessage = {
+      id: `cmsg-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+      roomId: "employees_group",
+      senderUserId: caller.id,
+      senderName: caller.name,
+      senderEmployeeId: caller.employeeId,
+      senderRole: caller.role,
+      senderTitle: caller.title,
+      senderAvatarUrl: caller.avatarUrl || null,
+      text,
+      attachments,
+      createdAt: nowIso,
+    };
+
+    if (!Array.isArray(db.employeeChatMessages)) db.employeeChatMessages = [];
+    db.employeeChatMessages.push(message);
+    if (db.employeeChatMessages.length > 2000) {
+      db.employeeChatMessages = db.employeeChatMessages.slice(-2000);
+    }
+
+    if (!db.employeeChatPreferences) db.employeeChatPreferences = {};
+    const existingPref = getOrCreateUserChatPreference(db, caller.id);
+    db.employeeChatPreferences[caller.id] = {
+      ...existingPref,
+      lastReadAt: nowIso,
+      lastReadMessageId: message.id,
+      updatedAt: nowIso,
+    };
+
+    saveDB(db);
+
+    const decoratedForSender = decorateChatMessageForViewer(message, db, caller.id);
+
+    // Real-time WebSocket broadcast to connected sessions with per-viewer signed attachment URLs
+    res.locals.__syncEmitted = true;
+    broadcastChatWsEvent(
+      "chat:message_created",
+      {
+        message,
+        notifyUsers: Boolean(config.isOpen && config.enabled),
+      },
+      { decorateGroupMessage: { db, message } }
+    );
+
+    // Background / Lock-screen Mobile Push Notification (only when chat is OPEN)
+    if (config.isOpen && config.enabled) {
+      sendChatPushToSubscribers(db, message, config).catch((err) =>
+        console.error("[EmployeeChat Push Error]:", err)
+      );
+    }
+
+    res.status(201).json({
+      message: "تم إرسال الرسالة بنجاح.",
+      chatMessage: decoratedForSender,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إرسال الرسالة." });
+  }
+});
+
+// Manager-only (or Owner): delete a violating message from Employee Group Chat
+app.delete("/api/employee-chat/messages/:id", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveChatCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    const config = getSafeEmployeeChatConfigState(db).published;
+    if (caller.role !== "manager" && caller.role !== "owner") {
+      return res.status(403).json({
+        error: "حذف الرسائل المخالفة صلاحية مخصصة للمدير فقط.",
+      });
+    }
+    if (caller.role === "manager" && !config.allowManagerDelete) {
+      return res.status(403).json({
+        error: "تم تقييد صلاحية حذف الرسائل من مركز المالك.",
+      });
+    }
+
+    const msgId = String(req.params.id || "").trim();
+    const idx = (db.employeeChatMessages || []).findIndex((m) => m.id === msgId);
+    if (idx === -1) {
+      return res.status(404).json({ error: "الرسالة غير موجودة." });
+    }
+
+    const [removed] = db.employeeChatMessages!.splice(idx, 1);
+
+    appendOwnerSecurityLog(db, {
+      actionType: "employee_chat_changed",
+      actorUserId: caller.id,
+      actorName: caller.name,
+      actorRole: caller.role,
+      details: `حذف رسالة من شات الموظفين (المرسل: ${removed.senderName} — نص: "${(removed.text || "مرفق").slice(0, 60)}").`,
+      severity: "warning",
+    });
+
+    saveDB(db);
+    res.locals.__syncEmitted = true;
+    broadcastChatWsEvent("chat:message_deleted", {
+      messageId: msgId,
+      deletedByName: caller.name,
+    });
+
+    res.json({ message: "تم حذف الرسالة المخالفة بنجاح.", deletedId: msgId });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حذف الرسالة." });
+  }
+});
+
+// Manager-only (or Owner): open or close Employee Group Chat (read-only when closed, preserves messages, stops notifications)
+app.post("/api/employee-chat/status", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveChatCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    if (caller.role !== "manager" && caller.role !== "owner") {
+      return res.status(403).json({
+        error: "فتح وإغلاق الشات صلاحية مخصصة للمدير فقط ولا يمكن للموظف تعديلها.",
+      });
+    }
+
+    const configState = getSafeEmployeeChatConfigState(db);
+    if (caller.role === "manager" && !configState.published.allowManagerToggleOpen) {
+      return res.status(403).json({
+        error: "التحكم في فتح وإغلاق الشات مقيد حالياً من مركز المالك.",
+      });
+    }
+
+    if (typeof req.body?.isOpen !== "boolean") {
+      return res.status(400).json({ error: "يرجى تحديد حالة الشات (مفتوح أو مغلق)." });
+    }
+
+    const nextIsOpen = Boolean(req.body.isOpen);
+    const nowIso = new Date().toISOString();
+    configState.published = {
+      ...configState.published,
+      isOpen: nextIsOpen,
+      statusUpdatedAt: nowIso,
+      statusUpdatedBy: caller.name,
+    };
+    configState.draft = {
+      ...configState.draft,
+      isOpen: nextIsOpen,
+      statusUpdatedAt: nowIso,
+      statusUpdatedBy: caller.name,
+    };
+    db.employeeChatConfig = configState;
+
+    appendOwnerSecurityLog(db, {
+      actionType: "employee_chat_changed",
+      actorUserId: caller.id,
+      actorName: caller.name,
+      actorRole: caller.role,
+      details: nextIsOpen
+        ? "فتح شات الموظفين الجماعي للمشاركة وإرسال الرسائل."
+        : "إغلاق شات الموظفين الجماعي (وضع القراءة فقط + إيقاف إشعارات الرسائل الجديدة مع حفظ السجل).",
+      severity: "info",
+    });
+
+    saveDB(db);
+    res.locals.__syncEmitted = true;
+    broadcastChatWsEvent("chat:status_changed", {
+      isOpen: nextIsOpen,
+      statusUpdatedAt: nowIso,
+      statusUpdatedBy: caller.name,
+      config: configState.published,
+    });
+    emitSyncUpdate(["employee_chat"], "POST", req.path);
+
+    res.json({
+      message: nextIsOpen
+        ? "تم فتح شات الموظفين للمشاركة وإشعارات الرسائل الجديدة."
+        : "تم إغلاق شات الموظفين (متاح للقراءة فقط، وتوقفت إشعارات الرسائل الجديدة).",
+      config: configState.published,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث حالة شات الموظفين." });
+  }
+});
+
+// Runtime: mark Employee Group Chat messages as read for current user
+app.post("/api/employee-chat/read", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveChatCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    const nowIso = new Date().toISOString();
+    const existing = getOrCreateUserChatPreference(db, caller.id);
+    const msgs = db.employeeChatMessages || [];
+    const latest = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+    if (!db.employeeChatPreferences) db.employeeChatPreferences = {};
+    db.employeeChatPreferences[caller.id] = {
+      ...existing,
+      lastReadAt: latest && latest.createdAt > nowIso ? latest.createdAt : nowIso,
+      lastReadMessageId: latest?.id || existing.lastReadMessageId || null,
+      updatedAt: nowIso,
+    };
+    saveDB(db);
+    res.json({ ok: true, unreadCount: 0, myPreference: db.employeeChatPreferences[caller.id] });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث حالة القراءة." });
+  }
+});
+
+// Runtime: persist user's mute/unmute preference for Employee Group Chat
+app.post("/api/employee-chat/mute", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveChatCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    const muted = Boolean(req.body?.muted);
+    const existing = getOrCreateUserChatPreference(db, caller.id);
+    if (!db.employeeChatPreferences) db.employeeChatPreferences = {};
+    db.employeeChatPreferences[caller.id] = {
+      ...existing,
+      muted,
+      updatedAt: new Date().toISOString(),
+    };
+    saveDB(db);
+    res.locals.__syncEmitted = true;
+
+    res.json({
+      message: muted
+        ? "تم كتم إشعارات وصوت شات الموظفين لحسابك."
+        : "تم تفعيل إشعارات وصوت شات الموظفين لحسابك.",
+      myPreference: db.employeeChatPreferences[caller.id],
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث تفضيل كتم الإشعارات." });
+  }
+});
+
+// -------------------------------------------------------------
+// Private 1-to-1 Direct Messaging Between Employees & Managers
+// -------------------------------------------------------------
+
+// List colleague/manager private threads with live online status, unread count, and last message
+app.get("/api/employee-chat/private/threads", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveChatCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+    if (caller.role !== "employee" && caller.role !== "manager" && caller.role !== "owner") {
+      return res.status(403).json({ error: "غير مصرح بالوصول إلى المحادثات الخاصة." });
+    }
+
+    const config = getSafeEmployeeChatConfigState(db).published;
+    if (!config.enabled && caller.role !== "owner") {
+      return res.status(403).json({
+        error: "تم تعطيل خاصية الشات حالياً من مركز المالك.",
+        disabledByOwner: true,
+      });
+    }
+
+    const onlineSet = new Set(getOnlineChatUserIds());
+    const unreadByPeer = computePrivateUnreadByPeer(db, caller.id);
+    const dmList = db.employeePrivateMessages || [];
+
+    const lastByThread = new Map<string, EmployeePrivateMessage>();
+    for (const m of dmList) {
+      if (m.senderUserId === caller.id || m.recipientUserId === caller.id) {
+        const existing = lastByThread.get(m.threadKey);
+        if (!existing || Date.parse(m.createdAt) >= Date.parse(existing.createdAt)) {
+          lastByThread.set(m.threadKey, m);
+        }
+      }
+    }
+
+    const peers = (db.users || []).filter(
+      (u) =>
+        u.id !== caller.id &&
+        u.status === "active" &&
+        !u.isArchived &&
+        (u.role === "employee" || u.role === "manager")
+    );
+
+    const threads = peers.map((peer) => {
+      const tKey = buildDmThreadKey(caller.id, peer.id);
+      const last = lastByThread.get(tKey) || null;
+      return {
+        peerUserId: peer.id,
+        name: peer.name,
+        employeeId: peer.employeeId,
+        role: peer.role,
+        title: peer.title,
+        avatarUrl: peer.avatarUrl || null,
+        isOnline: onlineSet.has(peer.id),
+        unreadCount: unreadByPeer.get(peer.id) || 0,
+        lastMessage: last
+          ? {
+              id: last.id,
+              senderUserId: last.senderUserId,
+              text: last.text,
+              hasAttachments: Boolean(last.attachments && last.attachments.length > 0),
+              createdAt: last.createdAt,
+            }
+          : null,
+      };
+    });
+
+    threads.sort((a, b) => {
+      const ta = a.lastMessage?.createdAt ? Date.parse(a.lastMessage.createdAt) : 0;
+      const tb = b.lastMessage?.createdAt ? Date.parse(b.lastMessage.createdAt) : 0;
+      if (ta !== tb) return tb - ta;
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      return a.name.localeCompare(b.name, "ar");
+    });
+
+    res.json({ threads });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل قائمة المحادثات الخاصة." });
+  }
+});
+
+// Load 1-to-1 private conversation with a specific peer (marks incoming messages read when markRead=true)
+app.get("/api/employee-chat/private/messages/:peerUserId", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveChatCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+    if (caller.role !== "employee" && caller.role !== "manager" && caller.role !== "owner") {
+      return res.status(403).json({ error: "غير مصرح بالوصول إلى المحادثات الخاصة." });
+    }
+
+    const config = getSafeEmployeeChatConfigState(db).published;
+    if (!config.enabled && caller.role !== "owner") {
+      return res.status(403).json({
+        error: "تم تعطيل خاصية الشات حالياً من مركز المالك.",
+        disabledByOwner: true,
+      });
+    }
+
+    const peerUserId = String(req.params.peerUserId || "").trim();
+    if (!peerUserId || peerUserId === caller.id) {
+      return res.status(400).json({ error: "معرّف الطرف الآخر غير صالح." });
+    }
+
+    const peer = (db.users || []).find(
+      (u) => u.id === peerUserId && u.status === "active" && !u.isArchived
+    );
+    if (!peer) {
+      return res.status(404).json({ error: "الموظف أو الحساب المحدد غير متاح." });
+    }
+
+    const threadKey = buildDmThreadKey(caller.id, peer.id);
+    const markRead = String(req.query.markRead || "") === "true";
+    const nowIso = new Date().toISOString();
+    let markedAny = false;
+
+    const threadMessages = (db.employeePrivateMessages || []).filter(
+      (m) => m.threadKey === threadKey
+    );
+
+    if (markRead) {
+      for (const m of threadMessages) {
+        if (m.recipientUserId === caller.id && m.senderUserId === peer.id && !m.readAt) {
+          m.readAt = nowIso;
+          markedAny = true;
+        }
+      }
+      if (!db.employeePrivateReadState) db.employeePrivateReadState = {};
+      if (!db.employeePrivateReadState[caller.id]) db.employeePrivateReadState[caller.id] = {};
+      const latestIncoming = [...threadMessages]
+        .reverse()
+        .find((m) => m.senderUserId === peer.id);
+      const readFloor =
+        latestIncoming && latestIncoming.createdAt > nowIso ? latestIncoming.createdAt : nowIso;
+      if (markedAny || db.employeePrivateReadState[caller.id][peer.id] !== readFloor) {
+        db.employeePrivateReadState[caller.id][peer.id] = readFloor;
+        saveDB(db);
+      }
+      if (markedAny) {
+        broadcastChatWsEvent(
+          "chat:dm_read",
+          {
+            threadKey,
+            readerUserId: caller.id,
+            peerUserId: caller.id,
+            readAt: nowIso,
+          },
+          { targetUserIds: [peer.id] }
+        );
+      }
+    }
+
+    const onlineSet = new Set(getOnlineChatUserIds());
+    const messages = threadMessages.map((m) => decorateDmMessageForViewer(m, db, caller.id));
+    const unreadByPeer = computePrivateUnreadByPeer(db, caller.id);
+    const last = threadMessages.length > 0 ? threadMessages[threadMessages.length - 1] : null;
+
+    res.json({
+      peer: {
+        peerUserId: peer.id,
+        name: peer.name,
+        employeeId: peer.employeeId,
+        role: peer.role,
+        title: peer.title,
+        avatarUrl: peer.avatarUrl || null,
+        isOnline: onlineSet.has(peer.id),
+        unreadCount: unreadByPeer.get(peer.id) || 0,
+        lastMessage: last
+          ? {
+              id: last.id,
+              senderUserId: last.senderUserId,
+              text: last.text,
+              hasAttachments: Boolean(last.attachments && last.attachments.length > 0),
+              createdAt: last.createdAt,
+            }
+          : null,
+      },
+      messages,
+      config,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل المحادثة الخاصة." });
+  }
+});
+
+// Send a private 1-to-1 message (instant delivery exclusively to sender + recipient via WS + Push)
+app.post("/api/employee-chat/private/messages", async (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveChatCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+    if (caller.role !== "employee" && caller.role !== "manager" && caller.role !== "owner") {
+      return res.status(403).json({ error: "غير مصرح بإرسال رسائل خاصة." });
+    }
+
+    const config = getSafeEmployeeChatConfigState(db).published;
+    if (!config.enabled && caller.role !== "owner") {
+      return res.status(403).json({ error: "خاصية شات الموظفين معطلة حالياً من مركز المالك." });
+    }
+
+    const recipientUserId = String(req.body?.recipientUserId || "").trim();
+    if (!recipientUserId || recipientUserId === caller.id) {
+      return res.status(400).json({ error: "يرجى اختيار موظف أو مستلم صالح للمحادثة الخاصة." });
+    }
+
+    const recipient = (db.users || []).find(
+      (u) =>
+        u.id === recipientUserId &&
+        u.status === "active" &&
+        !u.isArchived &&
+        (u.role === "employee" || u.role === "manager" || u.role === "owner")
+    );
+    if (!recipient) {
+      return res.status(404).json({ error: "المستلم غير موجود أو حسابه غير نشط." });
+    }
+
+    const text = String(req.body?.text || "").trim().slice(0, config.maxMessageLength || 1200);
+    const rawAttachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
+    const attachments: EmployeeChatAttachment[] = [];
+
+    for (const item of rawAttachments.slice(0, 6)) {
+      if (!item || typeof item !== "object") continue;
+      const fileName = path.basename(String(item.fileName || ""));
+      if (!SAFE_CHAT_FILENAME_REGEX.test(fileName)) continue;
+      const kind = item.kind === "image" ? "image" : "file";
+      if (!config.allowAttachments) {
+        return res.status(403).json({ error: "المرفقات معطلة من إعدادات الشات." });
+      }
+      if (kind === "image" && !config.allowImages) {
+        return res.status(403).json({ error: "إرسال الصور معطّل حالياً." });
+      }
+      if (kind === "file" && !config.allowFiles) {
+        return res.status(403).json({ error: "إرسال الملفات معطّل حالياً." });
+      }
+      attachments.push({
+        id: String(item.id || `catt-${Date.now()}`),
+        fileName,
+        originalName: String(item.originalName || fileName).slice(0, 180),
+        mimeType: String(item.mimeType || "application/octet-stream").slice(0, 120),
+        sizeBytes: Math.max(0, Number(item.sizeBytes || 0)),
+        kind,
+        url: `/api/employee-chat/files/${encodeURIComponent(fileName)}`,
+      });
+    }
+
+    if (!text && attachments.length === 0) {
+      return res.status(400).json({ error: "يرجى كتابة رسالة أو إرفاق صورة/ملف." });
+    }
+
+    const nowIso = new Date().toISOString();
+    const dmMessage: EmployeePrivateMessage = {
+      id: `cdm-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+      threadKey: buildDmThreadKey(caller.id, recipient.id),
+      senderUserId: caller.id,
+      senderName: caller.name,
+      senderEmployeeId: caller.employeeId,
+      senderRole: caller.role,
+      senderTitle: caller.title,
+      senderAvatarUrl: caller.avatarUrl || null,
+      recipientUserId: recipient.id,
+      recipientName: recipient.name,
+      recipientEmployeeId: recipient.employeeId,
+      recipientRole: recipient.role,
+      text,
+      attachments,
+      createdAt: nowIso,
+      readAt: null,
+    };
+
+    if (!Array.isArray(db.employeePrivateMessages)) db.employeePrivateMessages = [];
+    db.employeePrivateMessages.push(dmMessage);
+    if (db.employeePrivateMessages.length > 5000) {
+      db.employeePrivateMessages = db.employeePrivateMessages.slice(-5000);
+    }
+
+    if (!db.employeePrivateReadState) db.employeePrivateReadState = {};
+    if (!db.employeePrivateReadState[caller.id]) db.employeePrivateReadState[caller.id] = {};
+    db.employeePrivateReadState[caller.id][recipient.id] = nowIso;
+
+    saveDB(db);
+    res.locals.__syncEmitted = true;
+
+    // Strictly targeted WS delivery ONLY to sender and recipient (never exposed globally)
+    broadcastChatWsEvent(
+      "chat:dm_message_created",
+      { dmMessage },
+      {
+        targetUserIds: [caller.id, recipient.id],
+        decorateDmMessage: { db, dmMessage },
+      }
+    );
+
+    // High-urgency background Web Push even when the recipient's app is closed
+    sendPrivateChatPush(db, dmMessage, config).catch((err) =>
+      console.error("[EmployeePrivateChat Push Error]:", err)
+    );
+
+    res.status(201).json({
+      message: "تم إرسال الرسالة الخاصة بنجاح.",
+      dmMessage: decorateDmMessageForViewer(dmMessage, db, caller.id),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إرسال الرسالة الخاصة." });
+  }
+});
+
+// Mark incoming messages in a 1-to-1 thread as read + notify sender immediately
+app.post("/api/employee-chat/private/read", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveChatCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    const peerUserId = String(req.body?.peerUserId || "").trim();
+    if (!peerUserId) {
+      return res.status(400).json({ error: "يرجى تحديد الطرف الآخر." });
+    }
+
+    const threadKey = buildDmThreadKey(caller.id, peerUserId);
+    const nowIso = new Date().toISOString();
+    let modified = false;
+
+    for (const m of db.employeePrivateMessages || []) {
+      if (m.threadKey === threadKey && m.recipientUserId === caller.id && !m.readAt) {
+        m.readAt = nowIso;
+        modified = true;
+      }
+    }
+
+    if (!db.employeePrivateReadState) db.employeePrivateReadState = {};
+    if (!db.employeePrivateReadState[caller.id]) db.employeePrivateReadState[caller.id] = {};
+    if (db.employeePrivateReadState[caller.id][peerUserId] !== nowIso) {
+      db.employeePrivateReadState[caller.id][peerUserId] = nowIso;
+      modified = true;
+    }
+
+    if (modified) {
+      saveDB(db);
+      broadcastChatWsEvent(
+        "chat:dm_read",
+        {
+          threadKey,
+          readerUserId: caller.id,
+          peerUserId: caller.id,
+          readAt: nowIso,
+        },
+        { targetUserIds: [peerUserId] }
+      );
+    }
+
+    res.locals.__syncEmitted = true;
+    res.json({
+      ok: true,
+      readAt: nowIso,
+      privateUnreadCount: computePrivateUnreadCountForUser(db, caller.id),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث حالة قراءة الرسائل الخاصة." });
+  }
+});
+
+// Delete a private 1-to-1 message (sender or owner only; notifies both thread participants)
+app.delete("/api/employee-chat/private/messages/:id", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = resolveActiveChatCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يجب تسجيل الدخول بحساب معتمد." });
+
+    const msgId = String(req.params.id || "").trim();
+    const idx = (db.employeePrivateMessages || []).findIndex((m) => m.id === msgId);
+    if (idx === -1) {
+      return res.status(404).json({ error: "الرسالة الخاصة غير موجودة." });
+    }
+
+    const dm = db.employeePrivateMessages![idx];
+    if (dm.senderUserId !== caller.id && caller.role !== "owner") {
+      return res.status(403).json({ error: "يمكن للمرسل فقط حذف رسالته الخاصة." });
+    }
+
+    db.employeePrivateMessages!.splice(idx, 1);
+    saveDB(db);
+    res.locals.__syncEmitted = true;
+
+    broadcastChatWsEvent(
+      "chat:dm_message_deleted",
+      {
+        messageId: msgId,
+        threadKey: dm.threadKey,
+        deletedByName: caller.name,
+      },
+      { targetUserIds: [dm.senderUserId, dm.recipientUserId] }
+    );
+
+    res.json({ ok: true, deletedId: msgId, message: "تم حذف الرسالة الخاصة بنجاح." });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حذف الرسالة الخاصة." });
   }
 });
 
@@ -24223,12 +28813,85 @@ async function startServer() {
     ws.on("error", () => syncWsClients.delete(ws));
   });
 
+  const chatWss = new WebSocketServer({ noServer: true });
+  chatWss.on("connection", (ws, req) => {
+    try {
+      const reqUrl = new URL(req.url || "/ws/chat", "http://localhost");
+      const userId = String(reqUrl.searchParams.get("userId") || req.headers["x-user-id"] || "").trim();
+      const db = loadDB();
+      const caller = userId
+        ? (db.users || []).find((u) => u.id === userId && u.status === "active" && !u.isArchived)
+        : undefined;
+      if (!caller || (caller.role !== "employee" && caller.role !== "manager" && caller.role !== "owner")) {
+        ws.close(1008, "Unauthorized chat user");
+        return;
+      }
+
+      const clientEntry: ChatWsClient = { ws, userId: caller.id, role: caller.role };
+      chatWsClients.add(clientEntry);
+
+      const chatConfig = getSafeEmployeeChatConfigState(db).published;
+      const onlineUserIds = getOnlineChatUserIds();
+      const onlineCount = onlineUserIds.length;
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "chat:init",
+            config: chatConfig,
+            onlineCount,
+            onlineUserIds,
+            unreadCount: computeChatUnreadCount(db, caller.id),
+            privateUnreadCount: computePrivateUnreadCountForUser(db, caller.id),
+            timestamp: new Date().toISOString(),
+          })
+        );
+      } catch {
+        // ignore send errors
+      }
+      broadcastChatWsEvent("chat:presence", { onlineCount, onlineUserIds });
+
+      ws.on("message", (raw) => {
+        try {
+          const msg = JSON.parse(String(raw));
+          if (msg?.type === "chat:ping" && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "chat:pong", timestamp: new Date().toISOString() }));
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      });
+
+      const handleDisconnect = () => {
+        chatWsClients.delete(clientEntry);
+        const nextOnlineIds = getOnlineChatUserIds();
+        broadcastChatWsEvent("chat:presence", {
+          onlineCount: nextOnlineIds.length,
+          onlineUserIds: nextOnlineIds,
+        });
+      };
+      ws.on("close", handleDisconnect);
+      ws.on("error", handleDisconnect);
+    } catch {
+      try {
+        ws.close(1011, "Chat WS error");
+      } catch {
+        // ignore
+      }
+    }
+  });
+
   httpServer.on("upgrade", (req, socket, head) => {
     const pathname = (req.url || "").split("?")[0];
     if (pathname === "/ws/sync") {
       syncWss.handleUpgrade(req, socket, head, (ws) => {
         syncWss.emit("connection", ws, req);
       });
+    } else if (pathname === "/ws/chat") {
+      chatWss.handleUpgrade(req, socket, head, (ws) => {
+        chatWss.emit("connection", ws, req);
+      });
+    } else if (process.env.DISABLE_HMR === "true") {
+      socket.destroy();
     }
   });
 
@@ -24250,11 +28913,13 @@ async function startServer() {
 
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
+    const hmrDisabled = process.env.DISABLE_HMR === "true";
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         allowedHosts: true,
-        ws: { server: httpServer },
+        hmr: hmrDisabled ? false : undefined,
+        ...(hmrDisabled ? {} : { ws: { server: httpServer } }),
       },
       appType: "spa",
     });
@@ -24275,7 +28940,18 @@ async function startServer() {
         },
       })
     );
-    app.get("*", (_req, res) => {
+    const STATIC_EXT_RE = /\.(js|mjs|cjs|css|map|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|eot|json|mp4|webm|txt|xml)$/i;
+    app.get("*", (req, res) => {
+      if (
+        req.path.startsWith("/assets/") ||
+        req.path.startsWith("/api/") ||
+        req.path.startsWith("/ws/") ||
+        STATIC_EXT_RE.test(req.path)
+      ) {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+        res.status(404).end();
+        return;
+      }
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
       res.setHeader("Pragma", "no-cache");
       res.setHeader("Expires", "0");
@@ -24300,5 +28976,17 @@ async function startServer() {
     }, 60 * 60 * 1000);
   });
 }
+
+function handleGracefulShutdown(): void {
+  try {
+    flushDBSync();
+  } catch {
+    // ignore flush error on shutdown
+  }
+  process.exit(0);
+}
+
+process.on("SIGINT", handleGracefulShutdown);
+process.on("SIGTERM", handleGracefulShutdown);
 
 startServer();

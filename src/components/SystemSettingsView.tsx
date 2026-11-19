@@ -15,9 +15,14 @@ import {
   CheckCircle2,
   AlertCircle,
   ScanFace,
+  BellOff,
+  MessageSquare,
+  Smartphone,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
+import { useEmployeeChat } from "../context/EmployeeChatContext";
+import { useWebPush } from "../hooks/useWebPush";
 import { BrandingManagementModal } from "./BrandingManagementModal";
 import { UserProfileModal } from "./UserProfileModal";
 import { BiometricSecuritySection } from "./BiometricSecuritySection";
@@ -29,12 +34,30 @@ interface SystemSettingsViewProps {
 
 export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }) => {
   const { user, logout, refreshProfile } = useAuth();
-  const { settings, updateSettings, saveSystemSettings, unifiedRealtimeSync, branding } =
-    useSettings();
+  const {
+    settings,
+    updateSettings,
+    saveSystemSettings,
+    unifiedRealtimeSync,
+    branding,
+    activeAppDesign,
+    sharedSettings,
+  } = useSettings();
+  const effectiveDesign = user?.role === "owner" ? null : activeAppDesign;
   const canEditBranding = canManageBranding(user);
   const isManager = user?.role === "manager";
   const isDark = settings?.theme === "dark";
   const notificationsEnabled = settings?.notificationsEnabled !== false;
+  const { chatEnabled, muted: chatMuted, toggleMute: toggleChatMute } = useEmployeeChat();
+  const {
+    isSupported: pushSupported,
+    isSubscribed: pushSubscribed,
+    loading: pushLoading,
+    statusMessage: pushStatusMsg,
+    subscribeToPush,
+    sendTestPush,
+  } = useWebPush();
+  const [chatMuteBusy, setChatMuteBusy] = useState(false);
 
   const toggleDarkMode = () => {
     updateSettings({ theme: isDark ? "light" : "dark" });
@@ -208,13 +231,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }
           },
         ]
       : []),
-    {
-      id: "biometrics",
-      label: "الدخول بالبصمة وبصمة الوجه (Face ID)",
-      icon: ScanFace,
-      action: () => setActiveModal("biometrics"),
-      extra: user?.biometricEnabled ? "مفعّل" : "غير مفعّل",
-    },
+    ...(sharedSettings?.biometricPolicyEnabled !== false &&
+    effectiveDesign?.features?.enableBiometricLogin !== false
+      ? [
+          {
+            id: "biometrics",
+            label: "الدخول بالبصمة وبصمة الوجه (Face ID)",
+            icon: ScanFace,
+            action: () => setActiveModal("biometrics"),
+            extra: user?.biometricEnabled ? "مفعّل" : "غير مفعّل",
+          },
+        ]
+      : []),
     {
       id: "language",
       label: "اللغة",
@@ -229,14 +257,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }
       action: () => setActiveModal("notifications"),
       extra: notificationsEnabled ? "مفعلة" : "معطلة",
     },
-    {
-      id: "dark_mode",
-      label: "الظهور الليلي",
-      icon: Moon,
-      action: toggleDarkMode,
-      isToggle: true,
-      toggleValue: isDark,
-    },
+    ...(effectiveDesign?.features?.enableThemeSwitcher !== false
+      ? [
+          {
+            id: "dark_mode",
+            label: "الظهور الليلي",
+            icon: Moon,
+            action: toggleDarkMode,
+            isToggle: true,
+            toggleValue: isDark,
+          },
+        ]
+      : []),
     {
       id: "app_info",
       label: "معلومات التطبيق",
@@ -475,6 +507,88 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ onBack }
                   />
                 </button>
               </div>
+
+              {chatEnabled && (
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468]">
+                  <div className="pl-2">
+                    <div className="font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
+                      {chatMuted ? (
+                        <BellOff className="w-3.5 h-3.5 text-amber-500" />
+                      ) : (
+                        <MessageSquare className="w-3.5 h-3.5 text-[#0891b2]" />
+                      )}
+                      <span>كتم إشعارات وصوت شات الموظفين</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      إيقاف صوت التنبيه وإشعارات الرسائل الجديدة لحسابك فقط
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={chatMuteBusy}
+                    onClick={async () => {
+                      setChatMuteBusy(true);
+                      await toggleChatMute(!chatMuted);
+                      setChatMuteBusy(false);
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                      chatMuted ? "bg-amber-500" : "bg-slate-300 dark:bg-[#184468]"
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                        chatMuted ? "-translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
+
+              <div className="p-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
+                    <Smartphone className="w-3.5 h-3.5 text-[#0891b2]" />
+                    <span>إشعارات الجوال في الخلفية</span>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                      pushSubscribed
+                        ? "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300"
+                        : "bg-slate-200 dark:bg-[#103254] text-slate-700 dark:text-slate-300"
+                    }`}
+                  >
+                    {pushSubscribed ? "مفعّلة" : "غير مفعّلة"}
+                  </span>
+                </div>
+                {pushStatusMsg && (
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {pushStatusMsg}
+                  </p>
+                )}
+                <div className="flex items-center gap-2">
+                  {pushSupported && !pushSubscribed && (
+                    <button
+                      type="button"
+                      disabled={pushLoading}
+                      onClick={() => void subscribeToPush()}
+                      className="flex-1 py-2 rounded-lg bg-[#0891b2] hover:bg-[#0284c7] text-white font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      {pushLoading ? "جاري التفعيل..." : "تفعيل إشعارات الجوال"}
+                    </button>
+                  )}
+                  {pushSubscribed && (
+                    <button
+                      type="button"
+                      disabled={pushLoading}
+                      onClick={() => void sendTestPush()}
+                      className="flex-1 py-2 rounded-lg bg-[#0a2540] hover:bg-[#123960] text-white font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      إرسال إشعار تجريبي
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setActiveModal(null)}

@@ -269,6 +269,9 @@ export function canAccessTab(
     return isPrimaryManagerUser(user);
   }
   if (tab === "support") return true;
+  if (tab === "employee_chat") {
+    return user.role === "employee" || user.role === "manager";
+  }
 
   if (user.role === "employee") {
     return (

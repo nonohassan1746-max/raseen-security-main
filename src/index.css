@@ -10,16 +10,94 @@
     --brand-primary-dark: #061a30;
     --brand-secondary: #0891b2;
     --brand-secondary-light: #22d3ee;
+
+    /* Independent App Design Studio Tokens */
+    --app-accent: #22d3ee;
+    --app-canvas-light: #eef5fa;
+    --app-canvas-dark: #051424;
+    --app-surface-light: #ffffff;
+    --app-surface-dark: #09213a;
+    --app-sidebar-light: #eef5fa;
+    --app-sidebar-dark: #06182c;
+    --app-btn-bg: #0891b2;
+    --app-btn-text: #ffffff;
+    --app-btn-radius: 12px;
+    --app-icon-color: #0891b2;
+    --app-heading-weight: 800;
+    --app-font-scale: 1;
   }
-  
+
+  html {
+    font-size: calc(16px * var(--app-font-scale, 1));
+  }
+
   body {
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    background-color: var(--app-canvas-light);
+  }
+
+  .dark body {
+    background-color: var(--app-canvas-dark);
   }
 }
 
-/* Dynamic White-Label Brand Utilities */
+/* Dynamic White-Label & App Design Studio Utilities */
+.app-canvas-bg {
+  background-color: var(--app-canvas-light);
+}
+
+.dark .app-canvas-bg {
+  background-color: var(--app-canvas-dark);
+}
+
+[data-app-bg-style="soft_gradient"] .app-canvas-bg {
+  background-image: linear-gradient(
+    145deg,
+    var(--app-canvas-light) 0%,
+    color-mix(in srgb, var(--brand-secondary) 8%, var(--app-canvas-light)) 55%,
+    color-mix(in srgb, var(--brand-primary) 7%, var(--app-canvas-light)) 100%
+  );
+}
+
+.dark[data-app-bg-style="soft_gradient"] .app-canvas-bg {
+  background-image: linear-gradient(
+    145deg,
+    var(--app-canvas-dark) 0%,
+    color-mix(in srgb, var(--brand-primary) 42%, var(--app-canvas-dark)) 55%,
+    color-mix(in srgb, var(--brand-secondary) 16%, var(--app-canvas-dark)) 100%
+  );
+}
+
+[data-app-bg-style="mesh"] .app-canvas-bg {
+  background-image:
+    radial-gradient(at 15% 15%, color-mix(in srgb, var(--brand-secondary) 14%, transparent) 0px, transparent 52%),
+    radial-gradient(at 88% 82%, color-mix(in srgb, var(--app-accent) 12%, transparent) 0px, transparent 52%);
+}
+
+.dark[data-app-bg-style="mesh"] .app-canvas-bg {
+  background-image:
+    radial-gradient(at 15% 15%, color-mix(in srgb, var(--brand-secondary) 20%, transparent) 0px, transparent 55%),
+    radial-gradient(at 88% 82%, color-mix(in srgb, var(--app-accent) 16%, transparent) 0px, transparent 55%);
+}
+
+.app-surface-card {
+  background-color: var(--app-surface-light);
+}
+
+.dark .app-surface-card {
+  background-color: var(--app-surface-dark);
+}
+
+.app-sidebar-bg {
+  background-color: var(--app-sidebar-light);
+}
+
+.dark .app-sidebar-bg {
+  background-color: var(--app-sidebar-dark);
+}
+
 .brand-header-bg {
   background-image: linear-gradient(to left, var(--brand-primary), var(--brand-primary-mid), var(--brand-primary-dark));
   border-bottom-color: color-mix(in srgb, var(--brand-secondary-light) 50%, transparent);
@@ -31,16 +109,30 @@
 }
 
 .brand-primary-btn {
-  background-color: var(--brand-secondary);
+  background-color: var(--app-btn-bg, var(--brand-secondary));
+  color: var(--app-btn-text, #ffffff);
+  border-radius: var(--app-btn-radius, 12px);
 }
 
 .brand-primary-btn:hover {
-  background-color: color-mix(in srgb, var(--brand-secondary) 86%, black);
+  background-color: color-mix(in srgb, var(--app-btn-bg, var(--brand-secondary)) 86%, black);
+}
+
+[data-app-btn-style="gradient"] .brand-primary-btn {
+  background-image: linear-gradient(to left, var(--app-btn-bg, var(--brand-secondary)), color-mix(in srgb, var(--app-btn-bg, var(--brand-secondary)) 70%, var(--app-accent)));
+}
+
+[data-app-btn-style="soft"] .brand-primary-btn {
+  background-color: color-mix(in srgb, var(--app-btn-bg, var(--brand-secondary)) 18%, transparent);
+  color: var(--app-btn-bg, var(--brand-secondary));
+  border: 1px solid color-mix(in srgb, var(--app-btn-bg, var(--brand-secondary)) 40%, transparent);
 }
 
 .brand-active-nav {
-  background-image: linear-gradient(to left, var(--brand-secondary), color-mix(in srgb, var(--brand-secondary) 72%, var(--brand-secondary-light)));
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--brand-secondary) 28%, transparent);
+  background-image: linear-gradient(to left, var(--app-btn-bg, var(--brand-secondary)), color-mix(in srgb, var(--app-btn-bg, var(--brand-secondary)) 72%, var(--app-accent, var(--brand-secondary-light))));
+  color: var(--app-btn-text, #ffffff);
+  border-radius: var(--app-btn-radius, 12px);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--app-btn-bg, var(--brand-secondary)) 28%, transparent);
 }
 
 .brand-table-head {
@@ -52,11 +144,16 @@
 }
 
 .brand-accent-text {
-  color: var(--brand-secondary);
+  color: var(--app-icon-color, var(--brand-secondary));
 }
 
 .dark .brand-accent-text {
   color: var(--brand-secondary-light);
+}
+
+/* Compact Cards Mode controlled per-app by Owner Center */
+[data-app-compact="true"] .app-surface-card {
+  padding: 0.7rem !important;
 }
 
 /* Custom scrollbar */

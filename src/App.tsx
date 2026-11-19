@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { SettingsProvider, useSettings } from "./context/SettingsContext";
 import { SplashScreen } from "./components/SplashScreen";
@@ -7,37 +7,8 @@ import { ExecutiveHeader } from "./components/ExecutiveHeader";
 import { ExecutiveSidebar, ExecutiveTab } from "./components/ExecutiveSidebar";
 import { ExecutiveFooter } from "./components/ExecutiveFooter";
 import { CommandCenterDashboard } from "./components/CommandCenterDashboard";
-import { ShiftsView } from "./components/ShiftsView";
-import { LocationRadarView } from "./components/LocationRadarView";
-import { EmployeesView } from "./components/EmployeesView";
-import { AttendanceView } from "./components/AttendanceView";
-import { ViolationsView } from "./components/ViolationsView";
-import { WarningsView } from "./components/WarningsView";
-import { AchievementsView } from "./components/AchievementsView";
-import { MonthlyEvaluationView } from "./components/MonthlyEvaluationView";
-import { ManagerAiAssistant } from "./components/ManagerAiAssistant";
-import { SystemSettingsView } from "./components/SystemSettingsView";
-import { IncidentsView } from "./components/IncidentsView";
-import { EquipmentView } from "./components/EquipmentView";
-import { RiskManagementView } from "./components/RiskManagementView";
-import { ReportsView } from "./components/ReportsView";
-import { SupportView } from "./components/SupportView";
-import { OfficialCircularsView } from "./components/OfficialCircularsView";
-import { SiteHandoverView } from "./components/SiteHandoverView";
-import { FireExtinguishersView } from "./components/FireExtinguishersView";
-import { FireSafetyTrainingView } from "./components/FireSafetyTrainingView";
-import { ViolationMonitoringView } from "./components/ViolationMonitoringView";
-import { LeavePermissionsView } from "./components/LeavePermissionsView";
-import { FingerprintCorrectionsView } from "./components/FingerprintCorrectionsView";
-import { FirstAidCenterView } from "./components/FirstAidCenterView";
-import { AiIntelligenceCenterView } from "./components/AiIntelligenceCenterView";
-import { ControlCenterView } from "./components/ControlCenterView";
-import { ManagersPermissionsView } from "./components/ManagersPermissionsView";
-import { ManagerReviewView } from "./components/ManagerReviewView";
-import { OwnerCenterView } from "./components/OwnerCenterView";
-import { MinistryGeofenceView } from "./components/MinistryGeofenceView";
-import { DynamicModuleView } from "./components/DynamicModuleView";
 import { PWAInstallModal } from "./components/PWAInstallModal";
+import { EmployeeChatProvider, useEmployeeChat } from "./context/EmployeeChatContext";
 import { canAccessTab, getDefaultLandingTabForUser, isOwnerUser, isPrimaryManagerUser } from "./utils/permissions";
 import { useWebPush } from "./hooks/useWebPush";
 import { useRadarExitMonitor } from "./hooks/useRadarExitMonitor";
@@ -45,6 +16,38 @@ import { useMinistryGeofenceMonitor } from "./hooks/useMinistryGeofenceMonitor";
 import { useSyncRefresh } from "./utils/syncBus";
 import { safeReadJson } from "./utils/fetchSessionInterceptor";
 import { DynamicModuleDefinition } from "./types";
+
+const ShiftsView = lazy(() => import("./components/ShiftsView").then((m) => ({ default: m.ShiftsView })));
+const LocationRadarView = lazy(() => import("./components/LocationRadarView").then((m) => ({ default: m.LocationRadarView })));
+const EmployeesView = lazy(() => import("./components/EmployeesView").then((m) => ({ default: m.EmployeesView })));
+const AttendanceView = lazy(() => import("./components/AttendanceView").then((m) => ({ default: m.AttendanceView })));
+const ViolationsView = lazy(() => import("./components/ViolationsView").then((m) => ({ default: m.ViolationsView })));
+const WarningsView = lazy(() => import("./components/WarningsView").then((m) => ({ default: m.WarningsView })));
+const AchievementsView = lazy(() => import("./components/AchievementsView").then((m) => ({ default: m.AchievementsView })));
+const MonthlyEvaluationView = lazy(() => import("./components/MonthlyEvaluationView").then((m) => ({ default: m.MonthlyEvaluationView })));
+const ManagerAiAssistant = lazy(() => import("./components/ManagerAiAssistant").then((m) => ({ default: m.ManagerAiAssistant })));
+const SystemSettingsView = lazy(() => import("./components/SystemSettingsView").then((m) => ({ default: m.SystemSettingsView })));
+const IncidentsView = lazy(() => import("./components/IncidentsView").then((m) => ({ default: m.IncidentsView })));
+const EquipmentView = lazy(() => import("./components/EquipmentView").then((m) => ({ default: m.EquipmentView })));
+const RiskManagementView = lazy(() => import("./components/RiskManagementView").then((m) => ({ default: m.RiskManagementView })));
+const ReportsView = lazy(() => import("./components/ReportsView").then((m) => ({ default: m.ReportsView })));
+const SupportView = lazy(() => import("./components/SupportView").then((m) => ({ default: m.SupportView })));
+const OfficialCircularsView = lazy(() => import("./components/OfficialCircularsView").then((m) => ({ default: m.OfficialCircularsView })));
+const SiteHandoverView = lazy(() => import("./components/SiteHandoverView").then((m) => ({ default: m.SiteHandoverView })));
+const FireExtinguishersView = lazy(() => import("./components/FireExtinguishersView").then((m) => ({ default: m.FireExtinguishersView })));
+const FireSafetyTrainingView = lazy(() => import("./components/FireSafetyTrainingView").then((m) => ({ default: m.FireSafetyTrainingView })));
+const ViolationMonitoringView = lazy(() => import("./components/ViolationMonitoringView").then((m) => ({ default: m.ViolationMonitoringView })));
+const LeavePermissionsView = lazy(() => import("./components/LeavePermissionsView").then((m) => ({ default: m.LeavePermissionsView })));
+const FingerprintCorrectionsView = lazy(() => import("./components/FingerprintCorrectionsView").then((m) => ({ default: m.FingerprintCorrectionsView })));
+const FirstAidCenterView = lazy(() => import("./components/FirstAidCenterView").then((m) => ({ default: m.FirstAidCenterView })));
+const AiIntelligenceCenterView = lazy(() => import("./components/AiIntelligenceCenterView").then((m) => ({ default: m.AiIntelligenceCenterView })));
+const ControlCenterView = lazy(() => import("./components/ControlCenterView").then((m) => ({ default: m.ControlCenterView })));
+const ManagersPermissionsView = lazy(() => import("./components/ManagersPermissionsView").then((m) => ({ default: m.ManagersPermissionsView })));
+const ManagerReviewView = lazy(() => import("./components/ManagerReviewView").then((m) => ({ default: m.ManagerReviewView })));
+const OwnerCenterView = lazy(() => import("./components/OwnerCenterView").then((m) => ({ default: m.OwnerCenterView })));
+const MinistryGeofenceView = lazy(() => import("./components/MinistryGeofenceView").then((m) => ({ default: m.MinistryGeofenceView })));
+const DynamicModuleView = lazy(() => import("./components/DynamicModuleView").then((m) => ({ default: m.DynamicModuleView })));
+const EmployeeChatView = lazy(() => import("./components/EmployeeChatView").then((m) => ({ default: m.EmployeeChatView })));
 import {
   Home,
   MoreHorizontal,
@@ -60,7 +63,138 @@ import {
   ClipboardCheck,
   Eye,
   X,
+  Shield,
+  Users,
+  Clock,
+  Radar,
+  ShieldAlert,
+  FileClock,
+  Fingerprint,
+  CalendarDays,
+  Headphones,
+  Settings,
+  MessageSquare,
 } from "lucide-react";
+
+const BOTTOM_TAB_META: Record<
+  string,
+  { label: string; shortLabel: string; icon: React.ElementType }
+> = {
+  dashboard: { label: "الرئيسية", shortLabel: "الرئيسية", icon: Home },
+  control_center: { label: "القيادة", shortLabel: "القيادة", icon: Shield },
+  employee_chat: { label: "شات الموظفين", shortLabel: "الشات", icon: MessageSquare },
+  employees: { label: "الموظفون", shortLabel: "الموظفون", icon: Users },
+  attendance: { label: "الحضور", shortLabel: "الحضور", icon: Clock },
+  site_handover: { label: "استلام الموقع", shortLabel: "الموقع", icon: ArrowRightLeft },
+  fire_extinguishers: { label: "الطفايات", shortLabel: "الطفايات", icon: Flame },
+  circulars: { label: "التعاميم", shortLabel: "التعاميم", icon: FileText },
+  radar: { label: "الرادار", shortLabel: "الرادار", icon: Radar },
+  incidents: { label: "الحوادث", shortLabel: "الحوادث", icon: ShieldAlert },
+  leave_permissions: { label: "الاستئذانات", shortLabel: "الاستئذان", icon: FileClock },
+  fingerprint_corrections: { label: "البصمة", shortLabel: "البصمة", icon: Fingerprint },
+  violations: { label: "المخالفات", shortLabel: "المخالفات", icon: AlertOctagon },
+  shifts: { label: "الورديات", shortLabel: "الورديات", icon: CalendarDays },
+  support: { label: "الدعم", shortLabel: "الدعم", icon: Headphones },
+  settings: { label: "الإعدادات", shortLabel: "الإعدادات", icon: Settings },
+};
+
+const TabLoadingFallback: React.FC = () => (
+  <div dir="rtl" className="flex-1 flex items-center justify-center p-10 text-xs text-slate-500 dark:text-slate-300">
+    <div className="flex items-center gap-2.5 bg-white/90 dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] px-4 py-2.5 rounded-2xl shadow-xs">
+      <div className="w-4 h-4 rounded-full border-2 border-[#0891b2] border-t-transparent animate-spin" />
+      <span className="font-bold">جاري تحميل القسم...</span>
+    </div>
+  </div>
+);
+
+const ChatToastNotificationBanner: React.FC<{ onOpenChat: (dmPeerId?: string | null) => void }> = ({
+  onOpenChat,
+}) => {
+  const { latestToast, dismissToast } = useEmployeeChat();
+  if (!latestToast) return null;
+  return (
+    <div
+      dir="rtl"
+      className="fixed top-20 left-4 right-4 sm:left-6 sm:right-auto sm:w-96 z-50 animate-fade-in"
+    >
+      <div className="rounded-2xl bg-[#0a2540] text-white border border-cyan-400/50 shadow-2xl p-3.5 flex items-start gap-3">
+        <button
+          type="button"
+          onClick={() => {
+            const peerId = latestToast.kind === "private" ? latestToast.peerUserId || null : null;
+            dismissToast();
+            onOpenChat(peerId);
+          }}
+          className="flex-1 flex items-start gap-2.5 text-right min-w-0 cursor-pointer"
+        >
+          <div className="w-10 h-10 rounded-xl bg-[#0891b2] text-white flex items-center justify-center shrink-0">
+            <MessageSquare className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-cyan-300">
+              <span>
+                {latestToast.kind === "private"
+                  ? "رسالة خاصة جديدة"
+                  : "رسالة جديدة في شات الموظفين"}
+              </span>
+            </div>
+            <div className="text-xs font-black text-white truncate">
+              {latestToast.senderName}
+            </div>
+            <p className="text-[11px] text-slate-200 line-clamp-2 leading-snug">
+              {latestToast.previewText}
+            </p>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={dismissToast}
+          className="p-1 text-slate-300 hover:text-white cursor-pointer shrink-0"
+          aria-label="إغلاق التنبيه"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+const MobileMenuBadgeIcon: React.FC = () => {
+  const { unreadCount, chatEnabled } = useEmployeeChat();
+  const { user } = useAuth();
+  const showBadge =
+    Boolean(user && user.status === "active" && !user.isArchived && user.role !== "owner" && chatEnabled) &&
+    unreadCount > 0;
+  return (
+    <span className="relative inline-flex">
+      <MoreHorizontal className="w-5 h-5" />
+      {showBadge && (
+        <span className="absolute -top-1.5 -left-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-mono font-black flex items-center justify-center">
+          {unreadCount > 99 ? "99+" : unreadCount}
+        </span>
+      )}
+    </span>
+  );
+};
+
+const BottomTabIconWithBadge: React.FC<{ tabId: string; icon: React.ElementType; compact?: boolean }> = ({
+  tabId,
+  icon: Icon,
+  compact = false,
+}) => {
+  const { unreadCount, chatEnabled } = useEmployeeChat();
+  const showBadge = tabId === "employee_chat" && chatEnabled && unreadCount > 0;
+  return (
+    <span className="relative inline-flex">
+      <Icon className={compact ? "w-4 h-4" : "w-5 h-5"} />
+      {showBadge && (
+        <span className="absolute -top-1.5 -left-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-mono font-black flex items-center justify-center">
+          {unreadCount > 99 ? "99+" : unreadCount}
+        </span>
+      )}
+    </span>
+  );
+};
 
 function MainDashboard() {
   const {
@@ -71,12 +205,13 @@ function MainDashboard() {
     openAuthModal,
     closeAuthModal,
   } = useAuth();
-  const { refreshBranding, refreshSettings } = useSettings();
+  const { refreshBranding, refreshSettings, activeAppDesign, sharedSettings, refreshAppDesign } = useSettings();
   useWebPush();
   const radarExitMonitor = useRadarExitMonitor();
   const ministryGeofenceMonitor = useMinistryGeofenceMonitor();
   const [activeTab, setActiveTab] = useState<ExecutiveTab>("dashboard");
   const [focusedViolationId, setFocusedViolationId] = useState<string | null>(null);
+  const [focusedDmPeerId, setFocusedDmPeerId] = useState<string | null>(null);
   const [radarExitFocusSignal, setRadarExitFocusSignal] = useState<number>(0);
   const [authBannerNotice, setAuthBannerNotice] = useState<string | null>(null);
 
@@ -105,20 +240,23 @@ function MainDashboard() {
   useEffect(() => {
     if (isApprovedActiveUser && user?.id) {
       void refreshBranding(user);
+      void refreshAppDesign(user);
       void fetchDynamicModules();
     } else {
+      void refreshAppDesign(null);
       setDynamicModules([]);
       setDynamicModulesLoaded(false);
     }
-  }, [isApprovedActiveUser, user?.id, user?.role, refreshBranding, fetchDynamicModules]);
+  }, [isApprovedActiveUser, user?.id, user?.role, refreshBranding, refreshAppDesign, fetchDynamicModules]);
 
   useSyncRefresh(
-    ["dynamic_modules", "settings", "branding", "*"],
+    ["dynamic_modules", "settings", "branding", "app_design", "*"],
     () => {
       if (isApprovedActiveUser && user?.id) {
         void fetchDynamicModules();
         void refreshSettings();
         void refreshBranding(user);
+        void refreshAppDesign(user);
       }
     },
     isApprovedActiveUser
@@ -128,9 +266,28 @@ function MainDashboard() {
   const [deviceFrameMode, setDeviceFrameMode] = useState<"phone" | "fullscreen">("fullscreen");
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const managerDefaultSetRef = React.useRef<string | null>(null);
+  const hasUserNavigatedRef = React.useRef<boolean>(false);
+  const designLandingAppliedRef = React.useRef<string | null>(null);
   const isManager = isApprovedActiveUser && user?.role === "manager";
   const isPrimaryManager = isApprovedActiveUser && isPrimaryManagerUser(user);
   const isOwner = isApprovedActiveUser && isOwnerUser(user);
+  const effectiveDesign = isOwner ? null : activeAppDesign;
+
+  const isTabBlockedByDesign = React.useCallback(
+    (tabId: ExecutiveTab | string) => {
+      if (isOwner || !effectiveDesign) return false;
+      if (tabId === "owner_center" || tabId === "support") return false;
+      if (effectiveDesign.hiddenTabs?.includes(tabId)) return true;
+      if (
+        effectiveDesign.features?.enableAiAssistant === false &&
+        (tabId === "ai_intelligence_center" || tabId === "ai_assistant")
+      ) {
+        return true;
+      }
+      return false;
+    },
+    [isOwner, effectiveDesign]
+  );
 
   const [stagingPreviewActive, setStagingPreviewActive] = useState(false);
   const [previewPerspective, setPreviewPerspective] = useState<"manager" | "employee">("manager");
@@ -165,7 +322,7 @@ function MainDashboard() {
 
   useEffect(() => {
     fetchReleaseStatus();
-  }, [fetchReleaseStatus, activeTab]);
+  }, [fetchReleaseStatus]);
 
   // Handle deep-link query params & initial role-aware landing tab
   React.useEffect(() => {
@@ -174,6 +331,7 @@ function MainDashboard() {
       const params = new URLSearchParams(window.location.search);
       const tab = params.get("tab") as ExecutiveTab | null;
       const violationId = params.get("violationId");
+      const dmPeerId = params.get("dmPeerId");
       if (tab === "managers_permissions" && isPrimaryManager) {
         setActiveTab("managers_permissions");
         hasExplicitTab = true;
@@ -208,8 +366,12 @@ function MainDashboard() {
       } else if (tab === "ministry_geofence" && canAccessTab(user, "ministry_geofence")) {
         setActiveTab("ministry_geofence");
         hasExplicitTab = true;
+      } else if (tab === "employee_chat" && canAccessTab(user, "employee_chat")) {
+        setActiveTab("employee_chat");
+        if (dmPeerId) setFocusedDmPeerId(dmPeerId);
+        hasExplicitTab = true;
       }
-      if (tab || violationId) {
+      if (tab || violationId || dmPeerId) {
         window.history.replaceState({}, "", window.location.pathname);
       }
     } catch {
@@ -218,15 +380,41 @@ function MainDashboard() {
 
     if (!isApprovedActiveUser) {
       managerDefaultSetRef.current = null;
+      hasUserNavigatedRef.current = false;
+      designLandingAppliedRef.current = null;
       setActiveTab("dashboard");
       return;
     }
 
     if (!hasExplicitTab && user?.id && managerDefaultSetRef.current !== user.id) {
       managerDefaultSetRef.current = user.id;
+      hasUserNavigatedRef.current = false;
+      designLandingAppliedRef.current = null;
       setActiveTab(getDefaultLandingTabForUser(user));
     }
   }, [isApprovedActiveUser, user?.id, user?.role, isPrimaryManager]);
+
+  // Apply configured design landing tab once on initial load if permitted
+  React.useEffect(() => {
+    if (!isApprovedActiveUser || !user?.id || isOwner) return;
+    if (hasUserNavigatedRef.current) return;
+    const desiredLanding = effectiveDesign?.defaultLandingTab as ExecutiveTab | undefined;
+    if (
+      desiredLanding &&
+      designLandingAppliedRef.current !== `${user.id}:${desiredLanding}` &&
+      canAccessTab(user, desiredLanding) &&
+      !isTabBlockedByDesign(desiredLanding)
+    ) {
+      designLandingAppliedRef.current = `${user.id}:${desiredLanding}`;
+      setActiveTab(desiredLanding);
+    }
+  }, [
+    isApprovedActiveUser,
+    user,
+    isOwner,
+    effectiveDesign?.defaultLandingTab,
+    isTabBlockedByDesign,
+  ]);
 
   // If live permissions change and current tab becomes restricted, move to an allowed tab immediately
   React.useEffect(() => {
@@ -237,7 +425,9 @@ function MainDashboard() {
     if (typeof activeTab === "string" && activeTab.startsWith("dynamic:")) {
       if (dynamicModulesLoaded) {
         const modId = activeTab.slice("dynamic:".length);
-        const found = dynamicModules.find((m) => m.id === modId && m.enabled);
+        const found = dynamicModules.find(
+          (m) => m.id === modId && m.enabled && (user?.role === "owner" || m.published !== false)
+        );
         if (!found) {
           setActiveTab(getDefaultLandingTabForUser(user));
         }
@@ -294,6 +484,15 @@ function MainDashboard() {
         ) {
           setActiveTab("ministry_geofence");
           setShowMobileMenu(false);
+        } else if (
+          payloadData.type === "employee_chat" ||
+          payloadData.type === "employee_private_chat"
+        ) {
+          if (payloadData.dmPeerId) {
+            setFocusedDmPeerId(String(payloadData.dmPeerId));
+          }
+          setActiveTab("employee_chat");
+          setShowMobileMenu(false);
         }
       }
     };
@@ -322,6 +521,7 @@ function MainDashboard() {
       setShowMobileMenu(false);
       return;
     }
+    hasUserNavigatedRef.current = true;
     setActiveTab(tab);
     setShowMobileMenu(false);
     radarExitMonitor.refreshExitStatus();
@@ -524,8 +724,10 @@ function MainDashboard() {
       );
     }
 
-    if (!canAccessTab(user, activeTab)) {
+    if (!canAccessTab(user, activeTab) || isTabBlockedByDesign(activeTab)) {
       const fallbackTab = getDefaultLandingTabForUser(user);
+      const safeFallback = isTabBlockedByDesign(fallbackTab) ? "dashboard" : fallbackTab;
+      const blockedByDesign = canAccessTab(user, activeTab) && isTabBlockedByDesign(activeTab);
       return (
         <div className="p-6 max-w-xl mx-auto mt-10" dir="rtl">
           <div className="bg-white dark:bg-[#09213a] border border-rose-200 dark:border-rose-500/30 rounded-2xl p-6 text-center space-y-3">
@@ -533,14 +735,18 @@ function MainDashboard() {
               <Lock className="w-6 h-6" />
             </div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              صلاحية مقيدة — لا تملك صلاحية الوصول إلى هذا القسم
+              {blockedByDesign
+                ? "هذا القسم مخفي حالياً وفق إعدادات التطبيق المعتمدة"
+                : "صلاحية مقيدة — لا تملك صلاحية الوصول إلى هذا القسم"}
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              هذا القسم غير مدرج ضمن الصلاحيات الممنوحة لحسابك من قِبل المدير الأساسي للمنظومة.
+              {blockedByDesign
+                ? "تم إخفاء هذا القسم أو تعطيله من مركز المالك لهذا التطبيق."
+                : "هذا القسم غير مدرج ضمن الصلاحيات الممنوحة لحسابك من قِبل المدير الأساسي للمنظومة."}
             </p>
             <button
               type="button"
-              onClick={() => navigateTo(fallbackTab)}
+              onClick={() => navigateTo(safeFallback)}
               className="px-4 py-2 rounded-xl bg-[#0891b2] hover:bg-[#0284c7] text-white text-xs font-bold cursor-pointer"
             >
               الانتقال إلى قسمي المسموح
@@ -554,7 +760,9 @@ function MainDashboard() {
 
     if (typeof activeTab === "string" && activeTab.startsWith("dynamic:")) {
       const modId = activeTab.slice("dynamic:".length);
-      const matchedModule = dynamicModules.find((m) => m.id === modId && m.enabled);
+      const matchedModule = dynamicModules.find(
+        (m) => m.id === modId && m.enabled && (user?.role === "owner" || m.published !== false)
+      );
       if (matchedModule) {
         return (
           <DynamicModuleView
@@ -601,6 +809,14 @@ function MainDashboard() {
         ) : null;
       case "control_center":
         return <ControlCenterView onNavigate={navigateTo} />;
+      case "employee_chat":
+        return (
+          <EmployeeChatView
+            onBack={() => navigateTo(defaultHome)}
+            initialDmPeerId={focusedDmPeerId}
+            onConsumeDmPeerId={() => setFocusedDmPeerId(null)}
+          />
+        );
       case "dashboard":
         return (
           <CommandCenterDashboard
@@ -716,6 +932,56 @@ function MainDashboard() {
     }
   };
 
+  const resolvedBottomTabs = React.useMemo(() => {
+    const rawTabs =
+      effectiveDesign?.bottomNavTabs && effectiveDesign.bottomNavTabs.length > 0
+        ? effectiveDesign.bottomNavTabs
+        : ["dashboard", "site_handover", "fire_extinguishers", "circulars"];
+    const valid = rawTabs.filter((tabId) => {
+      if (!BOTTOM_TAB_META[tabId]) return false;
+      if (isTabBlockedByDesign(tabId)) return false;
+      if (!isApprovedActiveUser) return true;
+      return canAccessTab(user, tabId as ExecutiveTab);
+    });
+    if (valid.length > 0) return valid.slice(0, 4);
+    const fallback = ["dashboard", "site_handover", "fire_extinguishers", "circulars"].filter(
+      (tabId) =>
+        !isTabBlockedByDesign(tabId) &&
+        (!isApprovedActiveUser || canAccessTab(user, tabId as ExecutiveTab))
+    );
+    return fallback.length > 0 ? fallback.slice(0, 4) : ["dashboard"];
+  }, [effectiveDesign?.bottomNavTabs, isApprovedActiveUser, user, isTabBlockedByDesign]);
+
+  const renderAppAnnouncementBanner = () => {
+    if (isOwner || !effectiveDesign?.features?.appNoticeBannerEnabled) return null;
+    const title = effectiveDesign.features.appNoticeBannerTitle?.trim();
+    const message = effectiveDesign.features.appNoticeBannerMessage?.trim();
+    if (!title && !message) return null;
+    const tone = effectiveDesign.features.appNoticeBannerTone || "info";
+    const toneClasses =
+      tone === "warning"
+        ? "bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-500/40 text-amber-950 dark:text-amber-100"
+        : tone === "emerald"
+        ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-500/40 text-emerald-950 dark:text-emerald-100"
+        : "bg-cyan-50 dark:bg-[#082440] border-cyan-300 dark:border-cyan-500/40 text-[#0a2540] dark:text-cyan-100";
+    return (
+      <div
+        dir="rtl"
+        className={`mx-3 mt-3 rounded-2xl border px-4 py-2.5 text-right flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${toneClasses}`}
+      >
+        <div className="space-y-0.5">
+          {title && <div className="text-xs font-black">{title}</div>}
+          {message && <p className="text-[11px] opacity-90 leading-relaxed">{message}</p>}
+        </div>
+        {sharedSettings?.supportPhone && (
+          <span className="text-[10.5px] font-mono tabular-nums opacity-80 shrink-0" dir="ltr">
+            {sharedSettings.supportPhone}
+          </span>
+        )}
+      </div>
+    );
+  };
+
   // Bottom Navigation Bar for Mobile Touch PWA
   const renderBottomNav = () => (
     <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#061c34]/95 dark:bg-[#051526]/95 backdrop-blur-md border-t border-[#143554] flex items-center justify-around py-2 px-1 text-white shadow-xl">
@@ -751,58 +1017,33 @@ function MainDashboard() {
         </>
       ) : (
         <>
-          {/* 1. الرئيسية */}
-          <button
-            onClick={() => navigateTo("dashboard")}
-            className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
-              activeTab === "dashboard" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
-            }`}
-          >
-            <Home className="w-5 h-5" />
-            <span className="text-[10px]">الرئيسية</span>
-          </button>
+          {resolvedBottomTabs.map((tabId) => {
+            const meta = BOTTOM_TAB_META[tabId] || BOTTOM_TAB_META.dashboard;
+            const customLabel = effectiveDesign?.tabLabels?.[tabId]?.trim();
+            const Icon = meta.icon;
+            const active = activeTab === tabId;
+            return (
+              <button
+                key={tabId}
+                onClick={() => navigateTo(tabId as ExecutiveTab)}
+                className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
+                  active ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
+                }`}
+              >
+                <BottomTabIconWithBadge tabId={tabId} icon={Icon} />
+                <span className="text-[10px]">{customLabel || meta.label}</span>
+              </button>
+            );
+          })}
 
-          {/* 2. استلام وتسليم الموقع */}
-          <button
-            onClick={() => navigateTo("site_handover")}
-            className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
-              activeTab === "site_handover" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
-            }`}
-          >
-            <ArrowRightLeft className="w-5 h-5" />
-            <span className="text-[10px]">استلام الموقع</span>
-          </button>
-
-          {/* 3. معدات إطفاء الحريق */}
-          <button
-            onClick={() => navigateTo("fire_extinguishers")}
-            className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
-              activeTab === "fire_extinguishers" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
-            }`}
-          >
-            <Flame className="w-5 h-5" />
-            <span className="text-[10px]">الطفايات</span>
-          </button>
-
-          {/* 4. التعاميم */}
-          <button
-            onClick={() => navigateTo("circulars")}
-            className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
-              activeTab === "circulars" ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
-            }`}
-          >
-            <FileText className="w-5 h-5" />
-            <span className="text-[10px]">التعاميم</span>
-          </button>
-
-          {/* 5. جميع القوائم (المزيد) */}
+          {/* جميع القوائم (المزيد) */}
           <button
             onClick={() => setShowMobileMenu(true)}
             className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl transition-colors cursor-pointer ${
               showMobileMenu ? "text-cyan-300 font-bold bg-cyan-500/15" : "text-slate-300/80 hover:text-white"
             }`}
           >
-            <MoreHorizontal className="w-5 h-5" />
+            <MobileMenuBadgeIcon />
             <span className="text-[10px]">القوائم</span>
           </button>
         </>
@@ -810,8 +1051,28 @@ function MainDashboard() {
     </nav>
   );
 
+  const canvasBgImageStyle: React.CSSProperties | undefined = effectiveDesign?.backgroundImageUrl
+    ? {
+        backgroundImage: `url(${effectiveDesign.backgroundImageUrl})`,
+        backgroundSize: "cover",
+        backgroundPosition: "center",
+        backgroundAttachment: "fixed",
+      }
+    : undefined;
+
   return (
-    <div className="min-h-screen bg-[#eef5fa] dark:bg-[#051424] text-slate-900 dark:text-slate-100 flex flex-col font-sans select-none transition-colors">
+    <EmployeeChatProvider activeTab={activeTab}>
+    <div
+      data-app-compact={effectiveDesign?.features?.compactCardsMode ? "true" : undefined}
+      className="min-h-screen app-canvas-bg text-slate-900 dark:text-slate-100 flex flex-col font-sans select-none transition-colors"
+      style={canvasBgImageStyle}
+    >
+      <ChatToastNotificationBanner
+        onOpenChat={(dmPeerId) => {
+          if (dmPeerId) setFocusedDmPeerId(dmPeerId);
+          navigateTo("employee_chat");
+        }}
+      />
       {/* Executive Header with Brand Emblem, Live Clock & Mobile Switcher */}
       <ExecutiveHeader
         onOpenNotifications={() => navigateTo("incidents")}
@@ -850,7 +1111,7 @@ function MainDashboard() {
           {/* Realistic iPhone Frame Chassis */}
           <div className="relative w-full max-w-[395px] h-[835px] max-h-[88vh] bg-black rounded-[48px] p-3 shadow-2xl border-4 border-slate-700/80 ring-1 ring-white/10 flex flex-col overflow-hidden">
             {/* Phone Screen Inner Bezel */}
-            <div className="relative flex-1 bg-[#eef5fa] dark:bg-[#051424] rounded-[38px] overflow-hidden flex flex-col">
+            <div className="relative flex-1 app-canvas-bg rounded-[38px] overflow-hidden flex flex-col">
               {/* iPhone Status Bar */}
               <div className="h-10 bg-[#eef5fa] dark:bg-[#06182c] flex items-center justify-between px-6 shrink-0 z-40 select-none">
                 <span className="text-[12px] font-bold text-slate-900 dark:text-slate-100 font-sans tracking-tight" dir="ltr">
@@ -870,53 +1131,35 @@ function MainDashboard() {
               {/* Screen Body */}
               <div className="flex-1 overflow-y-auto flex flex-col relative">
                 {renderStagingControlBar()}
+                {renderAppAnnouncementBanner()}
                 {renderExitMonitorBanner()}
-                {renderActiveView()}
+                <Suspense fallback={<TabLoadingFallback />}>{renderActiveView()}</Suspense>
               </div>
 
               {/* Bottom Nav Bar (Pinned inside Phone Screen) */}
               <nav className="bg-[#061c34] text-white flex items-center justify-around py-2 px-1 border-t border-[#143554] shrink-0 z-40">
-                <button
-                  onClick={() => navigateTo("dashboard")}
-                  className={`flex flex-col items-center gap-0.5 text-[9px] py-0.5 px-1.5 cursor-pointer ${
-                    activeTab === "dashboard" ? "text-cyan-300 font-bold" : "text-slate-300/80"
-                  }`}
-                >
-                  <Home className="w-4 h-4" />
-                  <span>الرئيسية</span>
-                </button>
-                <button
-                  onClick={() => navigateTo("site_handover")}
-                  className={`flex flex-col items-center gap-0.5 text-[9px] py-0.5 px-1.5 cursor-pointer ${
-                    activeTab === "site_handover" ? "text-cyan-300 font-bold" : "text-slate-300/80"
-                  }`}
-                >
-                  <ArrowRightLeft className="w-4 h-4" />
-                  <span>الموقع</span>
-                </button>
-                <button
-                  onClick={() => navigateTo("fire_extinguishers")}
-                  className={`flex flex-col items-center gap-0.5 text-[9px] py-0.5 px-1.5 cursor-pointer ${
-                    activeTab === "fire_extinguishers" ? "text-cyan-300 font-bold" : "text-slate-300/80"
-                  }`}
-                >
-                  <Flame className="w-4 h-4" />
-                  <span>الطفايات</span>
-                </button>
-                <button
-                  onClick={() => navigateTo("circulars")}
-                  className={`flex flex-col items-center gap-0.5 text-[9px] py-0.5 px-1.5 cursor-pointer ${
-                    activeTab === "circulars" ? "text-cyan-300 font-bold" : "text-slate-300/80"
-                  }`}
-                >
-                  <FileText className="w-4 h-4" />
-                  <span>التعاميم</span>
-                </button>
+                {resolvedBottomTabs.map((tabId) => {
+                  const meta = BOTTOM_TAB_META[tabId] || BOTTOM_TAB_META.dashboard;
+                  const customShort = effectiveDesign?.tabLabels?.[tabId]?.trim();
+                  const Icon = meta.icon;
+                  return (
+                    <button
+                      key={tabId}
+                      onClick={() => navigateTo(tabId as ExecutiveTab)}
+                      className={`flex flex-col items-center gap-0.5 text-[9px] py-0.5 px-1.5 cursor-pointer ${
+                        activeTab === tabId ? "text-cyan-300 font-bold" : "text-slate-300/80"
+                      }`}
+                    >
+                      <BottomTabIconWithBadge tabId={tabId} icon={Icon} compact />
+                      <span>{customShort || meta.shortLabel}</span>
+                    </button>
+                  );
+                })}
                 <button
                   onClick={() => setShowMobileMenu(true)}
                   className="flex flex-col items-center gap-0.5 text-[9px] py-0.5 px-2 cursor-pointer text-slate-300/80 hover:text-cyan-300"
                 >
-                  <MoreHorizontal className="w-4 h-4" />
+                  <MobileMenuBadgeIcon />
                   <span>القوائم</span>
                 </button>
               </nav>
@@ -943,17 +1186,20 @@ function MainDashboard() {
             </div>
 
             {/* Main Content Area */}
-            <main className="flex-1 flex flex-col overflow-y-auto bg-[#eef5fa] dark:bg-[#051424] text-slate-900 dark:text-slate-100 pb-20 lg:pb-0 transition-colors">
+            <main className="flex-1 flex flex-col overflow-y-auto app-canvas-bg text-slate-900 dark:text-slate-100 pb-20 lg:pb-0 transition-colors">
               {renderStagingControlBar()}
+              {renderAppAnnouncementBanner()}
               {renderExitMonitorBanner()}
-              {renderActiveView()}
+              <Suspense fallback={<TabLoadingFallback />}>{renderActiveView()}</Suspense>
             </main>
           </div>
 
           {/* Desktop Footer (Matching Master Reference Footer Bar) */}
-          <div className="hidden lg:block">
-            <ExecutiveFooter />
-          </div>
+          {!effectiveDesign?.features?.hideFooter && (
+            <div className="hidden lg:block">
+              <ExecutiveFooter />
+            </div>
+          )}
 
           {/* Mobile Bottom Bar for touch mobile viewports */}
           <div className="lg:hidden">
@@ -1004,6 +1250,7 @@ function MainDashboard() {
         />
       )}
     </div>
+    </EmployeeChatProvider>
   );
 }
 
