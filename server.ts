@@ -5934,6 +5934,12 @@ function findUserByIdentity(users: User[], rawIdentity: string): User | undefine
   );
   if (byUsername) return byUsername;
 
+  // 0b. Convenience alias for active Owner account ("owner" or "المالك")
+  if (lowerInput === "owner" || trimmed === "المالك" || trimmed === "مالك المنظومة") {
+    const activeOwner = users.find((u) => !u.isArchived && u.role === "owner" && u.status === "active");
+    if (activeOwner) return activeOwner;
+  }
+
   // 1. Match by exact Employee ID or User ID (case-insensitive) e.g. OWN-001, MGR-001, SEC-101, EMP-101
   const byExactEmpId = users.find(
     (u) =>
@@ -6266,7 +6272,46 @@ app.post("/api/auth/owner-login", async (req, res) => {
       ((await bcrypt.compare(rawPass, matchedUser.passwordHash!)) ||
         (cleanPass !== rawPass && (await bcrypt.compare(cleanPass, matchedUser.passwordHash!))));
 
+    // Also allow signing in directly with an active one-time temporary recovery password sent via email
     if (!ownerMatched) {
+      const recoveryRecord = db.ownerRecoveryCode;
+      if (
+        recoveryRecord &&
+        recoveryRecord.ownerUserId === matchedUser.id &&
+        !recoveryRecord.invalidatedAt &&
+        !recoveryRecord.usedAt &&
+        recoveryRecord.codeHash
+      ) {
+        const expiresMs = new Date(recoveryRecord.expiresAt).getTime();
+        if (Number.isFinite(expiresMs) && Date.now() <= expiresMs) {
+          const normalizedTempCode = normalizeArabicNumerals(rawPass).replace(/\s+/g, "").toUpperCase();
+          const tempMatched =
+            (await bcrypt.compare(normalizedTempCode, recoveryRecord.codeHash)) ||
+            (rawPass !== normalizedTempCode && (await bcrypt.compare(rawPass, recoveryRecord.codeHash)));
+          if (tempMatched) {
+            recoveryRecord.usedAt = new Date().toISOString();
+            matchedUser.ownerPasswordRecoveryRequired = true;
+            const tempOwnerToken = signOwnerSessionToken(matchedUser);
+            appendOwnerSecurityLog(db, {
+              actionType: "owner_recovery_login",
+              actorUserId: matchedUser.id,
+              actorName: matchedUser.name,
+              actorRole: "owner",
+              details: `تم دخول المالك "${matchedUser.name}" بنجاح بكلمة المرور المؤقتة (لمرة واحدة) — بانتظار تعيين كلمة المرور الرسمية الجديدة من داخل التطبيق.`,
+              ip: req.ip || null,
+              severity: "warning",
+            });
+            saveDB(db);
+            return res.json({
+              message: "تم الدخول بكلمة المرور المؤقتة بنجاح. يرجى تعيين كلمة المرور الرسمية الجديدة الآن من داخل مركز المالك.",
+              user: sanitizeUserForClient(matchedUser, true),
+              ownerToken: tempOwnerToken,
+              requiresOwnerPasswordReset: true,
+            });
+          }
+        }
+      }
+
       appendOwnerSecurityLog(db, {
         actionType: "owner_login_failed",
         actorUserId: matchedUser.id,

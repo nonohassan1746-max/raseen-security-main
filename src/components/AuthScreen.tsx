@@ -17,6 +17,8 @@ import {
   Building2,
   ArrowRight,
   KeyRound,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { AuthModalMode, useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
@@ -139,8 +141,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     () => localStorage.getItem("saved_phone") || localBinding?.identity || ""
   );
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [ownerIdentityInput, setOwnerIdentityInput] = useState("");
   const [ownerPasswordInput, setOwnerPasswordInput] = useState("");
+  const [showOwnerPassword, setShowOwnerPassword] = useState(false);
   const [ownerLoginMethod, setOwnerLoginMethod] = useState<"password" | "recovery_code">("password");
   const [ownerRecoveryCodeInput, setOwnerRecoveryCodeInput] = useState("");
   const [rememberMe] = useState(() => localStorage.getItem("remember_me") === "true");
@@ -187,7 +191,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setError(null);
     setSuccessMessage(null);
     setRegCompletedInfo(null);
-  }, [initialMode, allowSelfRegistration]);
+  }, [initialMode]);
+
+  useEffect(() => {
+    if (!allowSelfRegistration && mode === "register") {
+      setMode("login");
+    }
+  }, [allowSelfRegistration, mode]);
 
   useEffect(() => {
     fetch("/api/auth/owner-setup-status")
@@ -881,16 +891,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           {/* Input 2: Password */}
           <div className="relative">
             <input
-              type="password"
+              type={showPassword ? "text" : "password"}
+              dir="ltr"
               required
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="كلمة المرور"
-              className="w-full h-12 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-xl px-4 pl-11 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400 shadow-xs text-right font-medium"
+              className="w-full h-12 bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-xl px-4 pl-11 pr-11 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#0891b2] dark:focus:border-cyan-400 shadow-xs text-right font-medium"
             />
-            <div className="absolute left-3.5 top-3.5 text-slate-400">
+            <div className="absolute right-3.5 top-3.5 text-slate-400 pointer-events-none">
               <Lock className="w-4 h-4" />
             </div>
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+              className="absolute left-3 top-3 p-1 text-slate-400 hover:text-[#0891b2] dark:hover:text-cyan-300 cursor-pointer transition-colors"
+            >
+              {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
           </div>
 
           {/* Helper hint */}
@@ -1354,7 +1374,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         )}
 
-        {/* Owner Login Method Switcher: Official Password vs One-Time Temporary Recovery Code */}
+        {/* Owner Login Method Switcher: Official Password vs One-Time Temporary Password */}
         <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#041222] border border-cyan-400/25 mb-4">
           <button
             type="button"
@@ -1386,7 +1406,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             }`}
           >
             <KeyRound className="w-3.5 h-3.5" />
-            <span>رمز دخول مؤقت</span>
+            <span>كلمة المرور المؤقتة</span>
           </button>
         </div>
 
@@ -1418,23 +1438,32 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </label>
               <div className="relative">
                 <input
-                  type="password"
+                  type={showOwnerPassword ? "text" : "password"}
+                  dir="ltr"
                   required
                   autoComplete="current-password"
                   value={ownerPasswordInput}
                   onChange={(e) => setOwnerPasswordInput(e.target.value)}
                   placeholder="أدخل كلمة مرور حساب المالك"
-                  className="w-full h-12 bg-[#041222] border border-cyan-500/35 rounded-xl px-4 pl-11 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400 text-right font-medium"
+                  className="w-full h-12 bg-[#041222] border border-cyan-500/35 rounded-xl px-4 pl-11 pr-11 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400 text-right font-medium"
                 />
-                <div className="absolute left-3.5 top-3.5 text-amber-300/80">
+                <div className="absolute right-3.5 top-3.5 text-amber-300/80 pointer-events-none">
                   <Lock className="w-4 h-4" />
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setShowOwnerPassword((prev) => !prev)}
+                  aria-label={showOwnerPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                  className="absolute left-3 top-3 p-1 text-amber-300/80 hover:text-amber-200 cursor-pointer transition-colors"
+                >
+                  {showOwnerPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
             </div>
           ) : (
             <div>
               <label className="block text-[11px] font-bold text-cyan-200 mb-1.5">
-                رمز الدخول المؤقت (صالح لمرة واحدة فقط)
+                كلمة المرور المؤقتة (صالح لمرة واحدة فقط)
               </label>
               <div className="relative">
                 <input
@@ -1444,7 +1473,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   autoComplete="one-time-code"
                   value={ownerRecoveryCodeInput}
                   onChange={(e) => setOwnerRecoveryCodeInput(e.target.value.toUpperCase())}
-                  placeholder="RSN-XXXX-XXXX"
+                  placeholder="أدخل كلمة المرور المؤقتة"
                   className="w-full h-12 bg-[#041222] border border-cyan-400/50 rounded-xl px-4 pl-11 text-sm font-mono tracking-widest uppercase text-cyan-200 placeholder-slate-500 focus:outline-none focus:border-cyan-300 text-center font-bold"
                 />
                 <div className="absolute left-3.5 top-3.5 text-cyan-300">
@@ -1459,7 +1488,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <span>
               {ownerLoginMethod === "recovery_code" ? (
                 <>
-                  الرمز المؤقت مخصص <strong>لحساب المالك الرئيسي فقط</strong>، صالح لمرة واحدة ولمدة محدودة. فور نجاح الدخول سيُطلب تعيين كلمة مرور رسمية جديدة وإلغاء الرمز المؤقت نهائياً مع توثيق العملية في سجل الأمان.
+                  كلمة المرور المؤقتة مخصصة <strong>لحساب المالك الرئيسي فقط</strong>، صالحة لمرة واحدة فقط. فور نجاح الدخول سيُطلب تعيين كلمة مرور رسمية جديدة وإلغاء الكلمة المؤقتة نهائياً مع توثيق العملية في سجل الأمان.
                 </>
               ) : (
                 <>
@@ -1487,7 +1516,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               {isLoading
                 ? "جارٍ التحقق الأمني..."
                 : ownerLoginMethod === "recovery_code"
-                ? "الدخول المؤقت واستعادة كلمة المرور الرسمية"
+                ? "الدخول بكلمة المرور المؤقتة وتغييرها"
                 : "الدخول إلى مركز المالك"}
             </span>
           </button>

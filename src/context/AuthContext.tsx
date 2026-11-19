@@ -3,6 +3,7 @@ import { AuthUser, BiometricModality } from "../types";
 import {
   OWNER_TOKEN_STORAGE_KEY,
   isApiRateLimited,
+  invalidateApiGetCache,
   safeReadJson,
   extractApiErrorMessage,
 } from "../utils/fetchSessionInterceptor";
@@ -189,6 +190,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
+  const commitAuthenticatedSession = useCallback(
+    (nextUser: AuthUser, ownerToken?: string | null) => {
+      try {
+        if (nextUser.role === "owner" && ownerToken) {
+          localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, String(ownerToken));
+        } else if (nextUser.role !== "owner") {
+          localStorage.removeItem(OWNER_TOKEN_STORAGE_KEY);
+        }
+        if (nextUser.status === "active" && !nextUser.isArchived) {
+          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextUser));
+          localStorage.removeItem("explicit_logout");
+        }
+      } catch {
+        // ignore storage errors
+      }
+      userRef.current = nextUser;
+      invalidateApiGetCache();
+      setUser(nextUser);
+    },
+    []
+  );
+
   useEffect(() => {
     userRef.current = user;
     if (user && user.status === "active" && !user.isArchived) {
@@ -232,12 +255,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           pendingSupervisorApproval: Boolean(data.pendingSupervisorApproval),
         };
       }
-      if (data.user?.role === "owner" && data.ownerToken) {
-        localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, String(data.ownerToken));
-      } else {
-        localStorage.removeItem(OWNER_TOKEN_STORAGE_KEY);
-      }
-      setUser(data.user);
+      commitAuthenticatedSession(
+        data.user,
+        data.user?.role === "owner" ? data.ownerToken : null
+      );
       clearPendingRegistration();
       setAuthModalOpen(false);
       syncBus.reconcileWithServer(true);
@@ -272,8 +293,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           nonOwnerRejected: true,
         };
       }
-      localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, String(data.ownerToken));
-      setUser(data.user);
+      commitAuthenticatedSession(data.user, String(data.ownerToken));
       clearPendingRegistration();
       setAuthModalOpen(false);
       syncBus.reconcileWithServer(true);
@@ -314,8 +334,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           nonOwnerRejected: true,
         };
       }
-      localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, String(data.ownerToken));
-      setUser(data.user);
+      commitAuthenticatedSession(data.user, String(data.ownerToken));
       clearPendingRegistration();
       setAuthModalOpen(false);
       syncBus.reconcileWithServer(true);
@@ -456,13 +475,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           error: result.error || "تعذر تسجيل الدخول عبر المصادقة البيومترية للجهاز.",
         };
       }
-      if (result.user.role === "owner" && result.ownerToken) {
-        localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, String(result.ownerToken));
-      } else {
-        localStorage.removeItem(OWNER_TOKEN_STORAGE_KEY);
-      }
-      userRef.current = result.user;
-      setUser(result.user);
+      commitAuthenticatedSession(
+        result.user,
+        result.user.role === "owner" ? result.ownerToken : null
+      );
       clearPendingRegistration();
       setAuthModalOpen(false);
       syncBus.reconcileWithServer(true);
@@ -503,10 +519,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!res.ok) {
         return { success: false, error: resData.error || "تعذر تهيئة حساب المالك." };
       }
-      if (resData.ownerToken) {
-        localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, String(resData.ownerToken));
-      }
-      setUser(resData.user);
+      commitAuthenticatedSession(resData.user, resData.ownerToken || null);
       setAuthModalOpen(false);
       return { success: true, message: resData.message };
     } catch (err: any) {
@@ -516,14 +529,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const syncOwnerSession = useCallback((updatedUser: AuthUser, ownerToken?: string) => {
-    if (ownerToken) {
-      localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, ownerToken);
-    }
-    userRef.current = updatedUser;
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updatedUser));
-    setUser(updatedUser);
-  }, []);
+  const syncOwnerSession = useCallback(
+    (updatedUser: AuthUser, ownerToken?: string) => {
+      commitAuthenticatedSession(updatedUser, ownerToken || null);
+    },
+    [commitAuthenticatedSession]
+  );
 
   const activate = async (phone: string, code: string, newPass: string) => {
     setIsLoading(true);
@@ -694,14 +705,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     abortControllerRef.current = controller;
 
     try {
+      const sessionHeaders: Record<string, string> = {
+        "x-user-id": String(currentUser.id),
+        "x-user-role": String(currentUser.role || "employee"),
+      };
+      if (currentUser.role === "owner") {
+        const storedOwnerToken = localStorage.getItem(OWNER_TOKEN_STORAGE_KEY);
+        if (storedOwnerToken) {
+          sessionHeaders["x-owner-token"] = storedOwnerToken;
+        }
+      }
       const res = await fetch("/api/auth/session-profile", {
         method: "GET",
         cache: "no-store",
         signal: controller.signal,
-        headers: {
-          "x-user-id": String(currentUser.id),
-          "x-user-role": String(currentUser.role || "employee"),
-        },
+        headers: sessionHeaders,
       });
       if (res.status === 401 || res.status === 403 || res.status === 404) {
         localStorage.setItem("explicit_logout", "true");

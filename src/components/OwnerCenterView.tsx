@@ -845,6 +845,7 @@ export const OwnerCenterView: React.FC = () => {
   // Post-Temporary-Recovery Official Password Reset Banner State
   const [recoveryNewPassword, setRecoveryNewPassword] = useState("");
   const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState("");
+  const [showRecoveryPasswords, setShowRecoveryPasswords] = useState(false);
   const [savingRecoveryPassword, setSavingRecoveryPassword] = useState(false);
 
   // Automated Daily Backup Config State
@@ -967,7 +968,6 @@ export const OwnerCenterView: React.FC = () => {
   // Owner Security & Profile State
   const [ownerName, setOwnerName] = useState(user?.name || "");
   const [ownerPhone, setOwnerPhone] = useState(user?.phone || "");
-  const [ownerEmail, setOwnerEmail] = useState(user?.email || "");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmNewPassword, setConfirmNewPassword] = useState("");
@@ -977,7 +977,6 @@ export const OwnerCenterView: React.FC = () => {
     if (user) {
       setOwnerName(user.name || "");
       setOwnerPhone(user.phone || "");
-      setOwnerEmail(user.email || "");
       setChgExecutor((prev) => prev || user.name || "مالك المنظومة");
       setVerExecutor((prev) => prev || user.name || "مالك المنظومة");
     }
@@ -2180,7 +2179,7 @@ export const OwnerCenterView: React.FC = () => {
         body: JSON.stringify({
           name: ownerName,
           phone: ownerPhone,
-          email: ownerEmail,
+          email: null,
           currentPassword: newPassword ? currentPassword : undefined,
           newPassword: newPassword || undefined,
         }),
@@ -2429,14 +2428,14 @@ export const OwnerCenterView: React.FC = () => {
             <div className="space-y-1 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm sm:text-base font-black text-amber-200">
-                  تم الدخول المؤقت — يرجى تعيين كلمة المرور الرسمية الجديدة الآن
+                  تم الدخول بكلمة المرور المؤقتة — يرجى تعيين كلمة المرور الرسمية الجديدة الآن
                 </h2>
                 <span className="px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[10.5px] font-bold">
                   جلسة استعادة مؤقتة
                 </span>
               </div>
               <p className="text-xs text-cyan-100/90 leading-relaxed">
-                لإكمال استعادة حساب المالك الرئيسي وحماية المركز بشكل دائم، قم بتعيين كلمة المرور الرسمية الجديدة وحفظها أدناه. فور الحفظ سيتم <strong>إلغاء بيانات الدخول المؤقتة نهائياً</strong> وتوثيق الاستعادة في سجل الأمان، ليصبح الدخول مستقبلاً بكلمة المرور الرسمية الجديدة فقط.
+                لإكمال استعادة حساب المالك الرئيسي وحماية المركز بشكل دائم، قم بتعيين كلمة المرور الرسمية الجديدة وحفظها أدناه. فور الحفظ سيتم <strong>إلغاء كلمة المرور المؤقتة نهائياً</strong> وتوثيق الاستعادة في سجل الأمان، ليصبح الدخول مستقبلاً بكلمة المرور الرسمية الجديدة فقط.
               </p>
             </div>
           </div>
@@ -2449,32 +2448,54 @@ export const OwnerCenterView: React.FC = () => {
               <label className="block text-[11px] font-bold text-amber-200 mb-1">
                 كلمة المرور الرسمية الجديدة (8 خانات على الأقل)
               </label>
-              <input
-                type="password"
-                required
-                minLength={8}
-                autoComplete="new-password"
-                value={recoveryNewPassword}
-                onChange={(e) => setRecoveryNewPassword(e.target.value)}
-                placeholder="أدخل كلمة المرور الرسمية الجديدة"
-                className="w-full h-10 px-3.5 rounded-xl bg-[#041222] border border-cyan-400/45 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400"
-              />
+              <div className="relative">
+                <input
+                  type={showRecoveryPasswords ? "text" : "password"}
+                  dir="ltr"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={recoveryNewPassword}
+                  onChange={(e) => setRecoveryNewPassword(e.target.value)}
+                  placeholder="أدخل كلمة المرور الرسمية الجديدة"
+                  className="w-full h-10 px-3.5 pl-10 rounded-xl bg-[#041222] border border-cyan-400/45 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400 text-right"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowRecoveryPasswords((prev) => !prev)}
+                  aria-label={showRecoveryPasswords ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                  className="absolute left-2.5 top-2.5 text-amber-300/80 hover:text-amber-200 cursor-pointer"
+                >
+                  {showRecoveryPasswords ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             <div>
               <label className="block text-[11px] font-bold text-amber-200 mb-1">
                 تأكيد كلمة المرور الرسمية الجديدة
               </label>
-              <input
-                type="password"
-                required
-                minLength={8}
-                autoComplete="new-password"
-                value={recoveryConfirmPassword}
-                onChange={(e) => setRecoveryConfirmPassword(e.target.value)}
-                placeholder="أعد كتابة كلمة المرور الرسمية"
-                className="w-full h-10 px-3.5 rounded-xl bg-[#041222] border border-cyan-400/45 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400"
-              />
+              <div className="relative">
+                <input
+                  type={showRecoveryPasswords ? "text" : "password"}
+                  dir="ltr"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={recoveryConfirmPassword}
+                  onChange={(e) => setRecoveryConfirmPassword(e.target.value)}
+                  placeholder="أعد كتابة كلمة المرور الرسمية"
+                  className="w-full h-10 px-3.5 pl-10 rounded-xl bg-[#041222] border border-cyan-400/45 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400 text-right"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowRecoveryPasswords((prev) => !prev)}
+                  aria-label={showRecoveryPasswords ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                  className="absolute left-2.5 top-2.5 text-amber-300/80 hover:text-amber-200 cursor-pointer"
+                >
+                  {showRecoveryPasswords ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             <button
@@ -2486,7 +2507,7 @@ export const OwnerCenterView: React.FC = () => {
               <span>
                 {savingRecoveryPassword
                   ? "جارٍ الحفظ وإلغاء المؤقت..."
-                  : "حفظ كلمة المرور الرسمية وإلغاء الرمز المؤقت"}
+                  : "حفظ كلمة المرور الرسمية وإلغاء المؤقت"}
               </span>
             </button>
           </form>
@@ -5343,33 +5364,18 @@ export const OwnerCenterView: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
-                    رقم جوال المالك للدخول
-                  </label>
-                  <input
-                    type="tel"
-                    dir="ltr"
-                    required
-                    value={ownerPhone}
-                    onChange={(e) => setOwnerPhone(e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
-                    البريد الإلكتروني (اختياري للدخول)
-                  </label>
-                  <input
-                    type="email"
-                    dir="ltr"
-                    value={ownerEmail}
-                    onChange={(e) => setOwnerEmail(e.target.value)}
-                    placeholder="owner@domain.com"
-                    className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
-                  />
-                </div>
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
+                  رقم جوال المالك للدخول
+                </label>
+                <input
+                  type="tel"
+                  dir="ltr"
+                  required
+                  value={ownerPhone}
+                  onChange={(e) => setOwnerPhone(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
+                />
               </div>
 
               <div className="pt-2 border-t border-[#cadce9] dark:border-[#184468] space-y-2.5">

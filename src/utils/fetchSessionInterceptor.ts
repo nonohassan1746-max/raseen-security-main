@@ -264,6 +264,20 @@ export function installFetchSessionInterceptor(): void {
         }
         if (sessionHeaders["x-owner-token"] && !mergedHeaders.has("x-owner-token")) {
           mergedHeaders.set("x-owner-token", sessionHeaders["x-owner-token"]);
+        } else if (
+          !mergedHeaders.has("x-owner-token") &&
+          (mergedHeaders.get("x-user-role") === "owner" ||
+            urlStr.includes("/api/owner/") ||
+            urlStr.includes("/api/auth/session-profile"))
+        ) {
+          try {
+            const fallbackOwnerToken = localStorage.getItem(OWNER_TOKEN_STORAGE_KEY);
+            if (fallbackOwnerToken) {
+              mergedHeaders.set("x-owner-token", fallbackOwnerToken);
+            }
+          } catch {
+            // ignore storage errors
+          }
         }
 
         const method = String(
