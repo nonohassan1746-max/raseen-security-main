@@ -51,6 +51,15 @@ interface AuthContextType {
     error?: string;
     nonOwnerRejected?: boolean;
   }>;
+  loginOwnerWithRecoveryCode: (
+    identity: string,
+    recoveryCode: string
+  ) => Promise<{
+    success: boolean;
+    error?: string;
+    nonOwnerRejected?: boolean;
+    requiresOwnerPasswordReset?: boolean;
+  }>;
   register: (data: {
     username: string;
     password: string;
@@ -269,6 +278,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthModalOpen(false);
       syncBus.reconcileWithServer(true);
       return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || "فشل الاتصال بالخادم." };
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const loginOwnerWithRecoveryCode = async (identity: string, recoveryCode: string) => {
+    setIsLoading(true);
+    try {
+      const res = await fetch("/api/auth/owner-recovery-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          identity,
+          phone: identity,
+          username: identity,
+          recoveryCode,
+          code: recoveryCode,
+        }),
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        return {
+          success: false,
+          error: extractApiErrorMessage(res, data, "تعذر التحقق من رمز الدخول المؤقت للمالك."),
+          nonOwnerRejected: Boolean(data.nonOwnerRejected),
+        };
+      }
+      if (data.user?.role !== "owner" || !data.ownerToken) {
+        return {
+          success: false,
+          error: "الدخول بالرمز المؤقت مخصص لحساب المالك الرئيسي فقط.",
+          nonOwnerRejected: true,
+        };
+      }
+      localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, String(data.ownerToken));
+      setUser(data.user);
+      clearPendingRegistration();
+      setAuthModalOpen(false);
+      syncBus.reconcileWithServer(true);
+      return {
+        success: true,
+        requiresOwnerPasswordReset: Boolean(
+          data.requiresOwnerPasswordReset ?? data.user?.requiresOwnerPasswordReset
+        ),
+      };
     } catch (err: any) {
       return { success: false, error: err?.message || "فشل الاتصال بالخادم." };
     } finally {
@@ -761,6 +817,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         closeAuthModal,
         login,
         loginOwner,
+        loginOwnerWithRecoveryCode,
         register,
         checkPendingRegistrationStatus,
         clearPendingRegistration,

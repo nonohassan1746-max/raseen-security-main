@@ -47,14 +47,24 @@ import { useEmployeeChat } from "../../context/EmployeeChatContext";
 import { useSyncRefresh } from "../../utils/syncBus";
 import { canAccessTab } from "../../utils/permissions";
 import { safeReadJson } from "../../utils/fetchSessionInterceptor";
-import { DynamicModuleDefinition } from "../../types";
+import {
+  DevCenterModuleId,
+  DynamicModuleDefinition,
+  RaseenAddonId,
+  VisibleDevCenterModuleDTO,
+  VisibleRaseenAddonDTO,
+} from "../../types";
 import { getDynamicModuleLucideIcon } from "../DynamicModuleView";
+import { getRaseenAddonIcon, RASEEN_ADDON_TITLES } from "../addons/addonIcons";
+import { DEV_CENTER_TITLES, getDevCenterModuleIcon } from "../devcenter/devCenterIcons";
 import { EmployeeSplashLoginPreview } from "./EmployeeSplashLoginPreview";
 
 interface EmployeeMobileShellProps {
   activeTab: ExecutiveTab;
   onNavigate: (tab: ExecutiveTab) => void;
   dynamicModules: DynamicModuleDefinition[];
+  visibleAddons?: VisibleRaseenAddonDTO[];
+  visibleDevModules?: VisibleDevCenterModuleDTO[];
   isPreviewAsEmployee?: boolean;
   onExitEmployeePreview?: () => void;
   children: React.ReactNode;
@@ -98,6 +108,8 @@ export const EmployeeMobileShell: React.FC<EmployeeMobileShellProps> = ({
   activeTab,
   onNavigate,
   dynamicModules,
+  visibleAddons = [],
+  visibleDevModules = [],
   isPreviewAsEmployee = false,
   onExitEmployeePreview,
   children,
@@ -174,6 +186,14 @@ export const EmployeeMobileShell: React.FC<EmployeeMobileShellProps> = ({
 
   const isHome = activeTab === "dashboard";
   const resolvedTitle = (() => {
+    if (typeof activeTab === "string" && activeTab.startsWith("dev:")) {
+      const devId = activeTab.slice("dev:".length) as DevCenterModuleId;
+      return DEV_CENTER_TITLES[devId] || "مركز الهندسة والبرمجة";
+    }
+    if (typeof activeTab === "string" && activeTab.startsWith("addon:")) {
+      const addonId = activeTab.slice("addon:".length) as RaseenAddonId;
+      return RASEEN_ADDON_TITLES[addonId] || "وحدة معتمدة";
+    }
     if (typeof activeTab === "string" && activeTab.startsWith("dynamic:")) {
       const modId = activeTab.slice("dynamic:".length);
       const found = dynamicModules.find((m) => m.id === modId);
@@ -256,6 +276,28 @@ export const EmployeeMobileShell: React.FC<EmployeeMobileShellProps> = ({
         id: `dynamic:${m.id}` as ExecutiveTab,
         label: m.title,
         icon: getDynamicModuleLucideIcon(m.icon),
+      })),
+    });
+  }
+
+  if (visibleDevModules.length > 0) {
+    directoryGroups.unshift({
+      title: "مركز الهندسة والبرمجة",
+      items: visibleDevModules.map((mod) => ({
+        id: `dev:${mod.id}` as ExecutiveTab,
+        label: mod.shortTitle || mod.title,
+        icon: getDevCenterModuleIcon(mod.id),
+      })),
+    });
+  }
+
+  if (visibleAddons.length > 0) {
+    directoryGroups.unshift({
+      title: "الإضافات والوحدات المعتمدة",
+      items: visibleAddons.map((addon) => ({
+        id: `addon:${addon.id}` as ExecutiveTab,
+        label: addon.title,
+        icon: getRaseenAddonIcon(addon.id),
       })),
     });
   }

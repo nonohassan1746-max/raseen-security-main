@@ -210,7 +210,7 @@ export const MonthlyEvaluationView: React.FC = () => {
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-[11px] text-slate-700 dark:text-slate-300">
           <div className="p-2.5 rounded-xl bg-[#f7fbfe] dark:bg-[#0b2540] border border-[#cadce9] dark:border-[#163d61]">
-            <strong className="text-[#0891b2] dark:text-cyan-300">1. الانضباط والحضور (30%):</strong> خصم 10 نقاط للغياب، و3 نقاط للتأخر الصباحي.
+            <strong className="text-[#0891b2] dark:text-cyan-300">1. الانضباط والحضور (30%):</strong> مهلة سماح معتمدة ({evaluations[0]?.gracePeriodMinutesUsed ?? 10} د)، خصم آلي للتأخر والغياب المؤكد مع استثناء الإجازات والتكليفات المعتمدة.
           </div>
           <div className="p-2.5 rounded-xl bg-[#f7fbfe] dark:bg-[#0b2540] border border-[#cadce9] dark:border-[#163d61]">
             <strong className="text-[#0891b2] dark:text-cyan-300">2. الالتزام باللوائح (30%):</strong> خصم آلي لنقاط المخالفات المعتمدة (5 إلى 20 نقطة).
@@ -293,7 +293,17 @@ export const MonthlyEvaluationView: React.FC = () => {
                       {ev.attendanceScore}/30
                       {ev.lateDays > 0 && (
                         <span className="block text-[9px] text-amber-700 dark:text-amber-300 font-sans">
-                          {ev.lateDays} تأخير
+                          {ev.lateDays} تأخير{ev.totalDelayMinutes ? ` (${ev.totalDelayMinutes} د)` : ""}
+                        </span>
+                      )}
+                      {ev.absenceDays > 0 && (
+                        <span className="block text-[9px] text-rose-600 dark:text-rose-400 font-sans">
+                          {ev.absenceDays} غياب مؤكد
+                        </span>
+                      )}
+                      {(ev.provisionalAbsenceDays || 0) > 0 && (
+                        <span className="block text-[9px] text-rose-500/90 dark:text-rose-300/90 font-sans">
+                          {ev.provisionalAbsenceDays} غياب مبدئي
                         </span>
                       )}
                     </td>
@@ -394,6 +404,9 @@ export const MonthlyEvaluationView: React.FC = () => {
                   <span className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold block mb-1">حضور وانصراف</span>
                   <span className="text-base font-bold text-[#0891b2] dark:text-cyan-300 font-mono tabular-nums">
                     {selectedEvaluation.attendanceScore} / 30
+                  </span>
+                  <span className="block text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                    تأخر: {selectedEvaluation.lateDays} ({selectedEvaluation.totalDelayMinutes || 0} د) · غياب مؤكد: {selectedEvaluation.absenceDays}
                   </span>
                 </div>
                 <div className="p-3 rounded-xl bg-[#f7fbfe] dark:bg-[#0b2540] border border-[#cadce9] dark:border-[#163d61]">

@@ -39,6 +39,8 @@ import {
   MessageSquare,
   KeyRound,
   Wrench,
+  Layers,
+  Code2,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSettings } from "../context/SettingsContext";
@@ -46,8 +48,16 @@ import { useEmployeeChat } from "../context/EmployeeChatContext";
 import { canAccessTab, isPrimaryManagerUser } from "../utils/permissions";
 import { BrandEmblem } from "./MinistryEmblem";
 import { useSyncRefresh } from "../utils/syncBus";
-import { DynamicModuleDefinition } from "../types";
+import {
+  DevCenterModuleId,
+  DynamicModuleDefinition,
+  RaseenAddonId,
+  VisibleDevCenterModuleDTO,
+  VisibleRaseenAddonDTO,
+} from "../types";
 import { getDynamicModuleLucideIcon } from "./DynamicModuleView";
+import { getRaseenAddonIcon } from "./addons/addonIcons";
+import { getDevCenterModuleIcon } from "./devcenter/devCenterIcons";
 
 export type ExecutiveTab =
   | "control_center"
@@ -69,6 +79,7 @@ export type ExecutiveTab =
   | "site_handover"
   | "fire_extinguishers"
   | "fire_training"
+  | "drills_center"
   | "first_aid_center"
   | "ai_intelligence_center"
   | "incidents"
@@ -88,9 +99,11 @@ export type ExecutiveTab =
   | "employee_directory"
   | "maintenance"
   | "support"
-  | `dynamic:${string}`;
+  | `dynamic:${string}`
+  | `addon:${RaseenAddonId}`
+  | `dev:${DevCenterModuleId}`;
 
-type SidebarGroupId = "owner" | "custom" | "leadership" | "operations" | "safety" | "intelligence";
+type SidebarGroupId = "owner" | "addons" | "dev_center" | "custom" | "leadership" | "operations" | "safety" | "intelligence";
 
 interface SidebarNavItem {
   id: ExecutiveTab;
@@ -118,6 +131,8 @@ interface ExecutiveSidebarProps {
   onCloseMobileDrawer?: () => void;
   forceEmployeePreview?: boolean;
   dynamicModules?: DynamicModuleDefinition[];
+  visibleAddons?: VisibleRaseenAddonDTO[];
+  visibleDevModules?: VisibleDevCenterModuleDTO[];
 }
 
 const COLLAPSED_STORAGE_KEY = "raseen_sidebar_collapsed_v1";
@@ -125,6 +140,8 @@ const GROUPS_STORAGE_KEY = "raseen_sidebar_groups_v1";
 
 const DEFAULT_OPEN_GROUPS: Record<SidebarGroupId, boolean> = {
   owner: true,
+  addons: true,
+  dev_center: true,
   custom: true,
   leadership: true,
   operations: true,
@@ -175,6 +192,8 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
   onCloseMobileDrawer,
   forceEmployeePreview = false,
   dynamicModules = [],
+  visibleAddons = [],
+  visibleDevModules = [],
 }) => {
   const { logout, user, openAuthModal } = useAuth();
   const { settings, updateSettings, branding, activeAppDesign, sharedSettings } = useSettings();
@@ -334,6 +353,40 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
         ],
       },
       {
+        id: "addons",
+        title: "الإضافات والوحدات المعتمدة",
+        icon: Layers,
+        headerClasses:
+          "bg-[#e6f5f1] text-[#0b5345] border-b border-emerald-200/90 dark:bg-[#082e3b] dark:text-emerald-200 dark:border-emerald-500/25",
+        iconClasses: "text-[#0b5345] dark:text-emerald-300",
+        borderClasses: "border-emerald-200/80 dark:border-[#144a57]",
+        items:
+          !isOwner && isApprovedActiveUser && !user?.maintenanceOnlyAccess
+            ? (visibleAddons || []).map((addon) => ({
+                id: `addon:${addon.id}` as ExecutiveTab,
+                label: addon.title,
+                icon: getRaseenAddonIcon(addon.id),
+              }))
+            : [],
+      },
+      {
+        id: "dev_center",
+        title: "مركز الهندسة والبرمجة",
+        icon: Code2,
+        headerClasses:
+          "bg-[#e8f0fe] text-[#1e3a8a] border-b border-indigo-200/90 dark:bg-[#0c2345] dark:text-indigo-200 dark:border-indigo-500/25",
+        iconClasses: "text-[#1d4ed8] dark:text-indigo-300",
+        borderClasses: "border-indigo-200/80 dark:border-[#1c3a6e]",
+        items:
+          !isOwner && isApprovedActiveUser && !user?.maintenanceOnlyAccess
+            ? (visibleDevModules || []).map((mod) => ({
+                id: `dev:${mod.id}` as ExecutiveTab,
+                label: mod.shortTitle || mod.title,
+                icon: getDevCenterModuleIcon(mod.id),
+              }))
+            : [],
+      },
+      {
         id: "custom",
         title: "أقسام النظام المخصصة",
         icon: FolderPlus,
@@ -462,6 +515,11 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
             icon: BookOpen,
           },
           {
+            id: "drills_center",
+            label: "مركز الفرضيات وتحليل الأداء AI",
+            icon: ShieldCheck,
+          },
+          {
             id: "first_aid_center",
             label: "مركز الإسعافات الأولية",
             icon: HeartPulse,
@@ -533,7 +591,18 @@ export const ExecutiveSidebar: React.FC<ExecutiveSidebarProps> = ({
         ],
       },
     ],
-    [isManager, isMinistryTrialOnly, visibleDynamicByPlacement, chatSummary?.chatTitle, maintenanceAccess.title]
+    [
+      isOwner,
+      isApprovedActiveUser,
+      user?.maintenanceOnlyAccess,
+      isManager,
+      isMinistryTrialOnly,
+      visibleDynamicByPlacement,
+      visibleAddons,
+      visibleDevModules,
+      chatSummary?.chatTitle,
+      maintenanceAccess.title,
+    ]
   );
 
   const systemItems: SidebarNavItem[] = useMemo(

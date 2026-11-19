@@ -10,6 +10,132 @@ import bcrypt from "bcryptjs";
 import { GoogleGenAI, Type } from "@google/genai";
 import * as webpush from "web-push";
 import { WebSocketServer, WebSocket } from "ws";
+import { buildLocalArabicDesignProposal } from "./src/server/ultimateDesignAiEngine";
+import {
+  DRILL_SCENARIO_LABELS,
+  DRILL_SCENARIO_TEMPLATES,
+  GOVERNANCE_NOTICE_AR,
+  RASEEN_DRILLS_AI_ENGINE_VERSION,
+  buildDepartmentReadinessReport,
+  buildDrillExecutiveSummary,
+  buildEmployeePerformanceProfiles,
+  classifyReadinessTier,
+  createDefaultDrillsAiConfig,
+  runFullDrillAiAnalysis,
+  sanitizeDrillsAiConfig,
+} from "./src/server/drillPerformanceAiEngine";
+import {
+  computeGraceCutoffHHMM,
+  createDefaultAttendancePolicy,
+  evaluateCheckInStatus,
+  findApprovedExemptionForEmployeeDate,
+  hasEmployeeCheckedIn,
+  isRecordCountedAsLate,
+  reconcileProvisionalAbsencesForDate,
+  resolveScheduledEmployeesForDay,
+  sanitizeAttendancePolicy,
+} from "./src/server/attendancePolicyEngine";
+import {
+  RASEEN_ADDONS_CATALOG,
+  appendAddonAudit,
+  computeBuildingEfficiencySnapshot,
+  createDefaultAutomationRules,
+  ensureOrgAddonsConfig,
+  evaluateAutomationRuleAgainstDb,
+  generateDigitalIdVerificationCode,
+  generateSignatureSealHash,
+  getVisibleAddonsForActor,
+  isValidRaseenAddonId,
+  resolveAddonAccessForActor,
+  runArabicVoiceAssistantQuery,
+} from "./src/server/raseenAddonsEngine";
+import {
+  DEV_CENTER_CATALOG,
+  analyzeAndExecuteSmartCommand,
+  appendDevCenterAudit,
+  buildTechnicalArchitecturePlan,
+  computeContrastRatio,
+  computeSha256Short,
+  computeVisualAssistantAnalysis,
+  ensureDevCenterOrgConfig,
+  getCostAndExternalServicesStudy,
+  getVisibleDevCenterModulesForActor,
+  isValidDevCenterModuleId,
+  listSafeWorkspaceFiles,
+  readSafeWorkspaceFile,
+  resolveDevCenterModuleAccess,
+  runLiveCompatibilityQa,
+  runPredictiveMaintenanceAnalysis,
+  runSafeExperimentSimulation,
+  runSecurityAndSecretsAudit,
+  runtimeTelemetry,
+  searchSafeWorkspaceCode,
+  validateNoCodeBlueprint,
+  validateProposalInSandbox,
+} from "./src/server/devCenterEngine";
+import {
+  appendMasterDataAudit,
+  buildCentralDatabaseOverview,
+  computeStorageAndCapacityMetrics,
+  createLongTermArchivePackage,
+  ensureMasterDataCenterState,
+  ensureMasterDataDirs,
+  listIndependentVaultReplicas,
+  masterSyncTracker,
+  rotateMasterEncryptionKey,
+  runAes256SelfTest,
+  runBackupRestoreDryRunTest,
+  runDeepDatabaseIntegrityCheck,
+  scanAllMediaAndDocuments,
+  searchMasterDataCenter,
+  verifyLongTermArchiveIntegrity,
+  writeIndependentVaultReplica,
+  type MasterDataCenterDirs,
+} from "./src/server/masterDataCenterEngine";
+import type {
+  AccountSecurityActionLog,
+  AttendanceCorrectionEntry,
+  AttendanceExemptionRecord,
+  AttendanceExemptionType,
+  AttendancePolicyConfig,
+  AttendanceRecordStatus,
+  BuildingEfficiencyReading,
+  CustodyAssetRecord,
+  DevCenterAction,
+  DevCenterCommandLog,
+  DevCenterExperiment,
+  DevCenterModuleId,
+  DevCenterNoCodeBlueprint,
+  DevCenterOrgConfig,
+  DevCenterPredictiveScan,
+  DevCenterProposal,
+  DevCenterQaRun,
+  DevCenterReleaseSnapshot,
+  DevCenterVisualInspection,
+  DigitalTwinZoneCheck,
+  DrillInstructionStep,
+  DrillParticipantEvidence,
+  DrillScenarioType,
+  DrillStatus,
+  DrillsAiSystemConfig,
+  ESignatureRequestRecord,
+  MasterDataCenterState,
+  OwnerCenterThemeConfig,
+  RaseenAddonAction,
+  RaseenAddonAudience,
+  RaseenAddonId,
+  RaseenOrgAddonsConfig,
+  SecurityDrillRecord,
+  SmartAutomationRule,
+  SmartAutomationRunLog,
+  StudioMediaAsset,
+  StudioMediaCategory,
+  UltimateDesignVersionSnapshot,
+  UltimateSectionOverride,
+  UltimateStudioAuditRecord,
+  UltimateStudioState,
+  UltimateWelcomeScreenConfig,
+} from "./src/types";
 
 dotenv.config();
 
@@ -68,6 +194,17 @@ function isStaticReferencePhotoReplay(photo: unknown): boolean {
 }
 
 app.use(express.json({ limit: "50mb" }));
+
+// Live runtime performance & error telemetry middleware for RASEEN AI DEVELOPMENT CENTER
+app.use((req, res, next) => {
+  if (!req.path.startsWith("/api/")) return next();
+  const startedAt = process.hrtime.bigint();
+  res.on("finish", () => {
+    const durationMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
+    runtimeTelemetry.record(req.method, req.originalUrl || req.path, res.statusCode, durationMs);
+  });
+  next();
+});
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
 // Native lightweight gzip compression for JSON & static text/JS/CSS bundles (skips SSE streams & binary media)
@@ -179,9 +316,23 @@ const ai = new GoogleGenAI({
 // Database path
 const DB_FILE = path.resolve(__dirname, "database.json");
 const BACKUPS_DIR = path.resolve(__dirname, ".raseen_backups");
+const OFFSITE_VAULT_DIR = path.resolve(__dirname, ".raseen_offsite_vault");
+const LONG_TERM_ARCHIVE_DIR = path.resolve(__dirname, ".raseen_long_term_archive");
+const MASTER_MEDIA_DIR = path.resolve(__dirname, ".raseen_master_vault_media");
 const DYNAMIC_UPLOADS_DIR = path.resolve(__dirname, ".raseen_dynamic_uploads");
 const CHAT_UPLOADS_DIR = path.resolve(__dirname, ".raseen_chat_uploads");
 const OWNER_HMAC_SECRET_FILE = path.resolve(BACKUPS_DIR, ".owner_hmac_secret");
+
+const MASTER_DATA_DIRS: MasterDataCenterDirs = {
+  projectRoot: __dirname,
+  dbFile: DB_FILE,
+  backupsDir: BACKUPS_DIR,
+  offsiteVaultDir: OFFSITE_VAULT_DIR,
+  archiveVaultDir: LONG_TERM_ARCHIVE_DIR,
+  masterMediaDir: MASTER_MEDIA_DIR,
+  dynamicUploadsDir: DYNAMIC_UPLOADS_DIR,
+  chatUploadsDir: CHAT_UPLOADS_DIR,
+};
 
 type BiometricModality = "face_id" | "fingerprint" | "platform_biometric";
 
@@ -232,6 +383,7 @@ interface User {
   organizationId?: string;
   isMaintenanceOfficer?: boolean;
   maintenanceOnlyAccess?: boolean;
+  ownerPasswordRecoveryRequired?: boolean;
 }
 
 type ShiftType = "morning" | "evening" | "night" | "custom" | "off";
@@ -281,16 +433,29 @@ interface AttendanceRecord {
   userName: string;
   employeeId: string;
   shiftId: string | null;
+  shiftName?: string | null;
   date: string;
   checkInTime: string | null;
   checkInCoords: { lat: number; lng: number } | null;
   checkOutTime: string | null;
   checkOutCoords: { lat: number; lng: number } | null;
-  status: "present" | "late" | "left" | "absent";
+  status: AttendanceRecordStatus;
+  arrivalStatus?: "present" | "late";
   scheduledStart?: string;
   scheduledEnd?: string;
   delayMinutes?: number;
+  gracePeriodAppliedMinutes?: number;
   isOffDayAttendance?: boolean;
+  isProvisionalAbsence?: boolean;
+  exemptionType?: AttendanceExemptionType | null;
+  exemptionRefId?: string | null;
+  exemptionReason?: string | null;
+  reviewStatus?: "auto" | "pending_review" | "reviewed_confirmed" | "corrected";
+  reviewedByUserId?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  reviewNote?: string | null;
+  correctionHistory?: AttendanceCorrectionEntry[];
   verificationMethod?: "camera_auto" | "manual";
   notes?: string;
 }
@@ -1056,6 +1221,10 @@ export interface MonthlyEvaluation {
   achievementsCount: number;
   absenceDays: number;
   lateDays: number;
+  totalDelayMinutes?: number;
+  provisionalAbsenceDays?: number;
+  excusedDays?: number;
+  gracePeriodMinutesUsed?: number;
   notes?: string;
   reviewedBy?: string;
   updatedAt: string;
@@ -1376,6 +1545,28 @@ interface DatabaseSchema {
   keyHandovers?: KeyHandoverRecord[];
   maintenanceConfigs?: Record<string, MaintenanceSystemConfig>;
   maintenanceTickets?: MaintenanceTicket[];
+  drillsAiConfigs?: Record<string, DrillsAiSystemConfig>;
+  securityDrills?: SecurityDrillRecord[];
+  attendancePolicies?: Record<string, AttendancePolicyConfig>;
+  attendanceExemptions?: AttendanceExemptionRecord[];
+  addonsConfigs?: Record<string, RaseenOrgAddonsConfig>;
+  addonTwinChecks?: DigitalTwinZoneCheck[];
+  addonAutomationRules?: SmartAutomationRule[];
+  addonAutomationLogs?: SmartAutomationRunLog[];
+  addonSecurityLogs?: AccountSecurityActionLog[];
+  addonCustodyItems?: CustodyAssetRecord[];
+  addonEfficiencyReadings?: BuildingEfficiencyReading[];
+  addonSignatureRequests?: ESignatureRequestRecord[];
+  devCenterConfigs?: Record<string, DevCenterOrgConfig>;
+  devCenterProposals?: DevCenterProposal[];
+  devCenterReleases?: DevCenterReleaseSnapshot[];
+  devCenterQaRuns?: DevCenterQaRun[];
+  devCenterCommandLogs?: DevCenterCommandLog[];
+  devCenterNoCodeBlueprints?: DevCenterNoCodeBlueprint[];
+  devCenterVisualInspections?: DevCenterVisualInspection[];
+  devCenterExperiments?: DevCenterExperiment[];
+  devCenterPredictiveScans?: DevCenterPredictiveScan[];
+  masterDataCenter?: MasterDataCenterState;
   employeeChatPreferences?: Record<string, EmployeeChatUserPreference>;
   employeePrivateMessages?: EmployeePrivateMessage[];
   employeePrivateReadState?: Record<string, Record<string, string>>;
@@ -1387,6 +1578,20 @@ interface DatabaseSchema {
   organizations?: OrganizationRecord[];
   organizationActivityLogs?: OrganizationActivityEvent[];
   savedOrganizationReports?: SavedOrganizationReportRecord[];
+  ownerRecoveryCode?: OwnerRecoveryCodeRecord | null;
+  ultimateStudio?: UltimateStudioState;
+}
+
+interface OwnerRecoveryCodeRecord {
+  id: string;
+  ownerUserId: string;
+  codeHash: string;
+  codeHint?: string | null;
+  createdAt: string;
+  expiresAt: string;
+  usedAt?: string | null;
+  invalidatedAt?: string | null;
+  invalidatedReason?: string | null;
 }
 
 export type OrganizationCategory = "government" | "company" | "authority" | "institution";
@@ -1436,9 +1641,25 @@ export interface OrganizationSubscriptionConfig {
   notes?: string;
 }
 
+export type OrganizationOperationMode = "unified" | "standalone" | "both";
+
+export interface OrganizationStudioMeta {
+  sectionDesignOverridesDraft: Record<string, UltimateSectionOverride>;
+  sectionDesignOverridesPublished: Record<string, UltimateSectionOverride>;
+  mediaAssets: StudioMediaAsset[];
+  savedVersions: UltimateDesignVersionSnapshot[];
+  auditLogs: UltimateStudioAuditRecord[];
+  aiProposals: UltimateStudioState["aiProposals"];
+  publishedVersionNumber: number;
+  lastPublishedAt: string | null;
+  lastPublishedBy: string | null;
+  hasUnpublishedChanges: boolean;
+}
+
 export interface OrganizationConfigPayload {
   identity: OrganizationIdentityConfig;
   loginDesign: OrganizationLoginDesignConfig;
+  welcomeScreen?: UltimateWelcomeScreenConfig;
   managerDesign: AppDesignConfig;
   employeeDesign: AppDesignConfig;
   sectionRules: OrganizationSectionRule[];
@@ -1478,12 +1699,14 @@ export interface OrganizationRecord {
   englishName?: string;
   category: OrganizationCategory;
   status: OrganizationStatus;
+  operationMode?: OrganizationOperationMode;
   isDefaultRaseen?: boolean;
   contactName?: string;
   contactPhone?: string;
   contactEmail?: string;
   subscription: OrganizationSubscriptionConfig;
   configState: OrganizationConfigState;
+  studioMeta?: OrganizationStudioMeta;
   lastActivityAt?: string | null;
   lastActivitySummary?: string | null;
   createdAt: string;
@@ -2114,6 +2337,11 @@ interface OwnerSecurityLogRecord {
     | "owner_initialized"
     | "owner_login"
     | "owner_login_failed"
+    | "owner_recovery_code_issued"
+    | "owner_recovery_code_revoked"
+    | "owner_recovery_login"
+    | "owner_recovery_login_failed"
+    | "owner_password_recovered"
     | "unauthorized_owner_api_attempt"
     | "owner_profile_updated"
     | "owner_password_rotated"
@@ -2754,6 +2982,7 @@ function mapApiPathToSyncResources(reqPath: string): string[] {
     p.startsWith("/owner/") ||
     p === "/auth/login" ||
     p === "/auth/owner-login" ||
+    p === "/auth/owner-recovery-login" ||
     p === "/auth/owner-setup-status" ||
     p === "/auth/owner-initialize" ||
     p === "/auth/request-password-reset" ||
@@ -2792,6 +3021,7 @@ function mapApiPathToSyncResources(reqPath: string): string[] {
   if (p.startsWith("/equipment")) return ["equipment", "notifications"];
   if (p.startsWith("/fire-extinguishers")) return ["fire_extinguishers"];
   if (p.startsWith("/fire-training")) return ["fire_training"];
+  if (p.startsWith("/drills") || p.startsWith("/owner/drills-ai")) return ["drills", "notifications"];
   if (p.startsWith("/first-aid")) return ["first_aid"];
   if (p.startsWith("/permissions")) return ["permissions", "notifications"];
   if (p.startsWith("/fingerprint-corrections")) {
@@ -2905,6 +3135,15 @@ function emitSyncUpdate(resources: string[], method = "MUTATION", sourcePath = "
       }
     });
   }
+
+  masterSyncTracker.record(
+    currentSyncVersion,
+    method,
+    sourcePath,
+    resources,
+    syncWsClients.size,
+    syncSseClients.size + radarSseClients.size
+  );
 }
 
 function broadcastRadarEvent(eventType: string, payload: unknown): void {
@@ -4142,69 +4381,140 @@ function getDefaultAchievements(): EmployeeAchievement[] {
   ];
 }
 
+function getOrCreateAttendancePolicy(
+  db: DatabaseSchema,
+  organizationId = DEFAULT_ORGANIZATION_ID
+): AttendancePolicyConfig {
+  const orgId = organizationId || DEFAULT_ORGANIZATION_ID;
+  if (!db.attendancePolicies || typeof db.attendancePolicies !== "object") {
+    db.attendancePolicies = {};
+  }
+  if (!db.attendancePolicies[orgId]) {
+    db.attendancePolicies[orgId] = createDefaultAttendancePolicy(orgId);
+  }
+  // Enforce invariant: never mark absent if checked in
+  db.attendancePolicies[orgId].neverAbsentIfCheckedIn = true;
+  return db.attendancePolicies[orgId];
+}
+
+function canActorManageAttendance(caller: User | undefined | null): boolean {
+  if (!caller || caller.isArchived || caller.status !== "active") return false;
+  if (caller.role === "owner") return true;
+  if (caller.role === "manager") {
+    if (isPrimaryManagerUserRecord(caller)) return true;
+    const perms = Array.isArray(caller.permissions) ? caller.permissions : [];
+    return perms.includes("attendance");
+  }
+  return false;
+}
+
 function computeEvaluationsForUsers(users: User[], db: DatabaseSchema): MonthlyEvaluation[] {
-  const currentMonth = new Date().toISOString().slice(0, 7); // "2026-11"
+  const currentMonth = new Date().toISOString().slice(0, 7); // "YYYY-MM"
   return users
-    .filter((u) => u.role === "employee")
+    .filter((u) => u.role === "employee" && !u.isArchived)
     .map((u) => {
-    // 1. Violations in this month (includes الوقوف الخاطئ and all active violations)
-    const userViolations = (db.violations || []).filter(
-      (v) =>
-        (v.employeeId === u.id || (u.employeeId && v.employeeNumber === u.employeeId)) &&
-        v.status === "معتمدة"
-    );
-    const penaltyPoints = userViolations.reduce((sum, v) => sum + (v.penaltyPoints || 5), 0);
-    const disciplineScore = Math.max(0, 30 - penaltyPoints);
+      const orgId = getUserOrgId(u);
+      const policy = getOrCreateAttendancePolicy(db, orgId);
 
-    // 2. Achievements in this month
-    const userAchievements = (db.achievements || []).filter((a) => a.employeeId === u.id);
-    const bonusPoints = userAchievements.reduce((sum, a) => sum + (a.bonusPoints || 10), 0);
-    const bonusScore = Math.min(10, bonusPoints);
+      // 1. Violations in this month (includes الوقوف الخاطئ and all active violations)
+      const userViolations = (db.violations || []).filter(
+        (v) =>
+          (v.employeeId === u.id || (u.employeeId && v.employeeNumber === u.employeeId)) &&
+          v.status === "معتمدة"
+      );
+      const penaltyPoints = userViolations.reduce((sum, v) => sum + (v.penaltyPoints || 5), 0);
+      const disciplineScore = Math.max(0, 30 - penaltyPoints);
 
-    // 3. Attendance in this month
-    const userAttendance = (db.attendance || []).filter((a) => a.userId === u.id);
-    const lateDays = userAttendance.filter((a) => a.status === "late").length;
-    const absenceDays = userAttendance.filter((a) => a.status === "absent").length;
-    const attendanceDeduction = lateDays * 3 + absenceDays * 10;
-    const attendanceScore = Math.max(0, 30 - attendanceDeduction);
+      // 2. Achievements in this month
+      const userAchievements = (db.achievements || []).filter((a) => a.employeeId === u.id);
+      const bonusPoints = userAchievements.reduce((sum, a) => sum + (a.bonusPoints || 10), 0);
+      const bonusScore = Math.min(10, bonusPoints);
 
-    // 4. Duties & Tours
-    const dutiesScore = 30;
+      // 3. Attendance in this month (with automatic grace period, preserved late status after checkout, and exemptions)
+      const userAttendance = (db.attendance || []).filter(
+        (a) => a.userId === u.id && (!a.date || a.date.startsWith(currentMonth))
+      );
 
-    // Total Score
-    const totalScore = Math.min(100, Math.max(0, attendanceScore + disciplineScore + dutiesScore + bonusScore));
+      const lateRecords = userAttendance.filter((a) => isRecordCountedAsLate(a as any));
+      const lateDays = lateRecords.length;
+      const totalDelayMinutes = lateRecords.reduce((sum, a) => sum + Math.max(0, Number(a.delayMinutes || 0)), 0);
 
-    let grade: "ممتاز" | "جيد جداً" | "جيد" | "يحتاج تحسين" = "ممتاز";
-    if (totalScore >= 90) grade = "ممتاز";
-    else if (totalScore >= 80) grade = "جيد جداً";
-    else if (totalScore >= 70) grade = "جيد";
-    else grade = "يحتاج تحسين";
+      // Rule #4: Never count any record with checkInTime as absent!
+      const confirmedAbsenceDays = userAttendance.filter(
+        (a) => !hasEmployeeCheckedIn(a as any) && a.status === "absent"
+      ).length;
+      const provisionalAbsenceDays = userAttendance.filter(
+        (a) => !hasEmployeeCheckedIn(a as any) && a.status === "provisional_absent"
+      ).length;
+      const excusedDays = userAttendance.filter((a) => a.status === "excused").length;
 
-    const userWarnings = (db.warnings || []).filter((w) => w.employeeId === u.id && w.status === "نشط");
+      const countedAbsenceDays =
+        confirmedAbsenceDays +
+        (policy.countProvisionalAbsenceInEvaluation ? provisionalAbsenceDays : 0);
 
-    return {
-      id: `eval-${u.id}-${currentMonth}`,
-      employeeId: u.id,
-      employeeName: u.name,
-      employeeNumber: u.employeeId,
-      month: currentMonth,
-      baseScore: 100,
-      attendanceScore,
-      disciplineScore,
-      dutiesScore,
-      bonusScore,
-      totalScore,
-      grade,
-      violationsCount: userViolations.length,
-      warningsCount: userWarnings.length,
-      achievementsCount: userAchievements.length,
-      absenceDays,
-      lateDays,
-      notes: penaltyPoints > 0 ? `تم رصد ${userViolations.length} مخالفة معتمدة بخصم ${penaltyPoints} نقطة.` : "سجل انضباطي ناصع ومتميز.",
-      reviewedBy: "حسن داحش محرزي",
-      updatedAt: new Date().toISOString(),
-    };
-  });
+      const lateWeight = Number.isFinite(policy.lateDeductionPoints) ? policy.lateDeductionPoints : 3;
+      const absWeight = Number.isFinite(policy.absenceDeductionPoints) ? policy.absenceDeductionPoints : 10;
+      const attendanceDeduction = lateDays * lateWeight + countedAbsenceDays * absWeight;
+      const attendanceScore = Math.max(0, 30 - attendanceDeduction);
+
+      // 4. Duties & Tours
+      const dutiesScore = 30;
+
+      // Total Score
+      const totalScore = Math.min(100, Math.max(0, attendanceScore + disciplineScore + dutiesScore + bonusScore));
+
+      let grade: "ممتاز" | "جيد جداً" | "جيد" | "يحتاج تحسين" = "ممتاز";
+      if (totalScore >= 90) grade = "ممتاز";
+      else if (totalScore >= 80) grade = "جيد جداً";
+      else if (totalScore >= 70) grade = "جيد";
+      else grade = "يحتاج تحسين";
+
+      const userWarnings = (db.warnings || []).filter((w) => w.employeeId === u.id && w.status === "نشط");
+
+      const noteParts: string[] = [];
+      if (lateDays > 0) {
+        noteParts.push(`تأخر ${lateDays} مرة بإجمالي ${totalDelayMinutes} دقيقة (مهلة السماح ${policy.gracePeriodMinutes} د)`);
+      }
+      if (confirmedAbsenceDays > 0) {
+        noteParts.push(`غياب مؤكد ${confirmedAbsenceDays} يوم`);
+      }
+      if (provisionalAbsenceDays > 0) {
+        noteParts.push(`غياب مبدئي قيد المراجعة (${provisionalAbsenceDays})`);
+      }
+      if (excusedDays > 0) {
+        noteParts.push(`استثناءات/إجازات معتمدة (${excusedDays})`);
+      }
+      if (penaltyPoints > 0) {
+        noteParts.push(`رصد ${userViolations.length} مخالفة معتمدة بخصم ${penaltyPoints} نقطة`);
+      }
+
+      return {
+        id: `eval-${u.id}-${currentMonth}`,
+        employeeId: u.id,
+        employeeName: u.name,
+        employeeNumber: u.employeeId,
+        month: currentMonth,
+        baseScore: 100,
+        attendanceScore,
+        disciplineScore,
+        dutiesScore,
+        bonusScore,
+        totalScore,
+        grade,
+        violationsCount: userViolations.length,
+        warningsCount: userWarnings.length,
+        achievementsCount: userAchievements.length,
+        absenceDays: confirmedAbsenceDays,
+        lateDays,
+        totalDelayMinutes,
+        provisionalAbsenceDays,
+        excusedDays,
+        gracePeriodMinutesUsed: policy.gracePeriodMinutes,
+        notes: noteParts.length > 0 ? noteParts.join(" · ") : "سجل حضور وانضباط ناصع ومتميز.",
+        reviewedBy: "حسن داحش محرزي",
+        updatedAt: new Date().toISOString(),
+      };
+    });
 }
 
 let cachedDbInstance: DatabaseSchema | null = null;
@@ -4361,6 +4671,36 @@ function loadDB(): DatabaseSchema {
         parsed.maintenanceConfigs = {};
       }
       if (!Array.isArray(parsed.maintenanceTickets)) parsed.maintenanceTickets = [];
+      if (!parsed.drillsAiConfigs || typeof parsed.drillsAiConfigs !== "object") {
+        parsed.drillsAiConfigs = {};
+      }
+      if (!Array.isArray(parsed.securityDrills)) parsed.securityDrills = [];
+      if (!parsed.attendancePolicies || typeof parsed.attendancePolicies !== "object") {
+        parsed.attendancePolicies = {};
+      }
+      if (!Array.isArray(parsed.attendanceExemptions)) parsed.attendanceExemptions = [];
+      if (!parsed.addonsConfigs || typeof parsed.addonsConfigs !== "object") {
+        parsed.addonsConfigs = {};
+      }
+      if (!Array.isArray(parsed.addonTwinChecks)) parsed.addonTwinChecks = [];
+      if (!Array.isArray(parsed.addonAutomationRules)) parsed.addonAutomationRules = [];
+      if (!Array.isArray(parsed.addonAutomationLogs)) parsed.addonAutomationLogs = [];
+      if (!Array.isArray(parsed.addonSecurityLogs)) parsed.addonSecurityLogs = [];
+      if (!Array.isArray(parsed.addonCustodyItems)) parsed.addonCustodyItems = [];
+      if (!Array.isArray(parsed.addonEfficiencyReadings)) parsed.addonEfficiencyReadings = [];
+      if (!Array.isArray(parsed.addonSignatureRequests)) parsed.addonSignatureRequests = [];
+      if (!parsed.devCenterConfigs || typeof parsed.devCenterConfigs !== "object") {
+        parsed.devCenterConfigs = {};
+      }
+      if (!Array.isArray(parsed.devCenterProposals)) parsed.devCenterProposals = [];
+      if (!Array.isArray(parsed.devCenterReleases)) parsed.devCenterReleases = [];
+      if (!Array.isArray(parsed.devCenterQaRuns)) parsed.devCenterQaRuns = [];
+      if (!Array.isArray(parsed.devCenterCommandLogs)) parsed.devCenterCommandLogs = [];
+      if (!Array.isArray(parsed.devCenterNoCodeBlueprints)) parsed.devCenterNoCodeBlueprints = [];
+      if (!Array.isArray(parsed.devCenterVisualInspections)) parsed.devCenterVisualInspections = [];
+      if (!Array.isArray(parsed.devCenterExperiments)) parsed.devCenterExperiments = [];
+      if (!Array.isArray(parsed.devCenterPredictiveScans)) parsed.devCenterPredictiveScans = [];
+      parsed.masterDataCenter = ensureMasterDataCenterState(parsed.masterDataCenter, MASTER_DATA_DIRS);
       if (!parsed.autoBackupConfig || typeof parsed.autoBackupConfig !== "object") {
         parsed.autoBackupConfig = getDefaultAutoBackupConfig();
       }
@@ -4514,6 +4854,28 @@ function loadDB(): DatabaseSchema {
   init.keyHandovers = [];
   init.maintenanceConfigs = {};
   init.maintenanceTickets = [];
+  init.drillsAiConfigs = {};
+  init.securityDrills = [];
+  init.attendancePolicies = {};
+  init.attendanceExemptions = [];
+  init.addonsConfigs = {};
+  init.addonTwinChecks = [];
+  init.addonAutomationRules = [];
+  init.addonAutomationLogs = [];
+  init.addonSecurityLogs = [];
+  init.addonCustodyItems = [];
+  init.addonEfficiencyReadings = [];
+  init.addonSignatureRequests = [];
+  init.devCenterConfigs = {};
+  init.devCenterProposals = [];
+  init.devCenterReleases = [];
+  init.devCenterQaRuns = [];
+  init.devCenterCommandLogs = [];
+  init.devCenterNoCodeBlueprints = [];
+  init.devCenterVisualInspections = [];
+  init.devCenterExperiments = [];
+  init.devCenterPredictiveScans = [];
+  init.masterDataCenter = ensureMasterDataCenterState(undefined, MASTER_DATA_DIRS);
   init.fireExtinguishers = [];
   init.fireTrainingResults = [];
   init.leavePermissions = [];
@@ -4779,7 +5141,11 @@ function getRequiredPermissionsForApiRoute(
     cleanPath === "/key-management" ||
     cleanPath.startsWith("/key-management/") ||
     cleanPath === "/maintenance" ||
-    cleanPath.startsWith("/maintenance/")
+    cleanPath.startsWith("/maintenance/") ||
+    cleanPath === "/drills" ||
+    cleanPath.startsWith("/drills/") ||
+    cleanPath === "/dev-center" ||
+    cleanPath.startsWith("/dev-center/")
   ) {
     return "ACTIVE_USER";
   }
@@ -4788,6 +5154,7 @@ function getRequiredPermissionsForApiRoute(
   if (
     cleanPath === "/auth/login" ||
     cleanPath === "/auth/owner-login" ||
+    cleanPath === "/auth/owner-recovery-login" ||
     cleanPath === "/auth/register" ||
     cleanPath === "/auth/registration-status" ||
     cleanPath === "/auth/owner-setup-status" ||
@@ -4806,6 +5173,7 @@ function getRequiredPermissionsForApiRoute(
     cleanPath === "/sync/stream" ||
     cleanPath === "/app-design/active" ||
     cleanPath === "/shared-settings/active" ||
+    cleanPath === "/ultimate-studio/runtime" ||
     cleanPath === "/notifications/vapid-public-key" ||
     (upperMethod === "GET" && cleanPath.startsWith("/public/organization"))
   ) {
@@ -4880,6 +5248,9 @@ function getRequiredPermissionsForApiRoute(
     return ["employees"];
   }
 
+  if (cleanPath.startsWith("/addons")) {
+    return "ACTIVE_USER";
+  }
   if (cleanPath.startsWith("/attendance")) {
     return upperMethod === "GET" ? ["attendance", "reports", "dashboard"] : ["attendance"];
   }
@@ -5525,6 +5896,8 @@ function sanitizeUserForClient(user: User, includeOwnBiometrics = false) {
       const cfg = cachedDbInstance?.maintenanceConfigs?.[resolvedOrgId];
       return Boolean(user.maintenanceOnlyAccess || cfg?.isolatedOfficerUserIds?.includes(user.id));
     })(),
+    requiresOwnerPasswordReset:
+      user.role === "owner" ? Boolean(user.ownerPasswordRecoveryRequired) : false,
   };
 
   if (includeOwnBiometrics) {
@@ -5561,18 +5934,26 @@ function findUserByIdentity(users: User[], rawIdentity: string): User | undefine
   );
   if (byUsername) return byUsername;
 
-  // 1. Match by Employee ID (case-insensitive) e.g. MGR-001, SEC-101, EMP-101, mgr-001, 101
-  const upperDigits = upperInput.replace(/\D/g, "");
-  const byEmpId = users.find(
+  // 1. Match by exact Employee ID or User ID (case-insensitive) e.g. OWN-001, MGR-001, SEC-101, EMP-101
+  const byExactEmpId = users.find(
     (u) =>
       !u.isArchived &&
       (u.employeeId.toUpperCase() === upperInput ||
         u.id.toUpperCase() === upperInput ||
         u.employeeId.toUpperCase() === `SEC-${upperInput}` ||
-        u.employeeId.toUpperCase() === `EMP-${upperInput}` ||
-        (upperDigits.length >= 2 && u.employeeId.replace(/\D/g, "") === upperDigits))
+        u.employeeId.toUpperCase() === `EMP-${upperInput}`)
   );
-  if (byEmpId) return byEmpId;
+  if (byExactEmpId) return byExactEmpId;
+
+  // 1a. Loose digit-only Employee ID fallback (only when input is purely numeric, e.g. "101")
+  const isPureNumericId = /^[0-9٠-٩]{2,6}$/.test(trimmed);
+  if (isPureNumericId) {
+    const pureDigits = normalizedDigits.replace(/\D/g, "");
+    const byDigitEmpId = users.find(
+      (u) => !u.isArchived && u.employeeId.replace(/\D/g, "") === pureDigits
+    );
+    if (byDigitEmpId) return byDigitEmpId;
+  }
 
   // 1b. Match by Email (exact case-insensitive, primarily for private Owner login)
   if (trimmed.includes("@")) {
@@ -5924,6 +6305,181 @@ app.post("/api/auth/owner-login", async (req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "تعذر إتمام تسجيل دخول المالك." });
+  }
+});
+
+// 0.b Secure One-Time Temporary Recovery Login (Strictly Primary Owner Account Only)
+app.post("/api/auth/owner-recovery-login", async (req, res) => {
+  try {
+    const { identity, phone, username, recoveryCode, code } = req.body || {};
+    const identityInput = String(identity || username || phone || "").trim();
+    const rawCode = String(recoveryCode || code || "").trim();
+
+    if (!identityInput || !rawCode) {
+      return res.status(400).json({
+        error: "يرجى إدخال معرّف المالك ورمز الدخول المؤقت.",
+      });
+    }
+
+    const normalizedCode = normalizeArabicNumerals(rawCode).replace(/\s+/g, "").toUpperCase();
+    const db = loadDB();
+    const matchedUser = findUserByIdentity(db.users, identityInput);
+
+    if (!matchedUser || matchedUser.isArchived) {
+      appendOwnerSecurityLog(db, {
+        actionType: "owner_recovery_login_failed",
+        actorUserId: "unknown",
+        actorName: identityInput.slice(0, 60),
+        actorRole: "guest",
+        details: `محاولة استعادة دخول فاشلة إلى مركز المالك بمعرف غير معروف (${identityInput.slice(0, 40)}).`,
+        ip: req.ip || null,
+        severity: "warning",
+      });
+      saveDB(db);
+      return res.status(401).json({
+        error: "بيانات الاستعادة غير صحيحة. يرجى التحقق من معرّف المالك ورمز الدخول المؤقت.",
+      });
+    }
+
+    // Strictly reject employees & managers from using Owner recovery login
+    if (matchedUser.role !== "owner") {
+      appendOwnerSecurityLog(db, {
+        actionType: "unauthorized_owner_api_attempt",
+        actorUserId: matchedUser.id,
+        actorName: matchedUser.name,
+        actorRole: matchedUser.role,
+        details: `محاولة مرفوضة لاستخدام رمز الدخول المؤقت لمركز المالك بحساب غير مالك (${matchedUser.role === "manager" ? "مدير" : "موظف"}: ${matchedUser.name}).`,
+        ip: req.ip || null,
+        severity: "critical",
+      });
+      saveDB(db);
+      return res.status(403).json({
+        error: "الدخول بالرمز المؤقت مخصص لحساب المالك الرئيسي فقط، ولا يُسمح للموظفين أو المدراء باستخدامه.",
+        nonOwnerRejected: true,
+      });
+    }
+
+    if (matchedUser.status !== "active") {
+      return res.status(403).json({
+        error: "حساب المالك غير نشط حالياً.",
+      });
+    }
+
+    const recoveryRecord = db.ownerRecoveryCode;
+    if (!recoveryRecord || recoveryRecord.ownerUserId !== matchedUser.id) {
+      appendOwnerSecurityLog(db, {
+        actionType: "owner_recovery_login_failed",
+        actorUserId: matchedUser.id,
+        actorName: matchedUser.name,
+        actorRole: "owner",
+        details: "محاولة دخول برمز مؤقت مع عدم وجود رمز استعادة نشط لحساب المالك.",
+        ip: req.ip || null,
+        severity: "warning",
+      });
+      saveDB(db);
+      return res.status(401).json({
+        error: "لا يوجد رمز دخول مؤقت نشط حالياً أو تم إلغاؤه بعد تحديث كلمة المرور الرسمية.",
+      });
+    }
+
+    if (recoveryRecord.invalidatedAt) {
+      appendOwnerSecurityLog(db, {
+        actionType: "owner_recovery_login_failed",
+        actorUserId: matchedUser.id,
+        actorName: matchedUser.name,
+        actorRole: "owner",
+        details: "محاولة إعادة استخدام رمز دخول مؤقت تم إلغاؤه نهائياً.",
+        ip: req.ip || null,
+        severity: "warning",
+      });
+      saveDB(db);
+      return res.status(401).json({
+        error: "تم إلغاء هذا الرمز المؤقت نهائياً. يرجى الدخول بكلمة المرور الرسمية الجديدة.",
+      });
+    }
+
+    if (recoveryRecord.usedAt) {
+      appendOwnerSecurityLog(db, {
+        actionType: "owner_recovery_login_failed",
+        actorUserId: matchedUser.id,
+        actorName: matchedUser.name,
+        actorRole: "owner",
+        details: "محاولة إعادة استخدام رمز دخول مؤقت صالح لمرة واحدة سبق استخدامه.",
+        ip: req.ip || null,
+        severity: "warning",
+      });
+      saveDB(db);
+      return res.status(401).json({
+        error: "هذا الرمز المؤقت صالح لمرة واحدة فقط وقد تم استخدامه مسبقاً.",
+      });
+    }
+
+    const expiresMs = new Date(recoveryRecord.expiresAt).getTime();
+    if (!Number.isFinite(expiresMs) || Date.now() > expiresMs) {
+      recoveryRecord.invalidatedAt = new Date().toISOString();
+      recoveryRecord.invalidatedReason = "expired";
+      appendOwnerSecurityLog(db, {
+        actionType: "owner_recovery_login_failed",
+        actorUserId: matchedUser.id,
+        actorName: matchedUser.name,
+        actorRole: "owner",
+        details: "محاولة دخول برمز مؤقت منتهي الصلاحية لمركز المالك.",
+        ip: req.ip || null,
+        severity: "warning",
+      });
+      saveDB(db);
+      return res.status(401).json({
+        error: "انتهت صلاحية رمز الدخول المؤقت. يرجى إصدار رمز مؤقت جديد.",
+      });
+    }
+
+    const codeMatches = Boolean(
+      recoveryRecord.codeHash &&
+        ((await bcrypt.compare(normalizedCode, recoveryRecord.codeHash)) ||
+          (rawCode !== normalizedCode && (await bcrypt.compare(rawCode, recoveryRecord.codeHash))))
+    );
+
+    if (!codeMatches) {
+      appendOwnerSecurityLog(db, {
+        actionType: "owner_recovery_login_failed",
+        actorUserId: matchedUser.id,
+        actorName: matchedUser.name,
+        actorRole: "owner",
+        details: "محاولة استعادة دخول فاشلة لمركز المالك برمز مؤقت غير مطابق.",
+        ip: req.ip || null,
+        severity: "warning",
+      });
+      saveDB(db);
+      return res.status(401).json({
+        error: "رمز الدخول المؤقت غير صحيح. يرجى التحقق والمحاولة مرة أخرى.",
+      });
+    }
+
+    // Strictly consume single-use code immediately and enforce official password update
+    const nowIso = new Date().toISOString();
+    recoveryRecord.usedAt = nowIso;
+    matchedUser.ownerPasswordRecoveryRequired = true;
+
+    const ownerToken = signOwnerSessionToken(matchedUser);
+    appendOwnerSecurityLog(db, {
+      actionType: "owner_recovery_login",
+      actorUserId: matchedUser.id,
+      actorName: matchedUser.name,
+      actorRole: "owner",
+      details: `تم دخول المالك "${matchedUser.name}" بنجاح باستخدام رمز الدخول المؤقت (لمرة واحدة) — بانتظار تعيين كلمة المرور الرسمية الجديدة وإلغاء الرمز المؤقت نهائياً.`,
+      ip: req.ip || null,
+      severity: "warning",
+    });
+    saveDB(db);
+
+    return res.json({
+      message: "تم الدخول المؤقت إلى مركز المالك بنجاح. يرجى تعيين كلمة المرور الرسمية الجديدة الآن.",
+      user: sanitizeUserForClient(matchedUser, true),
+      ownerToken,
+      requiresOwnerPasswordReset: true,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إتمام الدخول بالرمز المؤقت." });
   }
 });
 
@@ -9837,6 +10393,9 @@ function autoRecordAttendanceCheckIn(
     (a) => a.userId === user.id && a.date === dateStr && !a.checkInTime
   );
 
+  const userOrgId = getUserOrgId(user);
+  const policy = getOrCreateAttendancePolicy(db, userOrgId);
+
   const assignedShift =
     (user.shiftId ? (db.shifts || []).find((s) => s.id === user.shiftId) : undefined) ||
     (db.shifts || []).find(
@@ -9846,39 +10405,51 @@ function autoRecordAttendanceCheckIn(
   const todaySchedule = schedule?.days?.find((d) => d.dayIndex === dayIndex);
 
   let status: "present" | "late" = "present";
+  let arrivalStatus: "present" | "late" = "present";
   let delayMinutes = 0;
   const scheduledStart = todaySchedule?.startTime || assignedShift?.startTime || "07:00";
   const scheduledEnd = todaySchedule?.endTime || assignedShift?.endTime || "15:00";
+  const shiftName = todaySchedule?.shiftName || assignedShift?.name || "وردية عمل";
   let isOffDayAttendance = false;
   let computedNote = "حضور منضبط بالموعد";
+  let exemptionType: AttendanceExemptionType | null = null;
+  let exemptionRefId: string | null = null;
+  let exemptionReason: string | null = null;
+
+  const approvedExemption = findApprovedExemptionForEmployeeDate({
+    userId: user.id,
+    dateStr,
+    policy,
+    leavePermissions: db.leavePermissions,
+    attendanceExemptions: db.attendanceExemptions,
+    controlTasks: db.controlTasks,
+  });
 
   if (todaySchedule && !todaySchedule.isWorkDay) {
     isOffDayAttendance = true;
     status = "present";
+    arrivalStatus = "present";
+    delayMinutes = 0;
     computedNote = `حضور في يوم راحة أسبوعية (${todaySchedule.dayName}) - تكليف أو عمل إضافي معتمد`;
   } else if (
     (todaySchedule && todaySchedule.isWorkDay && todaySchedule.startTime) ||
     assignedShift?.startTime
   ) {
-    const targetStart = todaySchedule?.startTime || assignedShift?.startTime || "07:00";
-    const [sH, sM] = targetStart.split(":").map(Number);
-    const [cH, cM] = timeStr.split(":").map(Number);
-    const schedMins = (sH || 0) * 60 + (sM || 0);
-    const checkMins = (cH || 0) * 60 + (cM || 0);
-
-    if (checkMins > schedMins) {
-      const diff = checkMins - schedMins;
-      if (diff > 15) {
-        status = "late";
-        delayMinutes = diff;
-        computedNote = `تأخر عن موعد الوردية (${targetStart}) بمقدار ${diff} دقيقة`;
-      } else {
-        status = "present";
-        computedNote = `حضور ضمن فترة السماح (تأخر ${diff} دقيقة)`;
-      }
-    } else {
+    const evalResult = evaluateCheckInStatus(timeStr, scheduledStart, scheduledEnd, policy);
+    if (evalResult.status === "late" && approvedExemption) {
+      // Employee has an approved leave/permission/assignment covering this date: do not penalize as late
       status = "present";
-      computedNote = `حضور مبكر أو منضبط قبل/عند موعد الوردية (${targetStart})`;
+      arrivalStatus = "present";
+      delayMinutes = 0;
+      exemptionType = approvedExemption.type;
+      exemptionRefId = approvedExemption.refId;
+      exemptionReason = approvedExemption.reason;
+      computedNote = `حضور مستثنى من التأخير (${approvedExemption.reason})`;
+    } else {
+      status = evalResult.status;
+      arrivalStatus = evalResult.arrivalStatus;
+      delayMinutes = evalResult.delayMinutes;
+      computedNote = evalResult.note;
     }
   }
 
@@ -9888,38 +10459,65 @@ function autoRecordAttendanceCheckIn(
 
   let record: AttendanceRecord;
   if (stubToday) {
+    // Rule #4: Once check-in is registered, clear any provisional/auto absence status!
+    stubToday.organizationId = userOrgId;
+    stubToday.shiftId = user.shiftId || assignedShift?.id || stubToday.shiftId || null;
+    stubToday.shiftName = shiftName;
     stubToday.checkInTime = timeStr;
     stubToday.checkInCoords = opts?.coords ?? null;
     stubToday.status = status;
+    stubToday.arrivalStatus = arrivalStatus;
     stubToday.scheduledStart = scheduledStart;
     stubToday.scheduledEnd = scheduledEnd;
     stubToday.delayMinutes = delayMinutes;
+    stubToday.gracePeriodAppliedMinutes = policy.gracePeriodMinutes;
     stubToday.isOffDayAttendance = isOffDayAttendance;
+    stubToday.isProvisionalAbsence = false;
+    stubToday.exemptionType = exemptionType;
+    stubToday.exemptionRefId = exemptionRefId;
+    stubToday.exemptionReason = exemptionReason;
+    stubToday.reviewStatus = status === "late" ? "pending_review" : "auto";
     (stubToday as any).verificationMethod = opts?.sourceLabel ? "camera_auto" : "manual";
     stubToday.notes = finalNote;
     record = stubToday;
   } else {
     record = {
       id: `att-${Date.now()}-${Math.floor(Math.random() * 100)}`,
+      organizationId: userOrgId,
       userId: user.id,
       userName: user.name,
       employeeId: user.employeeId,
       shiftId: user.shiftId || assignedShift?.id || null,
+      shiftName,
       date: dateStr,
       checkInTime: timeStr,
       checkInCoords: opts?.coords ?? null,
       checkOutTime: null,
       checkOutCoords: null,
       status,
+      arrivalStatus,
       scheduledStart,
       scheduledEnd,
       delayMinutes,
+      gracePeriodAppliedMinutes: policy.gracePeriodMinutes,
       isOffDayAttendance,
+      isProvisionalAbsence: false,
+      exemptionType,
+      exemptionRefId,
+      exemptionReason,
+      reviewStatus: status === "late" ? "pending_review" : "auto",
+      reviewedByUserId: null,
+      reviewedByName: null,
+      reviewedAt: null,
+      reviewNote: null,
+      correctionHistory: [],
       verificationMethod: opts?.sourceLabel ? "camera_auto" : "manual",
       notes: finalNote,
     } as AttendanceRecord;
     db.attendance.unshift(record);
   }
+
+  db.evaluations = computeEvaluationsForUsers(db.users, db);
 
   return {
     recorded: true,
@@ -9996,14 +10594,21 @@ function autoRecordAttendanceCheckOut(
   }
 
   if (record && record.checkInTime && !record.checkOutTime) {
+    // Preserve arrivalStatus so late status & delayMinutes are never lost after checkout
+    if (!record.arrivalStatus) {
+      record.arrivalStatus =
+        record.status === "late" || (record.delayMinutes || 0) > 0 ? "late" : "present";
+    }
     record.checkOutTime = timeStr;
     record.checkOutCoords = opts?.coords ?? null;
     record.status = "left";
+    record.isProvisionalAbsence = false;
     if (opts?.sourceLabel) {
       (record as any).verificationMethod = "camera_auto";
       const tag = `انصراف تلقائي عند ${opts.sourceLabel} (${timeStr})`;
       record.notes = record.notes ? `${record.notes} | ${tag}` : tag;
     }
+    db.evaluations = computeEvaluationsForUsers(db.users, db);
 
     if (Array.isArray(db.radarExitAlerts)) {
       db.radarExitAlerts.forEach((al) => {
@@ -10088,8 +10693,15 @@ app.get("/api/attendance", (req, res) => {
     const db = loadDB();
     const reqTimeZone = req.query.timeZone || req.headers["x-timezone"];
     const weekInfo = getWeekInfo(reqTimeZone);
-    const today = formatDateTimeInZone(new Date(), reqTimeZone).dateStr;
+    const nowFormatted = formatDateTimeInZone(new Date(), reqTimeZone);
+    const today = nowFormatted.dateStr;
+    const nowHHMM = nowFormatted.timeStr;
     const currentDayIndex = weekInfo.currentDayIndex;
+
+    const callerId = String(req.headers["x-user-id"] || req.query.userId || "").trim();
+    const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived) : undefined;
+    const activeOrgId = caller ? getUserOrgId(caller) : DEFAULT_ORGANIZATION_ID;
+    const activePolicy = getOrCreateAttendancePolicy(db, activeOrgId);
 
     const managerIds = new Set(
       db.users.filter((u) => u.role === "manager" || u.role === "owner").map((u) => u.id)
@@ -10099,89 +10711,138 @@ app.get("/api/attendance", (req, res) => {
     );
     const schedules = (db.employeeSchedules || []).filter((s) => !managerIds.has(s.userId));
     const shifts = db.shifts || [];
-    const employeeAttendance = db.attendance.filter((a) => !managerIds.has(a.userId));
 
-    // Resolve each active employee's effective schedule today:
-    // Priority 1: Weekly schedule row (respects rest days / custom shift times)
-    // Priority 2: Direct shift assignment (user.shiftId or shift.assignedEmployees)
-    const scheduledTodayList: {
-      userId: string;
-      userName: string;
-      employeeId: string;
-      title: string;
-      scheduledStart: string;
-      scheduledEnd: string;
-      shiftName: string;
-    }[] = [];
-    let totalOffToday = 0;
+    const { scheduled: scheduledTodayList, totalOffToday } = resolveScheduledEmployeesForDay({
+      activeEmployees,
+      employeeSchedules: schedules,
+      shifts,
+      dayIndex: currentDayIndex,
+      getUserOrgId,
+    });
 
-    for (const emp of activeEmployees) {
-      const empSchedule = schedules.find((s) => s.userId === emp.id);
-      if (empSchedule) {
-        const day = empSchedule.days.find((d) => d.dayIndex === currentDayIndex);
-        if (day && day.isWorkDay) {
-          scheduledTodayList.push({
-            userId: emp.id,
-            userName: emp.name,
-            employeeId: emp.employeeId,
-            title: emp.title || "فرد أمن",
-            scheduledStart: day.startTime || "07:00",
-            scheduledEnd: day.endTime || "15:00",
-            shiftName: day.shiftName || "وردية عمل",
-          });
-        } else {
-          totalOffToday += 1;
-        }
-        continue;
-      }
+    // Reconcile automatic provisional absences for shifts that have already ended today
+    const reconcileToday = reconcileProvisionalAbsencesForDate({
+      attendance: db.attendance as any,
+      scheduledSlots: scheduledTodayList,
+      targetDateStr: today,
+      nowDateStr: today,
+      nowHHMM,
+      getPolicyForOrg: (orgId) => getOrCreateAttendancePolicy(db, orgId),
+      leavePermissions: db.leavePermissions,
+      attendanceExemptions: db.attendanceExemptions,
+      controlTasks: db.controlTasks,
+    });
 
-      const assignedShift =
-        (emp.shiftId ? shifts.find((s) => s.id === emp.shiftId) : undefined) ||
-        shifts.find((s) => Array.isArray(s.assignedEmployees) && s.assignedEmployees.includes(emp.id));
+    // Also reconcile yesterday's completed shifts (including overnight shifts that ended this morning)
+    const yesterdayDateObj = new Date(Date.now() - 86400000);
+    const yesterdayFormatted = formatDateTimeInZone(yesterdayDateObj, reqTimeZone);
+    const { scheduled: scheduledYesterdayList } = resolveScheduledEmployeesForDay({
+      activeEmployees,
+      employeeSchedules: schedules,
+      shifts,
+      dayIndex: yesterdayFormatted.dayIndex,
+      getUserOrgId,
+    });
+    const reconcileYesterday = reconcileProvisionalAbsencesForDate({
+      attendance: db.attendance as any,
+      scheduledSlots: scheduledYesterdayList,
+      targetDateStr: yesterdayFormatted.dateStr,
+      nowDateStr: today,
+      nowHHMM,
+      getPolicyForOrg: (orgId) => getOrCreateAttendancePolicy(db, orgId),
+      leavePermissions: db.leavePermissions,
+      attendanceExemptions: db.attendanceExemptions,
+      controlTasks: db.controlTasks,
+    });
 
-      if (assignedShift) {
-        scheduledTodayList.push({
-          userId: emp.id,
-          userName: emp.name,
-          employeeId: emp.employeeId,
-          title: emp.title || "فرد أمن",
-          scheduledStart: assignedShift.startTime || "07:00",
-          scheduledEnd: assignedShift.endTime || "15:00",
-          shiftName: assignedShift.name || "وردية عمل",
-        });
-      }
+    if (reconcileToday.mutated || reconcileYesterday.mutated) {
+      db.evaluations = computeEvaluationsForUsers(db.users, db);
+      saveDB(db);
     }
 
+    const employeeAttendance = db.attendance.filter((a) => !managerIds.has(a.userId));
     const activeEmployeeIds = new Set(activeEmployees.map((u) => u.id));
-    const todayRecords = employeeAttendance.filter(
-      (a) => a.date === today && a.checkInTime && activeEmployeeIds.has(a.userId)
+
+    // Rule #4: Anyone with checkInTime is counted as present (on-time or late), NEVER absent!
+    const todayCheckedInRecords = employeeAttendance.filter(
+      (a) => a.date === today && hasEmployeeCheckedIn(a as any) && activeEmployeeIds.has(a.userId)
     );
-    const presentCount = todayRecords.filter((a) => a.status === "present").length;
-    const lateCount = todayRecords.filter((a) => a.status === "late").length;
-    const attendedUserIds = new Set(todayRecords.map((a) => a.userId));
+    const lateRecordsToday = todayCheckedInRecords.filter((a) => isRecordCountedAsLate(a as any));
+    const lateCount = lateRecordsToday.length;
+    const presentOnTimeCount = todayCheckedInRecords.length - lateCount;
+    const totalDelayMinutesToday = lateRecordsToday.reduce(
+      (sum, a) => sum + Math.max(0, Number(a.delayMinutes || 0)),
+      0
+    );
 
-    // Absent list: active employees scheduled today (via schedule or shift) who have not checked in yet
-    const absentUsers = scheduledTodayList.filter((s) => !attendedUserIds.has(s.userId));
+    const exemptUsers = reconcileToday.exemptSlots.map((slot) => ({
+      userId: slot.userId,
+      userName: slot.userName,
+      employeeId: slot.employeeId,
+      title: slot.title,
+      scheduledStart: slot.scheduledStart,
+      scheduledEnd: slot.scheduledEnd,
+      shiftName: slot.shiftName,
+      exemptionType: slot.exemption.type,
+      exemptionLabel: slot.exemption.label,
+      exemptionReason: slot.exemption.reason,
+    }));
 
-    const totalScheduledToday = scheduledTodayList.length;
+    // Absent / not-yet-checked-in list excludes checked-in employees AND approved exemptions!
+    const absentUsers = [
+      ...reconcileToday.confirmedAbsentSlots.map((s) => ({
+        ...s,
+        absenceState: "confirmed_absent" as const,
+      })),
+      ...reconcileToday.provisionalAbsentSlots.map((s) => ({
+        ...s,
+        absenceState: "provisional_absent" as const,
+      })),
+      ...reconcileToday.waitingSlots.map((s) => ({
+        ...s,
+        absenceState: "waiting_shift" as const,
+      })),
+    ];
+
+    const effectiveScheduledCount = Math.max(0, scheduledTodayList.length - exemptUsers.length);
     const attendanceRate =
-      totalScheduledToday > 0
-        ? Math.min(100, Math.round((todayRecords.length / totalScheduledToday) * 100))
+      effectiveScheduledCount > 0
+        ? Math.min(100, Math.round((todayCheckedInRecords.length / effectiveScheduledCount) * 100))
+        : scheduledTodayList.length > 0
+        ? 100
         : 0;
+
+    const shiftsWithGrace = shifts.map((s) => ({
+      id: s.id,
+      name: s.name,
+      startTime: s.startTime,
+      endTime: s.endTime,
+      graceCutoffTime: computeGraceCutoffHHMM(s.startTime, activePolicy.gracePeriodMinutes),
+      gracePeriodMinutes: activePolicy.gracePeriodMinutes,
+    }));
 
     res.json({
       attendance: employeeAttendance,
+      policy: activePolicy,
+      exemptions: (db.attendanceExemptions || []).filter((ex) => ex.status === "approved"),
+      shiftsWithGrace,
       stats: {
         totalForce: activeEmployees.length,
         totalEmployees: activeEmployees.length,
-        totalScheduledToday,
+        totalScheduledToday: scheduledTodayList.length,
         totalOffToday,
-        presentToday: todayRecords.length,
-        onTimeCount: presentCount,
+        presentToday: todayCheckedInRecords.length,
+        onTimeCount: presentOnTimeCount,
         lateCount,
+        totalDelayMinutesToday,
         absentCount: absentUsers.length,
+        provisionalAbsentCount: reconcileToday.provisionalAbsentSlots.length,
+        confirmedAbsentCount: reconcileToday.confirmedAbsentSlots.length,
+        waitingShiftCount: reconcileToday.waitingSlots.length,
+        excusedCount: exemptUsers.length,
         attendanceRate,
         absentUsers,
+        exemptUsers,
         weekInfo,
       },
     });
@@ -10337,9 +10998,16 @@ app.post("/api/attendance/check-out", (req, res) => {
         }
       : null;
 
+    // Preserve arrivalStatus so late status & delayMinutes are never lost after checkout
+    if (!record.arrivalStatus) {
+      record.arrivalStatus =
+        record.status === "late" || (record.delayMinutes || 0) > 0 ? "late" : "present";
+    }
     record.checkOutTime = timeNowHHMM;
     record.checkOutCoords = resolvedCoords;
     record.status = "left";
+    record.isProvisionalAbsence = false;
+    db.evaluations = computeEvaluationsForUsers(db.users, db);
 
     // If a pending exit alert already exists for this shift date/today, log the late checkout timestamp while keeping it open for supervisor review
     if (Array.isArray(db.radarExitAlerts)) {
@@ -10465,6 +11133,428 @@ app.post("/api/attendance/check-out", (req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "فشل تسجيل الانصراف." });
+  }
+});
+
+// -------------------------------------------------------------
+// Automatic Tardiness & Absence Policy, Manager Review & Exemptions
+// -------------------------------------------------------------
+
+app.get("/api/attendance/policy", (req, res) => {
+  try {
+    const db = loadDB();
+    const callerId = String(req.headers["x-user-id"] || req.query.userId || "").trim();
+    const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived) : undefined;
+    const orgId = caller ? getUserOrgId(caller) : DEFAULT_ORGANIZATION_ID;
+    const policy = getOrCreateAttendancePolicy(db, orgId);
+    const shiftsWithGrace = (db.shifts || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      startTime: s.startTime,
+      endTime: s.endTime,
+      graceCutoffTime: computeGraceCutoffHHMM(s.startTime, policy.gracePeriodMinutes),
+      gracePeriodMinutes: policy.gracePeriodMinutes,
+    }));
+    res.json({ policy, shiftsWithGrace });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل جلب سياسة التأخير والغياب." });
+  }
+});
+
+// Manager Review & Correction of Tardiness / Provisional Absence (Permission-gated)
+app.put("/api/attendance/:id/review", (req, res) => {
+  try {
+    const db = loadDB();
+    const callerId = String(req.headers["x-user-id"] || req.body?.actorUserId || "").trim();
+    const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived) : undefined;
+    if (!canActorManageAttendance(caller)) {
+      return res.status(403).json({
+        error: "مراجعة وتصحيح حالات التأخير والغياب مخصصة للمدير المصرح له بصلاحية الحضور والانصراف فقط.",
+      });
+    }
+
+    const { id } = req.params;
+    const record = (db.attendance || []).find((a) => a.id === id);
+    if (!record) {
+      return res.status(404).json({ error: "سجل الحضور المطلوب غير موجود." });
+    }
+
+    const {
+      newStatus,
+      delayMinutes: requestedDelay,
+      exemptionType,
+      reviewNote,
+      checkInTime: manualCheckInTime,
+    } = req.body || {};
+
+    const allowedStatuses: AttendanceRecordStatus[] = [
+      "present",
+      "late",
+      "left",
+      "absent",
+      "provisional_absent",
+      "excused",
+    ];
+    if (!newStatus || !allowedStatuses.includes(newStatus)) {
+      return res.status(400).json({ error: "الحالة الجديدة المطلوبة غير صالحة." });
+    }
+
+    const cleanNote = String(reviewNote || "").trim();
+    if (cleanNote.length < 3) {
+      return res.status(400).json({ error: "يرجى إدخال سبب المراجعة أو التصحيح الإداري (3 أحرف على الأقل)." });
+    }
+
+    // Rule #4 enforcement: Never mark an employee absent if they registered a check-in punch!
+    const effectiveCheckIn =
+      typeof manualCheckInTime === "string" && manualCheckInTime.trim()
+        ? manualCheckInTime.trim()
+        : record.checkInTime;
+
+    if (effectiveCheckIn && (newStatus === "absent" || newStatus === "provisional_absent")) {
+      return res.status(400).json({
+        error: "لا يمكن تحويل سجل موظف مسجّل لبصمة الحضور إلى غائب وفق سياسة رَصِين المعتمدة (يُسجّل حاضراً أو حاضراً متأخراً فقط).",
+      });
+    }
+
+    const previousStatus = record.status;
+    const previousDelay = Number(record.delayMinutes || 0);
+
+    if (typeof manualCheckInTime === "string" && manualCheckInTime.trim()) {
+      record.checkInTime = manualCheckInTime.trim();
+    }
+
+    let nextDelay = previousDelay;
+    if (newStatus === "present") {
+      record.status = record.checkOutTime ? "left" : "present";
+      record.arrivalStatus = "present";
+      nextDelay = 0;
+      record.isProvisionalAbsence = false;
+      record.exemptionType = null;
+      record.exemptionReason = null;
+    } else if (newStatus === "late") {
+      record.status = record.checkOutTime ? "left" : "late";
+      record.arrivalStatus = "late";
+      const parsedDelay = Number(requestedDelay);
+      nextDelay = Number.isFinite(parsedDelay) && parsedDelay > 0 ? Math.round(parsedDelay) : Math.max(1, previousDelay);
+      record.isProvisionalAbsence = false;
+    } else if (newStatus === "excused") {
+      record.status = "excused";
+      record.arrivalStatus = "present";
+      nextDelay = 0;
+      record.isProvisionalAbsence = false;
+      record.exemptionType = (exemptionType as AttendanceExemptionType) || "manager_override";
+      record.exemptionReason = cleanNote;
+    } else if (newStatus === "absent") {
+      record.status = "absent";
+      nextDelay = 0;
+      record.isProvisionalAbsence = false;
+    } else if (newStatus === "provisional_absent") {
+      record.status = "provisional_absent";
+      nextDelay = 0;
+      record.isProvisionalAbsence = true;
+    } else {
+      record.status = newStatus;
+    }
+
+    record.delayMinutes = nextDelay;
+    const isConfirmOnly = previousStatus === record.status && previousDelay === nextDelay;
+    record.reviewStatus = isConfirmOnly ? "reviewed_confirmed" : "corrected";
+    record.reviewedByUserId = caller!.id;
+    record.reviewedByName = caller!.name;
+    record.reviewedAt = new Date().toISOString();
+    record.reviewNote = cleanNote;
+    record.notes = `${cleanNote} — (تمت المراجعة بواسطة ${caller!.name})`;
+
+    if (!Array.isArray(record.correctionHistory)) record.correctionHistory = [];
+    record.correctionHistory.unshift({
+      id: `att-corr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      at: record.reviewedAt,
+      actorUserId: caller!.id,
+      actorName: caller!.name,
+      actorRole: caller!.role,
+      previousStatus,
+      newStatus: record.status,
+      previousDelayMinutes: previousDelay,
+      newDelayMinutes: nextDelay,
+      exemptionType: record.exemptionType || null,
+      reason: cleanNote,
+    });
+
+    db.evaluations = computeEvaluationsForUsers(db.users, db);
+    saveDB(db);
+    emitSyncUpdate(["attendance", "evaluations", "reports"], "PUT", `/api/attendance/${id}/review`);
+
+    res.json({
+      message: "تم اعتماد المراجعة وتحديث حالة سجل الحضور وإعادة احتساب التقييم الشهري بنجاح.",
+      record,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تحديث ومراجعة سجل الحضور." });
+  }
+});
+
+// Create-and-review attendance record for an employee who has no record yet on a date (e.g., manual confirm absence / excuse / manual check-in)
+app.post("/api/attendance/review-manual", (req, res) => {
+  try {
+    const db = loadDB();
+    const callerId = String(req.headers["x-user-id"] || req.body?.actorUserId || "").trim();
+    const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived) : undefined;
+    if (!canActorManageAttendance(caller)) {
+      return res.status(403).json({
+        error: "هذه العملية مخصصة للمدير المصرح له بصلاحية الحضور والانصراف فقط.",
+      });
+    }
+
+    const { userId, date, newStatus, delayMinutes, exemptionType, reviewNote, checkInTime } = req.body || {};
+    if (!userId || !date || !newStatus) {
+      return res.status(400).json({ error: "الموظف والتاريخ والحالة الجديدة مطلوبة." });
+    }
+    const targetUser = db.users.find((u) => u.id === userId && u.role === "employee" && !u.isArchived);
+    if (!targetUser) {
+      return res.status(404).json({ error: "الموظف غير موجود." });
+    }
+    const cleanNote = String(reviewNote || "").trim();
+    if (cleanNote.length < 3) {
+      return res.status(400).json({ error: "يرجى إدخال سبب التعديل الإداري (3 أحرف على الأقل)." });
+    }
+
+    const orgId = getUserOrgId(targetUser);
+    const policy = getOrCreateAttendancePolicy(db, orgId);
+    const assignedShift =
+      (targetUser.shiftId ? (db.shifts || []).find((s) => s.id === targetUser.shiftId) : undefined) ||
+      (db.shifts || []).find(
+        (s) => Array.isArray(s.assignedEmployees) && s.assignedEmployees.includes(targetUser.id)
+      );
+
+    let record = (db.attendance || []).find((a) => a.userId === targetUser.id && a.date === date);
+    if (record && hasEmployeeCheckedIn(record as any) && (newStatus === "absent" || newStatus === "provisional_absent")) {
+      return res.status(400).json({
+        error: "لا يمكن تسجيل موظف لديه بصمة حضور كغائب وفق سياسة رَصِين المعتمدة.",
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const parsedDelay =
+      newStatus === "late" && Number.isFinite(Number(delayMinutes)) && Number(delayMinutes) > 0
+        ? Math.round(Number(delayMinutes))
+        : 0;
+
+    if (!record) {
+      record = {
+        id: `att-mgr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        organizationId: orgId,
+        userId: targetUser.id,
+        userName: targetUser.name,
+        employeeId: targetUser.employeeId,
+        shiftId: assignedShift?.id || targetUser.shiftId || null,
+        shiftName: assignedShift?.name || "وردية عمل",
+        date: String(date).slice(0, 10),
+        checkInTime:
+          newStatus === "present" || newStatus === "late"
+            ? String(checkInTime || assignedShift?.startTime || "07:00")
+            : null,
+        checkInCoords: null,
+        checkOutTime: null,
+        checkOutCoords: null,
+        status: newStatus,
+        arrivalStatus: newStatus === "late" ? "late" : "present",
+        scheduledStart: assignedShift?.startTime || "07:00",
+        scheduledEnd: assignedShift?.endTime || "15:00",
+        delayMinutes: parsedDelay,
+        gracePeriodAppliedMinutes: policy.gracePeriodMinutes,
+        isOffDayAttendance: false,
+        isProvisionalAbsence: newStatus === "provisional_absent",
+        exemptionType: newStatus === "excused" ? exemptionType || "manager_override" : null,
+        exemptionRefId: null,
+        exemptionReason: newStatus === "excused" ? cleanNote : null,
+        reviewStatus: "corrected",
+        reviewedByUserId: caller!.id,
+        reviewedByName: caller!.name,
+        reviewedAt: nowIso,
+        reviewNote: cleanNote,
+        correctionHistory: [
+          {
+            id: `att-corr-${Date.now()}`,
+            at: nowIso,
+            actorUserId: caller!.id,
+            actorName: caller!.name,
+            actorRole: caller!.role,
+            previousStatus: "provisional_absent",
+            newStatus,
+            previousDelayMinutes: 0,
+            newDelayMinutes: parsedDelay,
+            exemptionType: newStatus === "excused" ? exemptionType || "manager_override" : null,
+            reason: cleanNote,
+          },
+        ],
+        verificationMethod: "manual",
+        notes: `${cleanNote} — (اعتماد إداري بواسطة ${caller!.name})`,
+      };
+      db.attendance.unshift(record);
+    } else {
+      const prevStatus = record.status;
+      const prevDelay = Number(record.delayMinutes || 0);
+      if (newStatus === "present" || newStatus === "late") {
+        record.checkInTime = String(checkInTime || record.checkInTime || assignedShift?.startTime || "07:00");
+      }
+      record.status = newStatus;
+      record.arrivalStatus = newStatus === "late" ? "late" : "present";
+      record.delayMinutes = parsedDelay;
+      record.isProvisionalAbsence = newStatus === "provisional_absent";
+      record.exemptionType = newStatus === "excused" ? exemptionType || "manager_override" : null;
+      record.exemptionReason = newStatus === "excused" ? cleanNote : null;
+      record.reviewStatus = "corrected";
+      record.reviewedByUserId = caller!.id;
+      record.reviewedByName = caller!.name;
+      record.reviewedAt = nowIso;
+      record.reviewNote = cleanNote;
+      record.notes = `${cleanNote} — (تصحيح إداري بواسطة ${caller!.name})`;
+      if (!Array.isArray(record.correctionHistory)) record.correctionHistory = [];
+      record.correctionHistory.unshift({
+        id: `att-corr-${Date.now()}`,
+        at: nowIso,
+        actorUserId: caller!.id,
+        actorName: caller!.name,
+        actorRole: caller!.role,
+        previousStatus: prevStatus,
+        newStatus,
+        previousDelayMinutes: prevDelay,
+        newDelayMinutes: parsedDelay,
+        exemptionType: record.exemptionType || null,
+        reason: cleanNote,
+      });
+    }
+
+    db.evaluations = computeEvaluationsForUsers(db.users, db);
+    saveDB(db);
+    emitSyncUpdate(["attendance", "evaluations", "reports"], "POST", "/api/attendance/review-manual");
+
+    res.json({
+      message: "تم اعتماد وتصحيح حالة الموظف وتحديث التقييم الشهري بنجاح.",
+      record,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تسجيل التصحيح الإداري للحضور." });
+  }
+});
+
+// Approved Leaves, Permissions & Official Assignments Exemptions Registry
+app.get("/api/attendance/exemptions", (req, res) => {
+  try {
+    const db = loadDB();
+    const list = (db.attendanceExemptions || []).filter((ex) => ex.status === "approved");
+    res.json({ exemptions: list });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل جلب سجل الاستثناءات المعتمدة." });
+  }
+});
+
+app.post("/api/attendance/exemptions", (req, res) => {
+  try {
+    const db = loadDB();
+    const callerId = String(req.headers["x-user-id"] || req.body?.actorUserId || "").trim();
+    const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived) : undefined;
+    if (!canActorManageAttendance(caller)) {
+      return res.status(403).json({
+        error: "اعتماد الإجازات والتكليفات المستثناة من التأخير والغياب مخصص للمدير المصرح له فقط.",
+      });
+    }
+
+    const { userId, type, title, startDate, endDate, notes } = req.body || {};
+    if (!userId || !type || !startDate) {
+      return res.status(400).json({ error: "يرجى تحديد الموظف ونوع الاستثناء وتاريخ البداية." });
+    }
+    if (!["leave", "permission", "assignment"].includes(type)) {
+      return res.status(400).json({ error: "نوع الاستثناء غير صالح (إجازة / استئذان / تكليف)." });
+    }
+    const targetUser = db.users.find((u) => u.id === userId && u.role === "employee" && !u.isArchived);
+    if (!targetUser) {
+      return res.status(404).json({ error: "الموظف غير موجود." });
+    }
+
+    const start = String(startDate).slice(0, 10);
+    const end = String(endDate || startDate).slice(0, 10);
+    if (end < start) {
+      return res.status(400).json({ error: "تاريخ النهاية يجب أن يكون مساوياً أو بعد تاريخ البداية." });
+    }
+
+    const defaultTitles: Record<"leave" | "permission" | "assignment", string> = {
+      leave: "إجازة رسمية معتمدة",
+      permission: "استئذان رسمي معتمد",
+      assignment: "تكليف ميداني رسمي معتمد",
+    };
+
+    const exemption: AttendanceExemptionRecord = {
+      id: `att-ex-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      organizationId: getUserOrgId(targetUser),
+      userId: targetUser.id,
+      userName: targetUser.name,
+      employeeId: targetUser.employeeId,
+      type,
+      title: String(title || "").trim() || defaultTitles[type as "leave" | "permission" | "assignment"],
+      startDate: start,
+      endDate: end,
+      status: "approved",
+      notes: String(notes || "").trim() || undefined,
+      approvedByUserId: caller!.id,
+      approvedByName: caller!.name,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (!Array.isArray(db.attendanceExemptions)) db.attendanceExemptions = [];
+    db.attendanceExemptions.unshift(exemption);
+
+    // Automatically convert any unreviewed provisional_absent within this date range to excused
+    (db.attendance || []).forEach((rec) => {
+      if (
+        rec.userId === targetUser.id &&
+        rec.date >= start &&
+        rec.date <= end &&
+        rec.status === "provisional_absent" &&
+        rec.reviewStatus !== "corrected"
+      ) {
+        rec.status = "excused";
+        rec.isProvisionalAbsence = false;
+        rec.exemptionType = exemption.type;
+        rec.exemptionRefId = exemption.id;
+        rec.exemptionReason = `${exemption.title}${exemption.notes ? ` (${exemption.notes})` : ""}`;
+        rec.notes = `استثناء تلقائي معتمد — ${rec.exemptionReason}`;
+      }
+    });
+
+    db.evaluations = computeEvaluationsForUsers(db.users, db);
+    saveDB(db);
+    emitSyncUpdate(["attendance", "evaluations", "reports"], "POST", "/api/attendance/exemptions");
+
+    res.status(201).json({
+      message: `تم اعتماد الاستثناء (${exemption.title}) للموظف ${targetUser.name} بنجاح.`,
+      exemption,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل حفظ الاستثناء المعتمد." });
+  }
+});
+
+app.delete("/api/attendance/exemptions/:id", (req, res) => {
+  try {
+    const db = loadDB();
+    const callerId = String(req.headers["x-user-id"] || "").trim();
+    const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived) : undefined;
+    if (!canActorManageAttendance(caller)) {
+      return res.status(403).json({ error: "إلغاء الاستثناءات مخصص للمدير المصرح له فقط." });
+    }
+    const { id } = req.params;
+    const item = (db.attendanceExemptions || []).find((ex) => ex.id === id);
+    if (!item) {
+      return res.status(404).json({ error: "سجل الاستثناء غير موجود." });
+    }
+    item.status = "revoked";
+    item.updatedAt = new Date().toISOString();
+    saveDB(db);
+    emitSyncUpdate(["attendance", "evaluations", "reports"], "DELETE", `/api/attendance/exemptions/${id}`);
+    res.json({ message: "تم إلغاء الاستثناء بنجاح." });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل إلغاء الاستثناء." });
   }
 });
 
@@ -21113,21 +22203,31 @@ function runDailyAutoBackupIfDue(
   cfg.nextDueAt = new Date(now.getTime() + intervalMs).toISOString();
   db.autoBackupConfig = cfg;
 
-  // Enforce retention count strictly for daily_auto backups only
-  const retention = Math.max(1, Math.min(90, Number(cfg.retentionCount) || 14));
-  const dailyBackups = (db.databaseBackups || []).filter((b) => b.triggerType === "daily_auto");
-  if (dailyBackups.length > retention) {
-    const toPruneIds = new Set(dailyBackups.slice(retention).map((b) => b.id));
-    db.databaseBackups = (db.databaseBackups || []).filter((b) => {
-      if (!toPruneIds.has(b.id)) return true;
-      try {
-        const fPath = path.resolve(BACKUPS_DIR, path.basename(b.fileName));
-        if (fs.existsSync(fPath)) fs.unlinkSync(fPath);
-      } catch {
-        // ignore file cleanup errors
-      }
-      return false;
-    });
+  // Automatically replicate into the independent encrypted vault when enabled (zero auto-deletion policy)
+  const mdcState = ensureMasterDataCenterState(db.masterDataCenter, MASTER_DATA_DIRS);
+  db.masterDataCenter = mdcState;
+  if (mdcState.policy.independentVaultEnabled) {
+    try {
+      const payloadJson = fs.readFileSync(path.resolve(BACKUPS_DIR, backup.fileName), "utf8");
+      const replica = writeIndependentVaultReplica(
+        MASTER_DATA_DIRS,
+        backup.fileName,
+        payloadJson,
+        mdcState.policy.encryptVaultCopies
+      );
+      appendMasterDataAudit(mdcState, {
+        operation: "offsite_replica_created",
+        section: "auto_backup",
+        organizationId: "all",
+        actorUserId: ownerUser.id,
+        actorName: ownerUser.name,
+        actorRole: "owner",
+        ownerApproved: true,
+        summary: `نسخة يومية تلقائية [${backup.code}] + نسخة مستقلة مشفرة (${replica.vaultFileName}) دون حذف تلقائي.`,
+      });
+    } catch {
+      // keep primary backup intact even if vault replica hits transient IO error
+    }
   }
 
   appendOwnerSecurityLog(db, {
@@ -23379,6 +24479,70 @@ app.get("/api/owner/activities", (req, res) => {
 });
 
 // 8. Owner Account & Security Management
+function buildOwnerRecoveryCodeSummary(db: DatabaseSchema, ownerUserId: string) {
+  const rec = db.ownerRecoveryCode;
+  if (!rec || rec.ownerUserId !== ownerUserId) {
+    return {
+      hasRecord: false,
+      id: null,
+      status: "none" as const,
+      createdAt: null,
+      expiresAt: null,
+      usedAt: null,
+      invalidatedAt: null,
+      invalidatedReason: null,
+      remainingMinutes: 0,
+      codeHint: null,
+    };
+  }
+  const expiresMs = new Date(rec.expiresAt).getTime();
+  const nowMs = Date.now();
+  let status: "active" | "used" | "expired" | "invalidated" = "active";
+  if (rec.invalidatedAt) {
+    status = rec.invalidatedReason === "expired" ? "expired" : "invalidated";
+  } else if (rec.usedAt) {
+    status = "used";
+  } else if (!Number.isFinite(expiresMs) || nowMs >= expiresMs) {
+    status = "expired";
+  }
+  const remainingMinutes =
+    status === "active" && Number.isFinite(expiresMs)
+      ? Math.max(0, Math.ceil((expiresMs - nowMs) / 60000))
+      : 0;
+  return {
+    hasRecord: true,
+    id: rec.id,
+    status,
+    createdAt: rec.createdAt,
+    expiresAt: rec.expiresAt,
+    usedAt: rec.usedAt || null,
+    invalidatedAt: rec.invalidatedAt || null,
+    invalidatedReason: rec.invalidatedReason || null,
+    remainingMinutes,
+    codeHint: rec.codeHint || "RSN-****-****",
+  };
+}
+
+function generateSecureOwnerRecoveryCode(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const block = (len: number) => {
+    const bytes = crypto.randomBytes(len);
+    let out = "";
+    for (let i = 0; i < len; i++) out += alphabet[bytes[i] % alphabet.length];
+    return out;
+  };
+  return `RSN-${block(4)}-${block(4)}`;
+}
+
+function maskOwnerRecoveryCodeHint(code: string): string {
+  const clean = code.replace(/\s+/g, "").toUpperCase();
+  const tail = clean.slice(-4);
+  if (clean.startsWith("RSN-") && clean.length >= 10) {
+    return `RSN-****-${tail}`;
+  }
+  return `${"*".repeat(Math.max(4, clean.length - 4))}${tail}`;
+}
+
 app.get("/api/owner/security", (req, res) => {
   const db = loadDB();
   const auth = authenticateOwnerRequest(req, db);
@@ -23387,7 +24551,147 @@ app.get("/api/owner/security", (req, res) => {
   res.json({
     owner: safeOwner,
     securityLogs: (db.ownerSecurityLogs || []).slice(0, 150),
+    recoveryCodeStatus: buildOwnerRecoveryCodeSummary(db, auth.owner.id),
   });
+});
+
+app.get("/api/owner/recovery-code", (req, res) => {
+  const db = loadDB();
+  const auth = authenticateOwnerRequest(req, db);
+  if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+  res.json({
+    recoveryCodeStatus: buildOwnerRecoveryCodeSummary(db, auth.owner.id),
+    ownerIdentity: {
+      employeeId: auth.owner.employeeId,
+      phone: auth.owner.phone,
+      name: auth.owner.name,
+    },
+  });
+});
+
+app.post("/api/owner/recovery-code", async (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const { customCode, expiresInMinutes, expiresAt } = req.body || {};
+
+    // Determine expiration timestamp (15 minutes min, 7 days max)
+    const nowMs = Date.now();
+    let targetExpiresMs: number;
+    if (expiresAt) {
+      const parsed = new Date(String(expiresAt)).getTime();
+      if (!Number.isFinite(parsed)) {
+        return res.status(400).json({ error: "تاريخ انتهاء الصلاحية غير صالح." });
+      }
+      const diffMinutes = Math.round((parsed - nowMs) / 60000);
+      if (diffMinutes < 5) {
+        return res.status(400).json({ error: "يجب أن يكون تاريخ انتهاء الصلاحية بعد 5 دقائق على الأقل من الآن." });
+      }
+      if (diffMinutes > 7 * 24 * 60) {
+        return res.status(400).json({ error: "الحد الأقصى لصلاحية رمز الدخول المؤقت هو 7 أيام (168 ساعة) لضمان الأمان." });
+      }
+      targetExpiresMs = parsed;
+    } else {
+      const mins = Number(expiresInMinutes ?? 120);
+      if (!Number.isFinite(mins) || mins < 15 || mins > 7 * 24 * 60) {
+        return res.status(400).json({ error: "مدة صلاحية الرمز المؤقت يجب أن تتراوح بين 15 دقيقة و 7 أيام." });
+      }
+      targetExpiresMs = nowMs + Math.round(mins) * 60 * 1000;
+    }
+
+    let plainCode: string;
+    const rawCustom = typeof customCode === "string" ? customCode.trim() : "";
+    if (rawCustom) {
+      const normalized = normalizeArabicNumerals(rawCustom).replace(/\s+/g, "").toUpperCase();
+      if (normalized.length < 8 || normalized.length > 32) {
+        return res.status(400).json({ error: "رمز الدخول المؤقت المخصص يجب أن يتراوح بين 8 و 32 خانة." });
+      }
+      if (!/^[A-Z0-9-]+$/.test(normalized)) {
+        return res.status(400).json({ error: "يسمح في الرمز المخصص بالأحرف الإنجليزية والأرقام والشرطة (-) فقط." });
+      }
+      plainCode = normalized;
+    } else {
+      plainCode = generateSecureOwnerRecoveryCode();
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const codeHash = await bcrypt.hash(plainCode, salt);
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresIso = new Date(targetExpiresMs).toISOString();
+    const codeHint = maskOwnerRecoveryCodeHint(plainCode);
+
+    db.ownerRecoveryCode = {
+      id: `rec-${nowMs}`,
+      ownerUserId: auth.owner.id,
+      codeHash,
+      codeHint,
+      createdAt: nowIso,
+      expiresAt: expiresIso,
+      usedAt: null,
+      invalidatedAt: null,
+      invalidatedReason: null,
+    };
+
+    const ttlMinutes = Math.max(1, Math.round((targetExpiresMs - nowMs) / 60000));
+    appendOwnerSecurityLog(db, {
+      actionType: "owner_recovery_code_issued",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `تم إصدار رمز دخول مؤقت (Activation Code) صالح لمرة واحدة (${codeHint}) لمدة ${ttlMinutes} دقيقة — ينتهي في ${expiresIso.slice(0, 16).replace("T", " ")}.`,
+      ip: req.ip || null,
+      severity: "warning",
+    });
+
+    saveDB(db);
+    return res.json({
+      message: "تم إنشاء وتفعيل رمز الدخول المؤقت لمرة واحدة بنجاح. انسخه الآن لأنه لن يُعرض بالكامل مرة أخرى.",
+      oneTimeCode: plainCode,
+      recoveryCodeStatus: buildOwnerRecoveryCodeSummary(db, auth.owner.id),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إصدار رمز الدخول المؤقت." });
+  }
+});
+
+app.delete("/api/owner/recovery-code", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const existing = db.ownerRecoveryCode;
+    if (!existing || existing.ownerUserId !== auth.owner.id) {
+      return res.json({
+        message: "لا يوجد رمز دخول مؤقت نشط لإلغائه.",
+        recoveryCodeStatus: buildOwnerRecoveryCodeSummary(db, auth.owner.id),
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    existing.invalidatedAt = nowIso;
+    existing.invalidatedReason = "owner_revoked";
+
+    appendOwnerSecurityLog(db, {
+      actionType: "owner_recovery_code_revoked",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `تم إلغاء وإبطال رمز الدخول المؤقت للمالك (${existing.codeHint || "RSN-****"}) يدوياً من داخل مركز المالك.`,
+      ip: req.ip || null,
+      severity: "warning",
+    });
+
+    saveDB(db);
+    return res.json({
+      message: "تم إلغاء وإبطال رمز الدخول المؤقت نهائياً.",
+      recoveryCodeStatus: buildOwnerRecoveryCodeSummary(db, auth.owner.id),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إلغاء رمز الدخول المؤقت." });
+  }
 });
 
 app.put("/api/owner/profile", async (req, res) => {
@@ -23424,18 +24728,25 @@ app.put("/api/owner/profile", async (req, res) => {
     }
 
     let passwordChanged = false;
+    const wasInRecoveryMode = Boolean(owner.ownerPasswordRecoveryRequired);
     if (newPassword !== undefined && String(newPassword).length > 0) {
       const nextPass = String(newPassword);
       if (nextPass.length < 8) {
         return res.status(400).json({ error: "كلمة المرور الجديدة يجب ألا تقل عن 8 خانات." });
       }
-      const curPass = String(currentPassword || "");
-      const curOk = Boolean(owner.passwordHash && (await bcrypt.compare(curPass, owner.passwordHash)));
-      if (!curOk) {
-        return res.status(401).json({ error: "كلمة المرور الحالية غير صحيحة." });
+      if (!wasInRecoveryMode) {
+        const curPass = String(currentPassword || "");
+        const curOk = Boolean(owner.passwordHash && (await bcrypt.compare(curPass, owner.passwordHash)));
+        if (!curOk) {
+          return res.status(401).json({ error: "كلمة المرور الحالية غير صحيحة." });
+        }
       }
       const salt = await bcrypt.genSalt(10);
       owner.passwordHash = await bcrypt.hash(nextPass, salt);
+      owner.hasPasswordLoginCompleted = true;
+      owner.ownerPasswordRecoveryRequired = false;
+      // Permanently invalidate and remove any temporary recovery code
+      db.ownerRecoveryCode = null;
       passwordChanged = true;
     }
 
@@ -23447,29 +24758,105 @@ app.put("/api/owner/profile", async (req, res) => {
     owner.lastModifiedByName = cleanName;
 
     appendOwnerSecurityLog(db, {
-      actionType: passwordChanged ? "owner_password_rotated" : "owner_profile_updated",
+      actionType:
+        passwordChanged && wasInRecoveryMode
+          ? "owner_password_recovered"
+          : passwordChanged
+          ? "owner_password_rotated"
+          : "owner_profile_updated",
       actorUserId: owner.id,
       actorName: owner.name,
       actorRole: "owner",
-      details: passwordChanged
-        ? "تم تحديث كلمة مرور المالك وتدوير رمز الجلسة الأمني بنجاح."
-        : `تم تحديث بيانات حساب المالك (${owner.name} — ${owner.phone}).`,
+      details:
+        passwordChanged && wasInRecoveryMode
+          ? "تم تعيين كلمة المرور الرسمية الجديدة للمالك وإلغاء الرمز المؤقت نهائياً وتدوير رمز الجلسة الأمني."
+          : passwordChanged
+          ? "تم تحديث كلمة مرور المالك وتدوير رمز الجلسة الأمني وإلغاء أي رمز مؤقت بنجاح."
+          : `تم تحديث بيانات حساب المالك (${owner.name} — ${owner.phone}).`,
       ip: req.ip || null,
-      severity: passwordChanged ? "warning" : "info",
+      severity: passwordChanged ? "success" : "info",
     });
 
     saveDB(db);
     const freshToken = signOwnerSessionToken(owner);
-    const { passwordHash: _p, activationCode: _a, ...safeOwner } = owner;
     res.json({
-      message: passwordChanged
-        ? "تم تحديث بيانات المالك وتغيير كلمة المرور وتدوير رمز الجلسة بنجاح."
-        : "تم حفظ بيانات المالك بنجاح.",
-      user: safeOwner,
+      message:
+        passwordChanged && wasInRecoveryMode
+          ? "تم حفظ كلمة المرور الرسمية الجديدة وإلغاء الرمز المؤقت نهائياً. أصبح الدخول الآن بكلمة المرور الرسمية الجديدة فقط."
+          : passwordChanged
+          ? "تم تحديث بيانات المالك وتغيير كلمة المرور وتدوير رمز الجلسة بنجاح."
+          : "تم حفظ بيانات المالك بنجاح.",
+      user: sanitizeUserForClient(owner, true),
       ownerToken: freshToken,
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "تعذر تحديث بيانات المالك." });
+  }
+});
+
+app.post("/api/owner/complete-password-recovery", async (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "غير مصرح بالوصول." });
+    }
+
+    const ownerIdx = db.users.findIndex((u) => u.id === auth.owner!.id && u.role === "owner");
+    if (ownerIdx === -1) {
+      return res.status(404).json({ error: "حساب المالك غير موجود." });
+    }
+
+    const owner = db.users[ownerIdx];
+    if (!owner.ownerPasswordRecoveryRequired) {
+      return res.status(400).json({
+        error: "لا توجد جلسة استعادة مؤقتة نشطة. يمكنك تغيير كلمة المرور من تبويب حماية وأمان المالك.",
+      });
+    }
+
+    const { newPassword, confirmPassword } = req.body || {};
+    const nextPass = String(newPassword || "");
+    const confirmPass = confirmPassword !== undefined ? String(confirmPassword) : nextPass;
+
+    if (nextPass.length < 8) {
+      return res.status(400).json({ error: "كلمة المرور الرسمية الجديدة يجب ألا تقل عن 8 خانات." });
+    }
+    if (nextPass !== confirmPass) {
+      return res.status(400).json({ error: "كلمة المرور الرسمية وتأكيدها غير متطابقتين." });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    owner.passwordHash = await bcrypt.hash(nextPass, salt);
+    owner.hasPasswordLoginCompleted = true;
+    owner.ownerPasswordRecoveryRequired = false;
+    owner.lastModifiedAt = new Date().toISOString();
+    owner.lastModifiedByUserId = owner.id;
+    owner.lastModifiedByName = owner.name;
+
+    // Permanently revoke and remove the temporary one-time recovery code
+    db.ownerRecoveryCode = null;
+
+    appendOwnerSecurityLog(db, {
+      actionType: "owner_password_recovered",
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      details: `تمت استعادة حساب المالك "${owner.name}" وتعيين كلمة مرور رسمية جديدة، وتم إلغاء الرمز المؤقت نهائياً وتدوير جلسة المالك.`,
+      ip: req.ip || null,
+      severity: "success",
+    });
+
+    saveDB(db);
+    const freshToken = signOwnerSessionToken(owner);
+
+    return res.json({
+      message:
+        "تم تعيين كلمة المرور الرسمية الجديدة وحفظها بنجاح، وتم إلغاء الرمز المؤقت نهائياً. أصبح الدخول الآن بكلمة المرور الرسمية الجديدة فقط.",
+      user: sanitizeUserForClient(owner, true),
+      ownerToken: freshToken,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ كلمة المرور الرسمية الجديدة." });
   }
 });
 
@@ -24809,6 +26196,1485 @@ app.post("/api/owner/app-designs/:targetApp/reset", (req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "تعذر استعادة التصميم الافتراضي." });
+  }
+});
+
+// =============================================================
+// RASEEN ULTIMATE DESIGN STUDIO — Owner-Only API & Free Local AI
+// =============================================================
+const ULTIMATE_PROTECTED_CORE_SECTIONS = [
+  "dashboard",
+  "control_center",
+  "employees",
+  "attendance",
+  "incidents",
+  "violations",
+  "site_handover",
+  "radar",
+  "equipment",
+  "reports",
+  "managers_permissions",
+  "settings",
+  "support",
+];
+
+function normalizeOrgOperationMode(raw?: any): OrganizationOperationMode {
+  if (raw === "unified" || raw === "standalone" || raw === "both") return raw;
+  return "both";
+}
+
+function createDefaultUltimateWelcomeScreen(org?: OrganizationRecord | null): UltimateWelcomeScreenConfig {
+  const pubIdentity = org?.configState?.published?.identity;
+  const pubLogin = org?.configState?.published?.loginDesign;
+  const orgName = pubIdentity?.organizationName || org?.name || "منظومة رَصِين";
+  const orgSub = pubIdentity?.organizationSubtitle || org?.englishName || "RASEEN SECURITY & SAFETY";
+  return {
+    enabled: false,
+    durationSeconds: 4,
+    animationPreset: "zoom_glow",
+    logoDataUrl: pubIdentity?.logoDataUrl ?? null,
+    backgroundImageUrl: pubLogin?.loginBgImageUrl ?? null,
+    overlayOpacity: 68,
+    primaryColor: pubLogin?.primaryColor || "#0a2540",
+    accentColor: pubLogin?.accentColor || "#22d3ee",
+    title: org && !org.isDefaultRaseen ? `مرحباً بك في ${orgName}` : "مرحباً بك في منظومة رَصِين",
+    subtitle: orgSub,
+    personalMessage: "نتمنى لك يوماً عملياً آمناً ومنتجاً — جميع أدوات المتابعة والتشغيل جاهزة لخدمتك.",
+    employeeGreeting: "أهلاً بك يا بطل الميدان",
+    managerGreeting: "أهلاً بك في قيادة العمليات",
+    ownerGreeting: "أهلاً بك في مركز المالك الرئيسي",
+    showSkipButton: true,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function createDefaultOwnerCenterTheme(): OwnerCenterThemeConfig {
+  return {
+    primaryColor: "#0a2540",
+    secondaryColor: "#0891b2",
+    accentColor: "#f59e0b",
+    canvasBgLight: "#eef5fa",
+    canvasBgDark: "#051424",
+    fontFamily: "Tajawal",
+    fontScale: "normal",
+    buttonRadius: "lg",
+    cardStyle: "elevated",
+    layoutDensity: "comfortable",
+    customHeaderTitle: "مركز المالك الرئيسي — منظومة رَصِين",
+    customHeaderSubtitle: "التحكم الشامل بالجهات والأقسام والتصميم والأمان والتحديثات الفورية",
+    customLogoDataUrl: null,
+    bannerImageUrl: null,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function getSafeUltimateStudioState(db: DatabaseSchema): UltimateStudioState {
+  const existing = db.ultimateStudio;
+  const defWelcome = createDefaultUltimateWelcomeScreen();
+  const defOwnerTheme = createDefaultOwnerCenterTheme();
+  if (!existing) {
+    return {
+      ownerInterfaceDesignDraft: { ...defOwnerTheme },
+      ownerInterfaceDesignPublished: { ...defOwnerTheme },
+      welcomeScreenDraft: { ...defWelcome },
+      welcomeScreenPublished: { ...defWelcome },
+      sectionDesignOverridesDraft: {},
+      sectionDesignOverridesPublished: {},
+      mediaAssets: [],
+      savedVersions: [],
+      auditLogs: [],
+      aiProposals: [],
+      publishedVersionNumber: 1,
+      lastPublishedAt: null,
+      lastPublishedBy: null,
+      hasUnpublishedChanges: false,
+    };
+  }
+  return {
+    ownerInterfaceDesignDraft: { ...defOwnerTheme, ...(existing.ownerInterfaceDesignDraft || {}) },
+    ownerInterfaceDesignPublished: { ...defOwnerTheme, ...(existing.ownerInterfaceDesignPublished || {}) },
+    welcomeScreenDraft: { ...defWelcome, ...(existing.welcomeScreenDraft || {}) },
+    welcomeScreenPublished: { ...defWelcome, ...(existing.welcomeScreenPublished || {}) },
+    sectionDesignOverridesDraft: existing.sectionDesignOverridesDraft || {},
+    sectionDesignOverridesPublished: existing.sectionDesignOverridesPublished || {},
+    mediaAssets: Array.isArray(existing.mediaAssets) ? existing.mediaAssets : [],
+    savedVersions: Array.isArray(existing.savedVersions) ? existing.savedVersions : [],
+    auditLogs: Array.isArray(existing.auditLogs) ? existing.auditLogs : [],
+    aiProposals: Array.isArray(existing.aiProposals) ? existing.aiProposals : [],
+    publishedVersionNumber: Number(existing.publishedVersionNumber || 1),
+    lastPublishedAt: existing.lastPublishedAt || null,
+    lastPublishedBy: existing.lastPublishedBy || null,
+    hasUnpublishedChanges: Boolean(existing.hasUnpublishedChanges),
+  };
+}
+
+function ensureOrgStudioMeta(org: OrganizationRecord, globalStudio: UltimateStudioState): OrganizationStudioMeta {
+  if (org.isDefaultRaseen && !org.studioMeta) {
+    org.studioMeta = {
+      sectionDesignOverridesDraft: JSON.parse(JSON.stringify(globalStudio.sectionDesignOverridesDraft || {})),
+      sectionDesignOverridesPublished: JSON.parse(JSON.stringify(globalStudio.sectionDesignOverridesPublished || {})),
+      mediaAssets: JSON.parse(JSON.stringify(globalStudio.mediaAssets || [])),
+      savedVersions: JSON.parse(JSON.stringify(globalStudio.savedVersions || [])),
+      auditLogs: JSON.parse(JSON.stringify(globalStudio.auditLogs || [])),
+      aiProposals: JSON.parse(JSON.stringify(globalStudio.aiProposals || [])),
+      publishedVersionNumber: Number(globalStudio.publishedVersionNumber || org.configState.publishedVersion || 1),
+      lastPublishedAt: globalStudio.lastPublishedAt || org.configState.lastPublishedAt || null,
+      lastPublishedBy: globalStudio.lastPublishedBy || org.configState.lastPublishedBy || null,
+      hasUnpublishedChanges: Boolean(globalStudio.hasUnpublishedChanges || org.configState.hasUnpublishedDraft),
+    };
+  }
+  const existing = org.studioMeta;
+  const meta: OrganizationStudioMeta = {
+    sectionDesignOverridesDraft: existing?.sectionDesignOverridesDraft || {},
+    sectionDesignOverridesPublished: existing?.sectionDesignOverridesPublished || {},
+    mediaAssets: Array.isArray(existing?.mediaAssets) ? existing.mediaAssets : [],
+    savedVersions: Array.isArray(existing?.savedVersions) ? existing.savedVersions : [],
+    auditLogs: Array.isArray(existing?.auditLogs) ? existing.auditLogs : [],
+    aiProposals: Array.isArray(existing?.aiProposals) ? existing.aiProposals : [],
+    publishedVersionNumber: Number(existing?.publishedVersionNumber || org.configState.publishedVersion || 1),
+    lastPublishedAt: existing?.lastPublishedAt || org.configState.lastPublishedAt || null,
+    lastPublishedBy: existing?.lastPublishedBy || org.configState.lastPublishedBy || null,
+    hasUnpublishedChanges: Boolean(existing?.hasUnpublishedChanges || org.configState.hasUnpublishedDraft),
+  };
+  org.studioMeta = meta;
+  return meta;
+}
+
+interface ResolvedStudioOrgContext {
+  org: OrganizationRecord;
+  isDefaultOrg: boolean;
+  globalStudio: UltimateStudioState;
+  studio: UltimateStudioState;
+  store: AppDesignsStore;
+}
+
+function buildOrganizationsSummaryList(db: DatabaseSchema) {
+  ensureMultiTenantState(db);
+  return (db.organizations || []).map((o) => {
+    const pub = o.configState.published;
+    return {
+      id: o.id,
+      code: o.code,
+      slug: o.slug,
+      name: pub.identity.organizationName || o.name,
+      englishName: o.englishName || pub.identity.englishName || "",
+      category: o.category,
+      status: o.status,
+      operationMode: normalizeOrgOperationMode(o.operationMode),
+      isDefaultRaseen: Boolean(o.isDefaultRaseen),
+      logoDataUrl: pub.identity.logoDataUrl ?? null,
+      primaryColor: pub.loginDesign.primaryColor || "#0a2540",
+      secondaryColor: pub.loginDesign.secondaryColor || "#0891b2",
+      accentColor: pub.loginDesign.accentColor || "#22d3ee",
+      publishedVersion: o.configState.publishedVersion || 1,
+      hasUnpublishedChanges: Boolean(o.configState.hasUnpublishedDraft || o.studioMeta?.hasUnpublishedChanges),
+    };
+  });
+}
+
+function resolveStudioOrganizationContext(
+  db: DatabaseSchema,
+  requestedOrgId?: string | null
+): ResolvedStudioOrgContext {
+  ensureMultiTenantState(db);
+  const globalStudio = getSafeUltimateStudioState(db);
+  const cleanKey = String(requestedOrgId || "").trim();
+  const org =
+    (cleanKey ? resolveOrganizationBySlugOrId(db, cleanKey) : null) ||
+    resolveOrganizationBySlugOrId(db, DEFAULT_ORGANIZATION_ID) ||
+    db.organizations![0];
+  const isDefaultOrg = Boolean(org.isDefaultRaseen || org.id === DEFAULT_ORGANIZATION_ID);
+  const meta = ensureOrgStudioMeta(org, globalStudio);
+  const defWelcome = createDefaultUltimateWelcomeScreen(org);
+
+  const welcomeDraft: UltimateWelcomeScreenConfig = {
+    ...defWelcome,
+    ...(org.configState.draft.welcomeScreen || (isDefaultOrg ? globalStudio.welcomeScreenDraft : {})),
+  };
+  const welcomePublished: UltimateWelcomeScreenConfig = {
+    ...defWelcome,
+    ...(org.configState.published.welcomeScreen || (isDefaultOrg ? globalStudio.welcomeScreenPublished : {})),
+  };
+
+  let store: AppDesignsStore;
+  if (isDefaultOrg) {
+    const legacyStore = getSafeAppDesignsStore(db);
+    store = {
+      employee: {
+        ...legacyStore.employee,
+        draft: org.configState.draft.employeeDesign
+          ? JSON.parse(JSON.stringify(org.configState.draft.employeeDesign))
+          : legacyStore.employee.draft,
+        published: org.configState.published.employeeDesign
+          ? JSON.parse(JSON.stringify(org.configState.published.employeeDesign))
+          : legacyStore.employee.published,
+      },
+      manager: {
+        ...legacyStore.manager,
+        draft: org.configState.draft.managerDesign
+          ? JSON.parse(JSON.stringify(org.configState.draft.managerDesign))
+          : legacyStore.manager.draft,
+        published: org.configState.published.managerDesign
+          ? JSON.parse(JSON.stringify(org.configState.published.managerDesign))
+          : legacyStore.manager.published,
+      },
+      shared: legacyStore.shared,
+    };
+  } else {
+    const legacyStore = getSafeAppDesignsStore(db);
+    store = {
+      employee: {
+        targetApp: "employee",
+        draft: JSON.parse(JSON.stringify(org.configState.draft.employeeDesign)),
+        published: JSON.parse(JSON.stringify(org.configState.published.employeeDesign)),
+        hasUnpublishedDraft: Boolean(org.configState.hasUnpublishedDraft),
+        publishedVersionNumber: Number(org.configState.publishedVersion || 1),
+        lastSavedAt: org.configState.lastSavedAt || org.updatedAt,
+        lastPublishedAt: org.configState.lastPublishedAt || null,
+        lastPublishedBy: org.configState.lastPublishedBy || null,
+        history: [],
+      },
+      manager: {
+        targetApp: "manager",
+        draft: JSON.parse(JSON.stringify(org.configState.draft.managerDesign)),
+        published: JSON.parse(JSON.stringify(org.configState.published.managerDesign)),
+        hasUnpublishedDraft: Boolean(org.configState.hasUnpublishedDraft),
+        publishedVersionNumber: Number(org.configState.publishedVersion || 1),
+        lastSavedAt: org.configState.lastSavedAt || org.updatedAt,
+        lastPublishedAt: org.configState.lastPublishedAt || null,
+        lastPublishedBy: org.configState.lastPublishedBy || null,
+        history: [],
+      },
+      shared: legacyStore.shared,
+    };
+  }
+
+  const studio: UltimateStudioState = {
+    organizationId: org.id,
+    organizationSlug: org.slug,
+    organizationName: org.configState.published.identity.organizationName || org.name,
+    operationMode: normalizeOrgOperationMode(org.operationMode),
+    ownerInterfaceDesignDraft: globalStudio.ownerInterfaceDesignDraft,
+    ownerInterfaceDesignPublished: globalStudio.ownerInterfaceDesignPublished,
+    welcomeScreenDraft: welcomeDraft,
+    welcomeScreenPublished: welcomePublished,
+    sectionDesignOverridesDraft: meta.sectionDesignOverridesDraft,
+    sectionDesignOverridesPublished: meta.sectionDesignOverridesPublished,
+    mediaAssets: meta.mediaAssets,
+    savedVersions: meta.savedVersions,
+    auditLogs: meta.auditLogs,
+    aiProposals: meta.aiProposals,
+    publishedVersionNumber: meta.publishedVersionNumber,
+    lastPublishedAt: meta.lastPublishedAt,
+    lastPublishedBy: meta.lastPublishedBy,
+    hasUnpublishedChanges: meta.hasUnpublishedChanges,
+  };
+
+  return { org, isDefaultOrg, globalStudio, studio, store };
+}
+
+function persistStudioOrganizationContext(
+  db: DatabaseSchema,
+  ctx: ResolvedStudioOrgContext,
+  options?: { published?: boolean; actorName?: string }
+) {
+  const { org, isDefaultOrg, globalStudio, studio, store } = ctx;
+  const nowIso = new Date().toISOString();
+
+  // Always persist strictly to this organization's isolated configState & studioMeta
+  org.configState.draft.employeeDesign = JSON.parse(JSON.stringify(store.employee.draft));
+  org.configState.draft.managerDesign = JSON.parse(JSON.stringify(store.manager.draft));
+  org.configState.draft.welcomeScreen = JSON.parse(JSON.stringify(studio.welcomeScreenDraft));
+  org.configState.draft.updatedAt = nowIso;
+  if (options?.actorName) org.configState.draft.updatedBy = options.actorName;
+  org.configState.lastSavedAt = nowIso;
+  org.configState.hasUnpublishedDraft = Boolean(studio.hasUnpublishedChanges);
+
+  if (options?.published) {
+    org.configState.published.identity = JSON.parse(JSON.stringify(org.configState.draft.identity));
+    org.configState.published.loginDesign = JSON.parse(JSON.stringify(org.configState.draft.loginDesign));
+    org.configState.published.employeeDesign = JSON.parse(JSON.stringify(store.employee.published));
+    org.configState.published.managerDesign = JSON.parse(JSON.stringify(store.manager.published));
+    org.configState.published.welcomeScreen = JSON.parse(JSON.stringify(studio.welcomeScreenPublished));
+    org.configState.published.updatedAt = nowIso;
+    if (options?.actorName) org.configState.published.updatedBy = options.actorName;
+    org.configState.hasUnpublishedDraft = false;
+    org.configState.publishedVersion = Math.max(Number(org.configState.publishedVersion || 1), studio.publishedVersionNumber);
+    org.configState.lastPublishedAt = studio.lastPublishedAt || nowIso;
+    org.configState.lastPublishedBy = studio.lastPublishedBy || options?.actorName || null;
+    org.name = org.configState.published.identity.organizationName || org.name;
+    org.englishName = org.configState.published.identity.englishName || org.englishName;
+
+    // Sync ONLY this organization's own entry in db.tenants
+    if (!Array.isArray(db.tenants)) db.tenants = [];
+    const tenantBranding = buildBrandingFromOrganization(org);
+    const tIdx = db.tenants.findIndex((t) => t.tenantId === org.id);
+    if (tIdx >= 0) db.tenants[tIdx] = tenantBranding;
+    else db.tenants.push(tenantBranding);
+  }
+
+  org.studioMeta = {
+    sectionDesignOverridesDraft: studio.sectionDesignOverridesDraft,
+    sectionDesignOverridesPublished: studio.sectionDesignOverridesPublished,
+    mediaAssets: studio.mediaAssets,
+    savedVersions: studio.savedVersions,
+    auditLogs: studio.auditLogs,
+    aiProposals: studio.aiProposals,
+    publishedVersionNumber: studio.publishedVersionNumber,
+    lastPublishedAt: studio.lastPublishedAt,
+    lastPublishedBy: studio.lastPublishedBy,
+    hasUnpublishedChanges: studio.hasUnpublishedChanges,
+  };
+  org.updatedAt = nowIso;
+
+  // Owner Center theme is global for the Owner Center only
+  globalStudio.ownerInterfaceDesignDraft = studio.ownerInterfaceDesignDraft;
+  globalStudio.ownerInterfaceDesignPublished = studio.ownerInterfaceDesignPublished;
+
+  // ONLY when editing the default Raseen org do we sync legacy db.appDesigns & db.ultimateStudio
+  if (isDefaultOrg) {
+    globalStudio.welcomeScreenDraft = studio.welcomeScreenDraft;
+    globalStudio.welcomeScreenPublished = studio.welcomeScreenPublished;
+    globalStudio.sectionDesignOverridesDraft = studio.sectionDesignOverridesDraft;
+    globalStudio.sectionDesignOverridesPublished = studio.sectionDesignOverridesPublished;
+    globalStudio.mediaAssets = studio.mediaAssets;
+    globalStudio.savedVersions = studio.savedVersions;
+    globalStudio.auditLogs = studio.auditLogs;
+    globalStudio.aiProposals = studio.aiProposals;
+    globalStudio.publishedVersionNumber = studio.publishedVersionNumber;
+    globalStudio.lastPublishedAt = studio.lastPublishedAt;
+    globalStudio.lastPublishedBy = studio.lastPublishedBy;
+    globalStudio.hasUnpublishedChanges = studio.hasUnpublishedChanges;
+    db.appDesigns = store;
+  }
+
+  db.ultimateStudio = globalStudio;
+}
+
+function appendUltimateStudioAudit(
+  studio: UltimateStudioState,
+  entry: Omit<UltimateStudioAuditRecord, "id" | "timestamp">
+) {
+  studio.auditLogs.unshift({
+    id: `usaud-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+    timestamp: new Date().toISOString(),
+    ...entry,
+  });
+  studio.auditLogs = studio.auditLogs.slice(0, 120);
+}
+
+// Public endpoint: lists active organizations enabled for Unified Mode ("unified" or "both")
+app.get("/api/public/organizations", (_req, res) => {
+  try {
+    const db = loadDB();
+    ensureMultiTenantState(db);
+    const items = (db.organizations || [])
+      .filter((o) => {
+        if (o.status !== "active") return false;
+        const mode = normalizeOrgOperationMode(o.operationMode);
+        return mode === "unified" || mode === "both";
+      })
+      .map((o) => {
+        const pub = o.configState.published;
+        return {
+          id: o.id,
+          code: o.code,
+          slug: o.slug,
+          name: pub.identity.organizationName || o.name,
+          englishName: o.englishName || pub.identity.englishName || "",
+          category: o.category,
+          logoDataUrl: pub.identity.logoDataUrl ?? null,
+          primaryColor: pub.loginDesign.primaryColor || "#0a2540",
+          secondaryColor: pub.loginDesign.secondaryColor || "#0891b2",
+          accentColor: pub.loginDesign.accentColor || "#22d3ee",
+          operationMode: normalizeOrgOperationMode(o.operationMode),
+          isDefaultRaseen: Boolean(o.isDefaultRaseen),
+        };
+      });
+    res.json({ organizations: items });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر جلب قائمة الجهات الموحدة." });
+  }
+});
+
+// Runtime endpoint (public/active user): serves ONLY published welcome screen & overrides for the resolved organization
+app.get("/api/ultimate-studio/runtime", (req, res) => {
+  try {
+    const db = loadDB();
+    ensureMultiTenantState(db);
+    const reqCtx = resolveRequestOrgContext(req, db);
+    const queryOrg = String(req.query.org || req.query.tenant || "").trim();
+    const targetOrgKey =
+      reqCtx.caller && reqCtx.caller.role !== "owner"
+        ? reqCtx.orgId
+        : queryOrg || reqCtx.explicitOrgId || DEFAULT_ORGANIZATION_ID;
+    const ctx = resolveStudioOrganizationContext(db, targetOrgKey);
+    const ownerAuth = authenticateOwnerRequest(req, db);
+    res.json({
+      organizationId: ctx.org.id,
+      organizationSlug: ctx.org.slug,
+      organizationName: ctx.org.configState.published.identity.organizationName || ctx.org.name,
+      operationMode: normalizeOrgOperationMode(ctx.org.operationMode),
+      versionNumber: ctx.studio.publishedVersionNumber,
+      lastPublishedAt: ctx.studio.lastPublishedAt,
+      welcomeScreen: ctx.studio.welcomeScreenPublished,
+      loginDesign: ctx.org.configState.published.loginDesign,
+      sectionDesignOverrides: ctx.studio.sectionDesignOverridesPublished,
+      ownerInterfaceDesign: ownerAuth.ok ? ctx.globalStudio.ownerInterfaceDesignPublished : null,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر جلب بيانات الاستديو المنشورة." });
+  }
+});
+
+// Owner-only: fetch full Ultimate Design Studio workspace state (scoped to ?orgId=...)
+app.get("/api/owner/ultimate-studio", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "هذا الاستديو مخصص لحساب المالك فقط." });
+    const requestedOrgId = String(req.query.orgId || req.query.organizationId || "").trim();
+    const ctx = resolveStudioOrganizationContext(db, requestedOrgId || DEFAULT_ORGANIZATION_ID);
+    const dynamicModules = (db.dynamicModules || [])
+      .filter((m) => (m.organizationId || DEFAULT_ORGANIZATION_ID) === ctx.org.id)
+      .map((m) => ({
+        ...m,
+        recordsCount: (db.dynamicModuleRecords || []).filter((r) => r.moduleId === m.id).length,
+      }));
+    const usersSummary = (db.users || [])
+      .filter((u) => !u.isArchived && getUserOrgId(u) === ctx.org.id)
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        employeeId: u.employeeId,
+        role: u.role,
+        title: u.title,
+      }));
+    res.json({
+      organization: buildPublicOrganizationInfo(ctx.org),
+      organizationsSummary: buildOrganizationsSummaryList(db),
+      identityDraft: ctx.org.configState.draft.identity,
+      identityPublished: ctx.org.configState.published.identity,
+      loginDesignDraft: ctx.org.configState.draft.loginDesign,
+      loginDesignPublished: ctx.org.configState.published.loginDesign,
+      operationMode: normalizeOrgOperationMode(ctx.org.operationMode),
+      ultimateStudio: ctx.studio,
+      appDesigns: ctx.store,
+      dynamicModules,
+      usersSummary,
+      protectedCoreKeys: ULTIMATE_PROTECTED_CORE_SECTIONS,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل استديو رَصِين الشامل." });
+  }
+});
+
+// Owner-only: save draft across selected organization's Identity, Login, Employee, Manager, Welcome Screen, Section Overrides & Owner Theme
+app.put("/api/owner/ultimate-studio/draft", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const {
+      orgId,
+      organizationId,
+      identity,
+      loginDesign,
+      operationMode,
+      employeeDesign,
+      managerDesign,
+      ownerInterfaceDesign,
+      welcomeScreen,
+      sectionDesignOverrides,
+      note,
+    } = req.body || {};
+
+    const ctx = resolveStudioOrganizationContext(db, orgId || organizationId || DEFAULT_ORGANIZATION_ID);
+    const { org, studio, store } = ctx;
+    const nowIso = new Date().toISOString();
+
+    if (operationMode !== undefined) {
+      org.operationMode = normalizeOrgOperationMode(operationMode);
+      studio.operationMode = org.operationMode;
+    }
+
+    if (identity && typeof identity === "object") {
+      org.configState.draft.identity = {
+        ...org.configState.draft.identity,
+        ...identity,
+      };
+    }
+
+    if (loginDesign && typeof loginDesign === "object") {
+      org.configState.draft.loginDesign = {
+        ...org.configState.draft.loginDesign,
+        ...loginDesign,
+        loginOverlayOpacity: Math.min(
+          90,
+          Math.max(15, Number(loginDesign.loginOverlayOpacity ?? org.configState.draft.loginDesign.loginOverlayOpacity ?? 62))
+        ),
+      };
+    }
+
+    if (employeeDesign && typeof employeeDesign === "object") {
+      store.employee.draft = sanitizeAppDesignConfig(
+        employeeDesign,
+        "employee",
+        store.employee.draft,
+        auth.owner.name
+      );
+      store.employee.hasUnpublishedDraft = true;
+      store.employee.lastSavedAt = nowIso;
+    }
+
+    if (managerDesign && typeof managerDesign === "object") {
+      store.manager.draft = sanitizeAppDesignConfig(
+        managerDesign,
+        "manager",
+        store.manager.draft,
+        auth.owner.name
+      );
+      store.manager.hasUnpublishedDraft = true;
+      store.manager.lastSavedAt = nowIso;
+    }
+
+    if (ownerInterfaceDesign && typeof ownerInterfaceDesign === "object") {
+      studio.ownerInterfaceDesignDraft = {
+        ...studio.ownerInterfaceDesignDraft,
+        ...ownerInterfaceDesign,
+        updatedAt: nowIso,
+      };
+    }
+
+    if (welcomeScreen && typeof welcomeScreen === "object") {
+      studio.welcomeScreenDraft = {
+        ...studio.welcomeScreenDraft,
+        ...welcomeScreen,
+        durationSeconds: Math.min(15, Math.max(1, Number(welcomeScreen.durationSeconds ?? studio.welcomeScreenDraft.durationSeconds ?? 4))),
+        overlayOpacity: Math.min(92, Math.max(20, Number(welcomeScreen.overlayOpacity ?? studio.welcomeScreenDraft.overlayOpacity ?? 68))),
+        updatedAt: nowIso,
+      };
+    }
+
+    if (sectionDesignOverrides && typeof sectionDesignOverrides === "object") {
+      studio.sectionDesignOverridesDraft = sectionDesignOverrides as Record<string, UltimateSectionOverride>;
+    }
+
+    studio.hasUnpublishedChanges = true;
+    appendUltimateStudioAudit(studio, {
+      action: "draft_saved",
+      actorName: auth.owner.name,
+      details: note
+        ? String(note).slice(0, 180)
+        : `تم حفظ مسودة التعديلات للجهة "${org.name}" للمعاينة قبل النشر (معزولة عن باقي الجهات).`,
+    });
+
+    persistStudioOrganizationContext(db, ctx, { published: false, actorName: auth.owner.name });
+    saveDB(db);
+
+    res.json({
+      message: `تم حفظ مسودة "${org.name}" بنجاح دون التأثير على أي جهة أخرى.`,
+      organization: buildPublicOrganizationInfo(org),
+      organizationsSummary: buildOrganizationsSummaryList(db),
+      identityDraft: org.configState.draft.identity,
+      loginDesignDraft: org.configState.draft.loginDesign,
+      operationMode: normalizeOrgOperationMode(org.operationMode),
+      ultimateStudio: studio,
+      appDesigns: store,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ مسودة الاستديو." });
+  }
+});
+
+// Owner-only: upload media asset (scoped to selected organization)
+app.post("/api/owner/ultimate-studio/media", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const { orgId, organizationId, name, category, dataUrl, mimeType } = req.body || {};
+    const cleanDataUrl = String(dataUrl || "").trim();
+    if (!cleanDataUrl.startsWith("data:")) {
+      return res.status(400).json({ error: "صيغة الملف المرفوع غير صالحة." });
+    }
+    if (cleanDataUrl.length > 4_500_000) {
+      return res.status(400).json({ error: "حجم الملف يتجاوز الحد المسموح (3 ميجابايت)." });
+    }
+
+    const allowedCategories: StudioMediaCategory[] = [
+      "logo",
+      "background",
+      "welcome",
+      "hero",
+      "section_icon",
+      "illustration",
+      "document",
+    ];
+    const safeCategory: StudioMediaCategory = allowedCategories.includes(category)
+      ? category
+      : "background";
+
+    const ctx = resolveStudioOrganizationContext(db, orgId || organizationId || DEFAULT_ORGANIZATION_ID);
+    const { org, studio } = ctx;
+    const asset: StudioMediaAsset = {
+      id: `med-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      name: String(name || "ملف مرئي").trim().slice(0, 80),
+      category: safeCategory,
+      dataUrl: cleanDataUrl,
+      mimeType: String(mimeType || "image/png").slice(0, 60),
+      sizeBytes: Math.round((cleanDataUrl.length * 3) / 4),
+      uploadedAt: new Date().toISOString(),
+      uploadedBy: auth.owner.name,
+    };
+
+    studio.mediaAssets.unshift(asset);
+    studio.mediaAssets = studio.mediaAssets.slice(0, 60);
+    appendUltimateStudioAudit(studio, {
+      action: "media_uploaded",
+      actorName: auth.owner.name,
+      details: `رفع ملف مرئي للجهة "${org.name}": "${asset.name}" (${safeCategory}).`,
+    });
+
+    persistStudioOrganizationContext(db, ctx, { published: false, actorName: auth.owner.name });
+    saveDB(db);
+    res.json({ message: `تم رفع "${asset.name}" إلى مكتبة "${org.name}" بنجاح.`, asset, ultimateStudio: studio });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر رفع الملف إلى المكتبة." });
+  }
+});
+
+// Owner-only: delete media asset (scoped to selected organization)
+app.delete("/api/owner/ultimate-studio/media/:id", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const requestedOrgId = String(req.query.orgId || req.body?.orgId || "").trim();
+    const ctx = resolveStudioOrganizationContext(db, requestedOrgId || DEFAULT_ORGANIZATION_ID);
+    const { org, studio } = ctx;
+    const target = studio.mediaAssets.find((m) => m.id === req.params.id);
+    if (!target) return res.status(404).json({ error: "الملف غير موجود." });
+
+    studio.mediaAssets = studio.mediaAssets.filter((m) => m.id !== req.params.id);
+    appendUltimateStudioAudit(studio, {
+      action: "media_deleted",
+      actorName: auth.owner.name,
+      details: `حذف ملف من مكتبة الجهة "${org.name}": "${target.name}".`,
+    });
+    persistStudioOrganizationContext(db, ctx, { published: false, actorName: auth.owner.name });
+    saveDB(db);
+    res.json({ message: `تم حذف "${target.name}" من المكتبة.`, ultimateStudio: studio });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حذف الملف." });
+  }
+});
+
+// Owner-only: save named design version snapshot (scoped to selected organization)
+app.post("/api/owner/ultimate-studio/versions", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const { orgId, organizationId } = req.body || {};
+    const ctx = resolveStudioOrganizationContext(db, orgId || organizationId || DEFAULT_ORGANIZATION_ID);
+    const { org, studio, store } = ctx;
+    const label = String(req.body?.label || "").trim() || `نسخة تصميم #${studio.savedVersions.length + 1}`;
+    const note = String(req.body?.note || "").trim().slice(0, 200);
+    const nowIso = new Date().toISOString();
+
+    const versionSnap: UltimateDesignVersionSnapshot = {
+      id: `usv-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      versionCode: `STUDIO-V${studio.publishedVersionNumber}.${studio.savedVersions.length + 1}`,
+      label: label.slice(0, 80),
+      note,
+      source: "manual",
+      createdAt: nowIso,
+      createdBy: auth.owner.name,
+      snapshot: {
+        identity: JSON.parse(JSON.stringify(org.configState.draft.identity)),
+        loginDesign: JSON.parse(JSON.stringify(org.configState.draft.loginDesign)),
+        managerDesign: JSON.parse(JSON.stringify(store.manager.draft)),
+        employeeDesign: JSON.parse(JSON.stringify(store.employee.draft)),
+        ownerInterfaceDesign: JSON.parse(JSON.stringify(studio.ownerInterfaceDesignDraft)),
+        welcomeScreen: JSON.parse(JSON.stringify(studio.welcomeScreenDraft)),
+        sectionDesignOverrides: JSON.parse(JSON.stringify(studio.sectionDesignOverridesDraft)),
+      },
+    };
+
+    studio.savedVersions.unshift(versionSnap);
+    studio.savedVersions = studio.savedVersions.slice(0, 30);
+    appendUltimateStudioAudit(studio, {
+      action: "version_saved",
+      actorName: auth.owner.name,
+      details: `حفظ نسخة تصميم جديدة للجهة "${org.name}": "${versionSnap.label}" (${versionSnap.versionCode}).`,
+    });
+
+    persistStudioOrganizationContext(db, ctx, { published: false, actorName: auth.owner.name });
+    saveDB(db);
+    res.json({ message: `تم حفظ نسخة التصميم "${versionSnap.label}" للجهة "${org.name}" بنجاح.`, version: versionSnap, ultimateStudio: studio });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ نسخة التصميم." });
+  }
+});
+
+// Owner-only: restore any saved design version (scoped strictly to selected organization)
+app.post("/api/owner/ultimate-studio/versions/:id/restore", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const { orgId, organizationId, publishNow: rawPublish } = req.body || {};
+    const ctx = resolveStudioOrganizationContext(db, orgId || organizationId || DEFAULT_ORGANIZATION_ID);
+    const { org, studio, store } = ctx;
+    const target = studio.savedVersions.find((v) => v.id === req.params.id);
+    if (!target) return res.status(404).json({ error: "نسخة التصميم المطلوبة غير موجودة." });
+
+    const publishNow = Boolean(rawPublish);
+    const nowIso = new Date().toISOString();
+
+    if (target.snapshot.identity) {
+      org.configState.draft.identity = JSON.parse(JSON.stringify(target.snapshot.identity));
+    }
+    if (target.snapshot.loginDesign) {
+      org.configState.draft.loginDesign = JSON.parse(JSON.stringify(target.snapshot.loginDesign));
+    }
+    store.manager.draft = sanitizeAppDesignConfig(target.snapshot.managerDesign, "manager", store.manager.draft, auth.owner.name);
+    store.employee.draft = sanitizeAppDesignConfig(target.snapshot.employeeDesign, "employee", store.employee.draft, auth.owner.name);
+    if (ctx.isDefaultOrg && target.snapshot.ownerInterfaceDesign) {
+      studio.ownerInterfaceDesignDraft = JSON.parse(JSON.stringify(target.snapshot.ownerInterfaceDesign));
+    }
+    studio.welcomeScreenDraft = JSON.parse(JSON.stringify(target.snapshot.welcomeScreen));
+    studio.sectionDesignOverridesDraft = JSON.parse(JSON.stringify(target.snapshot.sectionDesignOverrides || {}));
+
+    if (publishNow) {
+      createServerBackupSnapshot(db, {
+        label: `نسخة احتياطية قبل استعادة ${target.versionCode} (${org.name})`,
+        note: `حفظ تلقائي قبل استعادة التصميم "${target.label}"`,
+        triggerType: "pre_publish",
+        actor: auth.owner,
+      });
+      store.manager.published = JSON.parse(JSON.stringify(store.manager.draft));
+      store.employee.published = JSON.parse(JSON.stringify(store.employee.draft));
+      store.manager.hasUnpublishedDraft = false;
+      store.employee.hasUnpublishedDraft = false;
+      store.manager.lastPublishedAt = nowIso;
+      store.employee.lastPublishedAt = nowIso;
+      if (ctx.isDefaultOrg) {
+        studio.ownerInterfaceDesignPublished = JSON.parse(JSON.stringify(studio.ownerInterfaceDesignDraft));
+      }
+      studio.welcomeScreenPublished = JSON.parse(JSON.stringify(studio.welcomeScreenDraft));
+      studio.sectionDesignOverridesPublished = JSON.parse(JSON.stringify(studio.sectionDesignOverridesDraft));
+      studio.publishedVersionNumber += 1;
+      studio.lastPublishedAt = nowIso;
+      studio.lastPublishedBy = auth.owner.name;
+      studio.hasUnpublishedChanges = false;
+      db.ownerPublishEpoch = Date.now();
+    } else {
+      store.manager.hasUnpublishedDraft = true;
+      store.employee.hasUnpublishedDraft = true;
+      studio.hasUnpublishedChanges = true;
+    }
+
+    appendUltimateStudioAudit(studio, {
+      action: "version_restored",
+      actorName: auth.owner.name,
+      details: publishNow
+        ? `استعادة ونشر نسخة التصميم "${target.label}" (${target.versionCode}) للجهة "${org.name}" مع نسخة احتياطية.`
+        : `استعادة نسخة التصميم "${target.label}" (${target.versionCode}) إلى مسودة الجهة "${org.name}".`,
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "app_design_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `استعادة نسخة تصميم للجهة "${org.name}": ${target.label} (${target.versionCode}).`,
+      ip: req.ip || null,
+      severity: "warning",
+    });
+
+    persistStudioOrganizationContext(db, ctx, { published: publishNow, actorName: auth.owner.name });
+    saveDB(db);
+    if (publishNow) {
+      emitSyncUpdate(["app_design", "settings", "branding"], "POST", req.path);
+    }
+
+    res.json({
+      message: publishNow
+        ? `تمت استعادة ونشر نسخة التصميم "${target.label}" للجهة "${org.name}" بنجاح دون التأثير على باقي الجهات.`
+        : `تم تحميل نسخة التصميم "${target.label}" في مسودة "${org.name}" للمعاينة.`,
+      organization: buildPublicOrganizationInfo(org),
+      organizationsSummary: buildOrganizationsSummaryList(db),
+      identityDraft: org.configState.draft.identity,
+      identityPublished: org.configState.published.identity,
+      loginDesignDraft: org.configState.draft.loginDesign,
+      loginDesignPublished: org.configState.published.loginDesign,
+      ultimateStudio: studio,
+      appDesigns: store,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر استعادة نسخة التصميم." });
+  }
+});
+
+// Owner-only: One-Click Publish strictly for the selected organization (auto pre-publish backup + live push + full cross-org isolation)
+app.post("/api/owner/ultimate-studio/publish", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const {
+      orgId,
+      organizationId,
+      identity,
+      loginDesign,
+      operationMode,
+      employeeDesign,
+      managerDesign,
+      ownerInterfaceDesign,
+      welcomeScreen,
+      sectionDesignOverrides,
+      note,
+    } = req.body || {};
+
+    const ctx = resolveStudioOrganizationContext(db, orgId || organizationId || DEFAULT_ORGANIZATION_ID);
+    const { org, studio, store } = ctx;
+    const nowIso = new Date().toISOString();
+
+    // 1. Automatic pre-publish backup snapshot (both in Studio history AND databaseBackups)
+    const backupRecord = createServerBackupSnapshot(db, {
+      label: `نسخة احتياطية قبل نشر تصميم "${org.name}" #${studio.publishedVersionNumber + 1}`,
+      note: String(note || `حفظ تلقائي قبل اعتماد ونشر التعديلات للجهة "${org.name}"`),
+      triggerType: "pre_publish",
+      actor: auth.owner,
+    });
+
+    const prePublishSnap: UltimateDesignVersionSnapshot = {
+      id: `usv-bkp-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      versionCode: `BACKUP-V${studio.publishedVersionNumber}`,
+      label: `نسخة تلقائية قبل النشر #${studio.publishedVersionNumber + 1}`,
+      note: `نسخة احتياطية (${backupRecord.code}) محفوظة تلقائياً قبل اعتماد التحديث`,
+      source: "pre_publish_backup",
+      createdAt: nowIso,
+      createdBy: auth.owner.name,
+      snapshot: {
+        identity: JSON.parse(JSON.stringify(org.configState.published.identity)),
+        loginDesign: JSON.parse(JSON.stringify(org.configState.published.loginDesign)),
+        managerDesign: JSON.parse(JSON.stringify(store.manager.published)),
+        employeeDesign: JSON.parse(JSON.stringify(store.employee.published)),
+        ownerInterfaceDesign: JSON.parse(JSON.stringify(studio.ownerInterfaceDesignPublished)),
+        welcomeScreen: JSON.parse(JSON.stringify(studio.welcomeScreenPublished)),
+        sectionDesignOverrides: JSON.parse(JSON.stringify(studio.sectionDesignOverridesPublished)),
+      },
+    };
+    studio.savedVersions.unshift(prePublishSnap);
+    studio.savedVersions = studio.savedVersions.slice(0, 30);
+
+    // 2. Apply incoming payloads to drafts first if provided
+    if (operationMode !== undefined) {
+      org.operationMode = normalizeOrgOperationMode(operationMode);
+      studio.operationMode = org.operationMode;
+    }
+    if (identity && typeof identity === "object") {
+      org.configState.draft.identity = {
+        ...org.configState.draft.identity,
+        ...identity,
+      };
+    }
+    if (loginDesign && typeof loginDesign === "object") {
+      org.configState.draft.loginDesign = {
+        ...org.configState.draft.loginDesign,
+        ...loginDesign,
+        loginOverlayOpacity: Math.min(
+          90,
+          Math.max(15, Number(loginDesign.loginOverlayOpacity ?? org.configState.draft.loginDesign.loginOverlayOpacity ?? 62))
+        ),
+      };
+    }
+    if (employeeDesign && typeof employeeDesign === "object") {
+      store.employee.draft = sanitizeAppDesignConfig(employeeDesign, "employee", store.employee.draft, auth.owner.name);
+    }
+    if (managerDesign && typeof managerDesign === "object") {
+      store.manager.draft = sanitizeAppDesignConfig(managerDesign, "manager", store.manager.draft, auth.owner.name);
+    }
+    if (ownerInterfaceDesign && typeof ownerInterfaceDesign === "object") {
+      studio.ownerInterfaceDesignDraft = { ...studio.ownerInterfaceDesignDraft, ...ownerInterfaceDesign, updatedAt: nowIso };
+    }
+    if (welcomeScreen && typeof welcomeScreen === "object") {
+      studio.welcomeScreenDraft = {
+        ...studio.welcomeScreenDraft,
+        ...welcomeScreen,
+        durationSeconds: Math.min(15, Math.max(1, Number(welcomeScreen.durationSeconds ?? studio.welcomeScreenDraft.durationSeconds ?? 4))),
+        overlayOpacity: Math.min(92, Math.max(20, Number(welcomeScreen.overlayOpacity ?? studio.welcomeScreenDraft.overlayOpacity ?? 68))),
+        updatedAt: nowIso,
+      };
+    }
+    if (sectionDesignOverrides && typeof sectionDesignOverrides === "object") {
+      studio.sectionDesignOverridesDraft = sectionDesignOverrides as Record<string, UltimateSectionOverride>;
+    }
+
+    // 3. Publish live strictly for this organization
+    store.employee.published = JSON.parse(JSON.stringify(store.employee.draft));
+    store.employee.hasUnpublishedDraft = false;
+    store.employee.publishedVersionNumber += 1;
+    store.employee.lastPublishedAt = nowIso;
+    store.employee.lastPublishedBy = auth.owner.name;
+
+    store.manager.published = JSON.parse(JSON.stringify(store.manager.draft));
+    store.manager.hasUnpublishedDraft = false;
+    store.manager.publishedVersionNumber += 1;
+    store.manager.lastPublishedAt = nowIso;
+    store.manager.lastPublishedBy = auth.owner.name;
+
+    studio.ownerInterfaceDesignPublished = JSON.parse(JSON.stringify(studio.ownerInterfaceDesignDraft));
+    studio.welcomeScreenPublished = JSON.parse(JSON.stringify(studio.welcomeScreenDraft));
+    studio.sectionDesignOverridesPublished = JSON.parse(JSON.stringify(studio.sectionDesignOverridesDraft));
+    studio.publishedVersionNumber += 1;
+    studio.lastPublishedAt = nowIso;
+    studio.lastPublishedBy = auth.owner.name;
+    studio.hasUnpublishedChanges = false;
+    db.ownerPublishEpoch = Date.now();
+
+    appendUltimateStudioAudit(studio, {
+      action: "published",
+      actorName: auth.owner.name,
+      details: `اعتماد ونشر الإصدار #${studio.publishedVersionNumber} للجهة "${org.name}" (نسخة احتياطية: ${backupRecord.code}) دون التأثير على باقي الجهات.`,
+    });
+
+    appendOwnerChangeLog(db, {
+      title: `نشر تحديث تصميم الجهة "${org.name}" (#${studio.publishedVersionNumber})`,
+      category: "ui",
+      description: String(note || `تحديث الهوية وشاشة الدخول والترحيب وواجهات الموظفين والمدير للجهة "${org.name}" مع عزل كامل عن باقي الجهات.`),
+      affectedModules: ["استديو رَصِين الشامل", org.slug, "organizations"],
+      versionTag: (db.appVersions || []).find((v) => v.status === "active")?.version || null,
+      executedByUserId: auth.owner.id,
+      executedByName: auth.owner.name,
+      source: "auto_system",
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "app_design_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `نشر تحديث استديو رَصِين الشامل للجهة "${org.name}" (#${studio.publishedVersionNumber}) مع نسخة احتياطية (${backupRecord.code}).`,
+      ip: req.ip || null,
+      severity: "success",
+    });
+
+    persistStudioOrganizationContext(db, ctx, { published: true, actorName: auth.owner.name });
+    saveDB(db);
+    emitSyncUpdate(["app_design", "settings", "branding", "dynamic_modules"], "POST", req.path);
+
+    res.json({
+      message: `تم اعتماد ونشر تصميم "${org.name}" بنجاح (الإصدار #${studio.publishedVersionNumber}) وحفظ نسخة احتياطية (${backupRecord.code}) — دون التأثير على أي جهة أخرى.`,
+      backupCode: backupRecord.code,
+      organization: buildPublicOrganizationInfo(org),
+      organizationsSummary: buildOrganizationsSummaryList(db),
+      identityDraft: org.configState.draft.identity,
+      identityPublished: org.configState.published.identity,
+      loginDesignDraft: org.configState.draft.loginDesign,
+      loginDesignPublished: org.configState.published.loginDesign,
+      operationMode: normalizeOrgOperationMode(org.operationMode),
+      ultimateStudio: studio,
+      appDesigns: store,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر نشر تعديلات الاستديو." });
+  }
+});
+
+// Owner-only: 100% Free Local Arabic AI Design Assistant — Propose Changes (scoped to selected organization, NEVER auto-publishes!)
+app.post("/api/owner/ultimate-studio/ai-propose", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const { orgId, organizationId } = req.body || {};
+    const prompt = String(req.body?.prompt || "").trim();
+    if (prompt.length < 2) {
+      return res.status(400).json({ error: "يرجى كتابة الأمر التصميمي باللغة العربية." });
+    }
+
+    const ctx = resolveStudioOrganizationContext(db, orgId || organizationId || DEFAULT_ORGANIZATION_ID);
+    const { org, studio, store } = ctx;
+
+    const proposal = buildLocalArabicDesignProposal({
+      prompt,
+      currentEmployeeDesign: store.employee.draft,
+      currentManagerDesign: store.manager.draft,
+      currentOwnerTheme: studio.ownerInterfaceDesignDraft,
+      currentWelcomeScreen: studio.welcomeScreenDraft,
+    });
+
+    studio.aiProposals.unshift(proposal);
+    studio.aiProposals = studio.aiProposals.slice(0, 30);
+    appendUltimateStudioAudit(studio, {
+      action: "ai_proposed",
+      actorName: auth.owner.name,
+      details: `اقتراح تعديلات للجهة "${org.name}" عبر المساعد الذكي المجاني: "${prompt.slice(0, 90)}" (${proposal.changes.length} تعديلات بانتظار الموافقة).`,
+    });
+
+    persistStudioOrganizationContext(db, ctx, { published: false, actorName: auth.owner.name });
+    saveDB(db);
+    res.json({ proposal, ultimateStudio: studio });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحليل الأمر التصميمي محلياً." });
+  }
+});
+
+// Owner-only: Explicitly Approve (Draft or Publish) or Reject an AI Proposal (scoped strictly to selected organization)
+app.post("/api/owner/ultimate-studio/ai-apply", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const { orgId, organizationId, proposalId, decision } = req.body || {};
+    const ctx = resolveStudioOrganizationContext(db, orgId || organizationId || DEFAULT_ORGANIZATION_ID);
+    const { org, studio, store } = ctx;
+    const prop = studio.aiProposals.find((p) => p.id === proposalId);
+    if (!prop) return res.status(404).json({ error: "خطة التعديل المقترحة غير موجودة." });
+
+    const orgModules = () =>
+      (db.dynamicModules || []).filter((m) => (m.organizationId || DEFAULT_ORGANIZATION_ID) === org.id);
+
+    if (decision === "reject") {
+      prop.status = "rejected";
+      appendUltimateStudioAudit(studio, {
+        action: "ai_rejected",
+        actorName: auth.owner.name,
+        details: `رفض المالك اقتراح المساعد الذكي للجهة "${org.name}": "${prop.prompt.slice(0, 80)}".`,
+      });
+      persistStudioOrganizationContext(db, ctx, { published: false, actorName: auth.owner.name });
+      saveDB(db);
+      return res.json({ message: "تم رفض التعديلات المقترحة دون تطبيق أي تغيير.", ultimateStudio: studio, appDesigns: store });
+    }
+
+    const publishNow = decision === "publish";
+    const nowIso = new Date().toISOString();
+
+    if (publishNow) {
+      createServerBackupSnapshot(db, {
+        label: `نسخة احتياطية قبل اعتماد اقتراح AI للجهة "${org.name}" (#${studio.publishedVersionNumber + 1})`,
+        note: prop.prompt.slice(0, 140),
+        triggerType: "pre_publish",
+        actor: auth.owner,
+      });
+    }
+
+    if (prop.employeeDesignPatch) {
+      store.employee.draft = sanitizeAppDesignConfig(
+        { ...store.employee.draft, ...prop.employeeDesignPatch },
+        "employee",
+        store.employee.draft,
+        auth.owner.name
+      );
+      store.employee.hasUnpublishedDraft = true;
+      store.employee.lastSavedAt = nowIso;
+      if (prop.employeeDesignPatch.primaryColor) {
+        org.configState.draft.loginDesign.primaryColor = prop.employeeDesignPatch.primaryColor;
+      }
+      if (prop.employeeDesignPatch.secondaryColor) {
+        org.configState.draft.loginDesign.secondaryColor = prop.employeeDesignPatch.secondaryColor;
+      }
+      if (prop.employeeDesignPatch.accentColor) {
+        org.configState.draft.loginDesign.accentColor = prop.employeeDesignPatch.accentColor;
+      }
+    }
+    if (prop.managerDesignPatch) {
+      store.manager.draft = sanitizeAppDesignConfig(
+        { ...store.manager.draft, ...prop.managerDesignPatch },
+        "manager",
+        store.manager.draft,
+        auth.owner.name
+      );
+      store.manager.hasUnpublishedDraft = true;
+      store.manager.lastSavedAt = nowIso;
+    }
+    if (prop.ownerThemePatch && ctx.isDefaultOrg) {
+      studio.ownerInterfaceDesignDraft = {
+        ...studio.ownerInterfaceDesignDraft,
+        ...prop.ownerThemePatch,
+        updatedAt: nowIso,
+      };
+    }
+    if (prop.welcomeScreenPatch) {
+      studio.welcomeScreenDraft = {
+        ...studio.welcomeScreenDraft,
+        ...prop.welcomeScreenPatch,
+        updatedAt: nowIso,
+      };
+    }
+
+    // Create proposed new section in db.dynamicModules scoped STRICTLY to this organization!
+    let createdModule: DynamicModuleDefinition | null = null;
+    if (prop.proposedNewSection) {
+      if (!Array.isArray(db.dynamicModules)) db.dynamicModules = [];
+      const sec = prop.proposedNewSection;
+      const slugBase = `studio-sec-${Date.now().toString(36)}`;
+      const visibleRoles: ("owner" | "manager" | "employee")[] =
+        sec.targetApps === "employee"
+          ? ["owner", "employee"]
+          : sec.targetApps === "manager"
+          ? ["owner", "manager"]
+          : ["owner", "manager", "employee"];
+      const newMod: DynamicModuleDefinition = {
+        id: `mod-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+        slug: slugBase,
+        title: sec.title,
+        description: sec.description,
+        instructions: "قسم ذكي تم إنشاؤه واعتماده من استديو رَصِين الشامل.",
+        icon: sec.icon,
+        sidebarPlacement: sec.placement,
+        order: db.dynamicModules.length,
+        enabled: publishNow,
+        published: publishNow,
+        targetApps: sec.targetApps,
+        fields: sec.fields.map((f, i) => ({
+          id: `fld-${Date.now()}-${i}`,
+          key: f.key,
+          label: f.label,
+          type: f.type,
+          required: f.required,
+          placeholder: f.placeholder,
+          options: f.options,
+          order: i,
+        })),
+        tasks: [],
+        allowAttachments: true,
+        allowedAttachmentKinds: ["image", "file", "video"],
+        enableStatusWorkflow: Boolean(sec.enableApprovals),
+        permissions: {
+          visibleToRoles: visibleRoles,
+          allowCreateRoles: sec.targetApps === "manager" ? ["owner", "manager"] : ["owner", "manager", "employee"],
+          allowEditRoles: ["owner", "manager"],
+          allowDeleteRoles: ["owner", "manager"],
+          allowStatusChangeRoles: ["owner", "manager"],
+        },
+        organizationId: org.id,
+        createdAt: nowIso,
+        createdBy: auth.owner.name,
+        updatedAt: nowIso,
+      };
+      createdModule = newMod;
+      db.dynamicModules.push(newMod);
+
+      studio.sectionDesignOverridesDraft[newMod.slug] = {
+        sectionKey: newMod.slug,
+        accentColor: sec.accentColor,
+        customDescription: sec.description,
+        linkNotifications: sec.enableNotifications,
+        linkApprovals: sec.enableApprovals,
+        linkReports: sec.enableReports,
+        subSections: sec.subSections,
+      };
+    }
+
+    if (publishNow) {
+      store.employee.published = JSON.parse(JSON.stringify(store.employee.draft));
+      store.employee.hasUnpublishedDraft = false;
+      store.employee.publishedVersionNumber += 1;
+      store.employee.lastPublishedAt = nowIso;
+      store.employee.lastPublishedBy = auth.owner.name;
+
+      store.manager.published = JSON.parse(JSON.stringify(store.manager.draft));
+      store.manager.hasUnpublishedDraft = false;
+      store.manager.publishedVersionNumber += 1;
+      store.manager.lastPublishedAt = nowIso;
+      store.manager.lastPublishedBy = auth.owner.name;
+
+      if (ctx.isDefaultOrg) {
+        studio.ownerInterfaceDesignPublished = JSON.parse(JSON.stringify(studio.ownerInterfaceDesignDraft));
+      }
+      studio.welcomeScreenPublished = JSON.parse(JSON.stringify(studio.welcomeScreenDraft));
+      studio.sectionDesignOverridesPublished = JSON.parse(JSON.stringify(studio.sectionDesignOverridesDraft));
+      studio.publishedVersionNumber += 1;
+      studio.lastPublishedAt = nowIso;
+      studio.lastPublishedBy = auth.owner.name;
+      studio.hasUnpublishedChanges = false;
+      prop.status = "published";
+      db.ownerPublishEpoch = Date.now();
+    } else {
+      studio.hasUnpublishedChanges = true;
+      prop.status = "applied_draft";
+    }
+
+    appendUltimateStudioAudit(studio, {
+      action: publishNow ? "ai_published" : "ai_applied_draft",
+      actorName: auth.owner.name,
+      details: publishNow
+        ? `اعتماد ونشر تعديلات المساعد الذكي للجهة "${org.name}": "${prop.prompt.slice(0, 80)}".`
+        : `تطبيق تعديلات المساعد الذكي في مسودة "${org.name}": "${prop.prompt.slice(0, 80)}".`,
+    });
+
+    persistStudioOrganizationContext(db, ctx, { published: publishNow, actorName: auth.owner.name });
+    saveDB(db);
+    if (publishNow) {
+      emitSyncUpdate(["app_design", "settings", "branding", "dynamic_modules"], "POST", req.path);
+    }
+
+    res.json({
+      message: publishNow
+        ? `تم اعتماد ونشر تعديلات المساعد الذكي للجهة "${org.name}" بنجاح دون التأثير على باقي الجهات.`
+        : `تم تطبيق التعديلات المقترحة في مسودة "${org.name}" للمعاينة.`,
+      createdModule,
+      organization: buildPublicOrganizationInfo(org),
+      organizationsSummary: buildOrganizationsSummaryList(db),
+      identityDraft: org.configState.draft.identity,
+      loginDesignDraft: org.configState.draft.loginDesign,
+      ultimateStudio: studio,
+      appDesigns: store,
+      dynamicModules: orgModules(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تطبيق اقتراح المساعد الذكي." });
+  }
+});
+
+// Owner-only: Smart Section Studio — Create or update custom sections & section overrides scoped strictly to selected organization
+app.post("/api/owner/ultimate-studio/sections", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) return res.status(403).json({ error: "غير مصرح بالوصول." });
+
+    const {
+      orgId,
+      organizationId,
+      mode,
+      moduleId,
+      sectionKey,
+      title,
+      description,
+      icon,
+      accentColor,
+      bannerImageUrl,
+      targetApps,
+      placement,
+      enabled,
+      fields,
+      subSections,
+      attachments,
+      allowedUserIds,
+      linkNotifications,
+      linkApprovals,
+      linkReports,
+    } = req.body || {};
+
+    const ctx = resolveStudioOrganizationContext(db, orgId || organizationId || DEFAULT_ORGANIZATION_ID);
+    const { org, studio } = ctx;
+    const nowIso = new Date().toISOString();
+    const orgModules = () =>
+      (db.dynamicModules || []).filter((m) => (m.organizationId || DEFAULT_ORGANIZATION_ID) === org.id);
+
+    if (mode === "delete_custom") {
+      if (ULTIMATE_PROTECTED_CORE_SECTIONS.includes(String(sectionKey || ""))) {
+        return res.status(403).json({
+          error: "حماية النظام: لا يمكن حذف الوظائف والأقسام الأساسية لمنظومة رَصِين عن طريق الخطأ (يمكنك إخفاؤها فقط من المظهر).",
+        });
+      }
+      const beforeLen = (db.dynamicModules || []).length;
+      db.dynamicModules = (db.dynamicModules || []).filter(
+        (m) => !(m.id === moduleId && (m.organizationId || DEFAULT_ORGANIZATION_ID) === org.id)
+      );
+      if (db.dynamicModules.length === beforeLen) {
+        return res.status(404).json({ error: "القسم المخصص غير موجود في هذه الجهة." });
+      }
+      if (sectionKey) {
+        delete studio.sectionDesignOverridesDraft[sectionKey];
+        delete studio.sectionDesignOverridesPublished[sectionKey];
+      }
+      appendUltimateStudioAudit(studio, {
+        action: "section_updated",
+        actorName: auth.owner.name,
+        details: `حذف قسم مخصص (${sectionKey || moduleId}) من الجهة "${org.name}".`,
+      });
+      persistStudioOrganizationContext(db, ctx, { published: false, actorName: auth.owner.name });
+      saveDB(db);
+      emitSyncUpdate(["dynamic_modules", "app_design"], "POST", req.path);
+      return res.json({
+        message: `تم حذف القسم المخصص من "${org.name}" بنجاح مع حماية جميع الأقسام الأساسية.`,
+        ultimateStudio: studio,
+        dynamicModules: orgModules(),
+      });
+    }
+
+    // Override for an existing core or custom section
+    if (mode === "override" && sectionKey) {
+      studio.sectionDesignOverridesDraft[sectionKey] = {
+        ...(studio.sectionDesignOverridesDraft[sectionKey] || { sectionKey }),
+        sectionKey: String(sectionKey),
+        accentColor: accentColor || undefined,
+        bannerImageUrl: bannerImageUrl !== undefined ? bannerImageUrl : studio.sectionDesignOverridesDraft[sectionKey]?.bannerImageUrl,
+        customDescription: description !== undefined ? String(description).slice(0, 300) : studio.sectionDesignOverridesDraft[sectionKey]?.customDescription,
+        linkNotifications: Boolean(linkNotifications),
+        linkApprovals: Boolean(linkApprovals),
+        linkReports: Boolean(linkReports),
+        allowedUserIds: Array.isArray(allowedUserIds) ? allowedUserIds.map(String) : [],
+        subSections: Array.isArray(subSections) ? subSections : studio.sectionDesignOverridesDraft[sectionKey]?.subSections || [],
+        attachments: Array.isArray(attachments) ? attachments : studio.sectionDesignOverridesDraft[sectionKey]?.attachments || [],
+      };
+      studio.hasUnpublishedChanges = true;
+      appendUltimateStudioAudit(studio, {
+        action: "section_updated",
+        actorName: auth.owner.name,
+        details: `تحديث إعدادات وتصميم القسم "${sectionKey}" للجهة "${org.name}".`,
+      });
+      persistStudioOrganizationContext(db, ctx, { published: false, actorName: auth.owner.name });
+      saveDB(db);
+      return res.json({
+        message: "تم حفظ تصميم وتخصيص القسم في المسودة بنجاح.",
+        ultimateStudio: studio,
+        dynamicModules: orgModules(),
+      });
+    }
+
+    // Create or update a live custom section strictly for this organization
+    const cleanTitle = String(title || "").trim();
+    if (cleanTitle.length < 2) {
+      return res.status(400).json({ error: "يرجى إدخال اسم القسم الجديد (حرفان على الأقل)." });
+    }
+    if (!Array.isArray(db.dynamicModules)) db.dynamicModules = [];
+
+    const safeTarget: "both" | "employee" | "manager" =
+      targetApps === "employee" || targetApps === "manager" ? targetApps : "both";
+    const safeFields = Array.isArray(fields) && fields.length > 0
+      ? fields.map((f: any, idx: number) => ({
+          id: f.id || `fld-${Date.now()}-${idx}`,
+          key: String(f.key || `field_${idx + 1}`).replace(/[^a-zA-Z0-9_]/g, "_"),
+          label: String(f.label || `حقل ${idx + 1}`).trim(),
+          type: (["text", "textarea", "number", "date", "time", "select", "boolean", "image", "video", "file", "media"].includes(f.type)
+            ? f.type
+            : "text") as any,
+          required: Boolean(f.required),
+          placeholder: f.placeholder ? String(f.placeholder) : undefined,
+          options: Array.isArray(f.options) ? f.options.map(String) : undefined,
+          order: idx,
+        }))
+      : [
+          { id: `fld-${Date.now()}-1`, key: "subject", label: "عنوان الطلب", type: "text" as const, required: true, order: 0 },
+          { id: `fld-${Date.now()}-2`, key: "details", label: "التفاصيل والملاحظات", type: "textarea" as const, required: true, order: 1 },
+          { id: `fld-${Date.now()}-3`, key: "attachment", label: "إرفاق صورة أو ملف", type: "image" as const, required: false, order: 2 },
+        ];
+
+    const visibleRoles: ("owner" | "manager" | "employee")[] =
+      safeTarget === "employee"
+        ? ["owner", "employee"]
+        : safeTarget === "manager"
+        ? ["owner", "manager"]
+        : ["owner", "manager", "employee"];
+
+    const existingIdx = moduleId
+      ? db.dynamicModules.findIndex((m) => m.id === moduleId && (m.organizationId || DEFAULT_ORGANIZATION_ID) === org.id)
+      : -1;
+    let savedModule: DynamicModuleDefinition;
+    if (existingIdx >= 0) {
+      const prev = db.dynamicModules[existingIdx];
+      savedModule = {
+        ...prev,
+        title: cleanTitle,
+        description: String(description || prev.description || "").slice(0, 300),
+        icon: (icon || prev.icon || "Layers") as any,
+        sidebarPlacement: (placement || prev.sidebarPlacement || "operations") as any,
+        enabled: enabled !== undefined ? Boolean(enabled) : prev.enabled,
+        published: enabled !== undefined ? Boolean(enabled) : prev.published,
+        targetApps: safeTarget,
+        fields: safeFields,
+        enableStatusWorkflow: Boolean(linkApprovals ?? true),
+        permissions: {
+          ...(prev.permissions || {
+            allowEditRoles: ["owner", "manager"],
+            allowDeleteRoles: ["owner", "manager"],
+            allowStatusChangeRoles: ["owner", "manager"],
+          }),
+          visibleToRoles: visibleRoles,
+          allowCreateRoles: safeTarget === "manager" ? ["owner", "manager"] : ["owner", "manager", "employee"],
+        },
+        organizationId: org.id,
+        updatedAt: nowIso,
+      };
+      db.dynamicModules[existingIdx] = savedModule;
+    } else {
+      savedModule = {
+        id: `mod-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+        slug: `studio-${Date.now().toString(36)}`,
+        title: cleanTitle,
+        description: String(description || "").slice(0, 300),
+        instructions: `قسم مخصص للجهة "${org.name}" مُنشأ عبر استديو رَصِين الشامل.`,
+        icon: (icon || "Layers") as any,
+        sidebarPlacement: (placement || "operations") as any,
+        order: db.dynamicModules.length,
+        enabled: enabled !== false,
+        published: enabled !== false,
+        targetApps: safeTarget,
+        fields: safeFields,
+        tasks: [],
+        allowAttachments: true,
+        allowedAttachmentKinds: ["image", "file", "video"],
+        enableStatusWorkflow: Boolean(linkApprovals ?? true),
+        permissions: {
+          visibleToRoles: visibleRoles,
+          allowCreateRoles: safeTarget === "manager" ? ["owner", "manager"] : ["owner", "manager", "employee"],
+          allowEditRoles: ["owner", "manager"],
+          allowDeleteRoles: ["owner", "manager"],
+          allowStatusChangeRoles: ["owner", "manager"],
+        },
+        organizationId: org.id,
+        createdAt: nowIso,
+        createdBy: auth.owner.name,
+        updatedAt: nowIso,
+      };
+      db.dynamicModules.push(savedModule);
+    }
+
+    const overrideRecord: UltimateSectionOverride = {
+      sectionKey: savedModule.slug,
+      accentColor: accentColor || "#0891b2",
+      bannerImageUrl: bannerImageUrl || null,
+      customDescription: savedModule.description,
+      linkNotifications: Boolean(linkNotifications ?? true),
+      linkApprovals: Boolean(linkApprovals ?? true),
+      linkReports: Boolean(linkReports ?? true),
+      allowedUserIds: Array.isArray(allowedUserIds) ? allowedUserIds.map(String) : [],
+      subSections: Array.isArray(subSections) ? subSections : [],
+      attachments: Array.isArray(attachments) ? attachments : [],
+    };
+    studio.sectionDesignOverridesDraft[savedModule.slug] = overrideRecord;
+    if (savedModule.enabled) {
+      studio.sectionDesignOverridesPublished[savedModule.slug] = overrideRecord;
+    }
+
+    appendUltimateStudioAudit(studio, {
+      action: "section_updated",
+      actorName: auth.owner.name,
+      details: existingIdx >= 0
+        ? `تعديل القسم الذكي "${savedModule.title}" للجهة "${org.name}" (${safeTarget}).`
+        : `إنشاء ونشر القسم الذكي "${savedModule.title}" حصراً للجهة "${org.name}" (${safeTarget}).`,
+    });
+
+    persistStudioOrganizationContext(db, ctx, { published: false, actorName: auth.owner.name });
+    saveDB(db);
+    emitSyncUpdate(["dynamic_modules", "app_design"], "POST", req.path);
+
+    res.json({
+      message: existingIdx >= 0
+        ? `تم تحديث القسم "${savedModule.title}" للجهة "${org.name}" بنجاح.`
+        : `تم إنشاء القسم "${savedModule.title}" للجهة "${org.name}" بنجاح (معزول عن باقي الجهات).`,
+      module: savedModule,
+      ultimateStudio: studio,
+      dynamicModules: orgModules(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ القسم الذكي." });
   }
 });
 
@@ -29914,13 +32780,15 @@ function buildPublicOrganizationInfo(org: OrganizationRecord) {
     id: org.id,
     code: org.code,
     slug: org.slug,
-    name: org.name,
+    name: pub.identity.organizationName || org.name,
     englishName: org.englishName || pub.identity.englishName || "",
     category: org.category,
     status: org.status,
+    operationMode: normalizeOrgOperationMode(org.operationMode),
     isDefaultRaseen: Boolean(org.isDefaultRaseen),
     identity: pub.identity,
     loginDesign: pub.loginDesign,
+    welcomeScreen: pub.welcomeScreen || createDefaultUltimateWelcomeScreen(org),
     publishedVersion: org.configState.publishedVersion || 1,
     lastPublishedAt: org.configState.lastPublishedAt || null,
   };
@@ -30406,6 +33274,7 @@ app.post("/api/owner/organizations", async (req, res) => {
       contactName,
       contactPhone,
       contactEmail,
+      operationMode,
       subscription,
       initialManager,
     } = req.body || {};
@@ -30506,6 +33375,7 @@ app.post("/api/owner/organizations", async (req, res) => {
       englishName: String(englishName || "").trim(),
       category: cleanCategory,
       status: "active",
+      operationMode: normalizeOrgOperationMode(operationMode),
       isDefaultRaseen: false,
       contactName: String(contactName || "").trim(),
       contactPhone: String(contactPhone || "").trim(),
@@ -30590,7 +33460,7 @@ app.put("/api/owner/organizations/:orgId", (req, res) => {
     const org = resolveOrganizationBySlugOrId(db, req.params.orgId);
     if (!org) return res.status(404).json({ error: "الجهة غير موجودة." });
 
-    const { name, englishName, slug, category, contactName, contactPhone, contactEmail, subscription } = req.body || {};
+    const { name, englishName, slug, category, operationMode, contactName, contactPhone, contactEmail, subscription } = req.body || {};
     if (name && String(name).trim().length >= 2) {
       org.name = String(name).trim();
     }
@@ -30607,6 +33477,9 @@ app.put("/api/owner/organizations/:orgId", (req, res) => {
     }
     if (["government", "company", "authority", "institution"].includes(category)) {
       org.category = category;
+    }
+    if (operationMode === "unified" || operationMode === "standalone" || operationMode === "both") {
+      org.operationMode = operationMode;
     }
     if (contactName !== undefined) org.contactName = String(contactName || "").trim();
     if (contactPhone !== undefined) org.contactPhone = String(contactPhone || "").trim();
@@ -30634,14 +33507,15 @@ app.put("/api/owner/organizations/:orgId", (req, res) => {
       actorUserId: auth.owner.id,
       actorName: auth.owner.name,
       actorRole: "owner",
-      details: `تحديث بيانات واشتراك الجهة "${org.name}" (${org.code}).`,
+      details: `تحديث بيانات وطريقة تشغيل الجهة "${org.name}" (${org.code} — ${normalizeOrgOperationMode(org.operationMode)}).`,
       ip: req.ip || null,
       severity: "info",
     });
 
     saveDB(db);
+    emitSyncUpdate(["branding", "settings"], "PUT", req.path);
     res.json({
-      message: `تم حفظ بيانات واشتراك "${org.name}" بنجاح.`,
+      message: `تم حفظ بيانات وطريقة تشغيل "${org.name}" بنجاح.`,
       organization: { ...org, stats: computeOrganizationLiveStats(db, org) },
     });
   } catch (err: any) {
@@ -32941,6 +35815,4678 @@ app.get("/api/sync/stream", (req, res) => {
   req.on("close", cleanup);
   res.on("close", cleanup);
   res.on("error", cleanup);
+});
+
+// ============================================================================
+// RASEEN AI — SECURITY DRILLS CENTER & PERFORMANCE ANALYZER API
+// ============================================================================
+
+function getOrCreateDrillsAiConfig(db: DatabaseSchema, orgId: string): DrillsAiSystemConfig {
+  if (!db.drillsAiConfigs || typeof db.drillsAiConfigs !== "object") {
+    db.drillsAiConfigs = {};
+  }
+  if (!db.drillsAiConfigs[orgId]) {
+    db.drillsAiConfigs[orgId] = createDefaultDrillsAiConfig(orgId);
+  }
+  // Always enforce governance lock: zero automated penalties
+  db.drillsAiConfigs[orgId].governanceLockNoPenalties = true;
+  return db.drillsAiConfigs[orgId];
+}
+
+function getOrgDisplayName(db: DatabaseSchema, orgId: string): string {
+  const org = (db.organizations || []).find((o) => o.id === orgId);
+  return org?.configState?.published?.identity?.organizationName || org?.name || "إدارة الأمن والسلامة — رَصِين";
+}
+
+function canManageDrills(caller: User): boolean {
+  if (caller.role === "owner") return true;
+  if (caller.role === "manager") {
+    if (caller.isPrimaryManager || caller.id === "mgr-001") return true;
+    const perms = Array.isArray(caller.permissions) ? caller.permissions : [];
+    return perms.includes("training_first_aid") || perms.includes("ai_center") || perms.includes("control_center");
+  }
+  return false;
+}
+
+function generateDrillCode(existingCount: number): string {
+  const year = new Date().getFullYear();
+  return `DRL-${year}-${String(existingCount + 1).padStart(3, "0")}`;
+}
+
+function sanitizeDrillParticipants(
+  rawParticipants: any[],
+  orgUsers: User[],
+  actorName: string,
+  existingMap?: Map<string, DrillParticipantEvidence>
+): DrillParticipantEvidence[] {
+  const userMap = new Map(orgUsers.map((u) => [u.id, u]));
+  const seen = new Set<string>();
+  const nowIso = new Date().toISOString();
+  const list: DrillParticipantEvidence[] = [];
+
+  for (const item of Array.isArray(rawParticipants) ? rawParticipants : []) {
+    const uid = String(item?.userId || "").trim();
+    if (!uid || seen.has(uid)) continue;
+    const u = userMap.get(uid);
+    const prev = existingMap?.get(uid);
+    if (!u && !prev) continue;
+    seen.add(uid);
+
+    list.push({
+      userId: uid,
+      userName: u?.name || prev?.userName || String(item?.userName || uid),
+      employeeCode: u?.employeeId || prev?.employeeCode || uid,
+      jobTitle: u?.title || prev?.jobTitle || "فرد أمن وسلامة",
+      department: prev?.department || "إدارة الأمن والسلامة",
+      attended: item?.attended !== undefined ? Boolean(item.attended) : prev?.attended ?? true,
+      responseTimeSeconds: Math.max(
+        0,
+        Math.min(3600, Math.round(Number(item?.responseTimeSeconds ?? prev?.responseTimeSeconds ?? 75)))
+      ),
+      completedStepIds: Array.isArray(item?.completedStepIds)
+        ? item.completedStepIds.map((s: any) => String(s))
+        : prev?.completedStepIds || [],
+      disciplineScoreInput: Math.max(
+        0,
+        Math.min(100, Math.round(Number(item?.disciplineScoreInput ?? prev?.disciplineScoreInput ?? 85)))
+      ),
+      communicationScoreInput: Math.max(
+        0,
+        Math.min(100, Math.round(Number(item?.communicationScoreInput ?? prev?.communicationScoreInput ?? 85)))
+      ),
+      documentedNotes: String(item?.documentedNotes ?? prev?.documentedNotes ?? "").slice(0, 600),
+      selfCheckInAt: item?.selfCheckInAt !== undefined ? item.selfCheckInAt : prev?.selfCheckInAt ?? null,
+      selfReportNote: item?.selfReportNote !== undefined ? String(item.selfReportNote).slice(0, 400) : prev?.selfReportNote || "",
+      recordedAt: nowIso,
+      recordedBy: actorName,
+    });
+  }
+  return list;
+}
+
+function sanitizeDrillInstructions(rawInstructions: any[]): DrillInstructionStep[] {
+  const list: DrillInstructionStep[] = [];
+  for (let i = 0; i < (Array.isArray(rawInstructions) ? rawInstructions.length : 0); i++) {
+    const step = rawInstructions[i];
+    const title = String(step?.title || "").trim();
+    if (!title) continue;
+    list.push({
+      id: String(step?.id || `step-${i + 1}-${crypto.randomBytes(2).toString("hex")}`),
+      title: title.slice(0, 220),
+      mandatory: step?.mandatory !== undefined ? Boolean(step.mandatory) : true,
+      expectedSeconds: step?.expectedSeconds ? Math.max(10, Math.round(Number(step.expectedSeconds))) : undefined,
+    });
+  }
+  return list;
+}
+
+// 1. Overview (Drills, AI Analyses, Employee Profiles, Department Readiness, Templates)
+app.get("/api/drills/overview", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = getActiveMaintenanceCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول بحساب معتمد." });
+
+    const orgId = resolveMaintenanceOrgForCaller(req, caller);
+    const config = getOrCreateDrillsAiConfig(db, orgId);
+    const orgName = getOrgDisplayName(db, orgId);
+    const isManagerOrOwner = canManageDrills(caller);
+
+    const orgUsers = (db.users || []).filter(
+      (u) => !u.isArchived && u.role !== "owner" && getUserOrgId(u) === orgId
+    );
+    const orgDrillsAll = (db.securityDrills || [])
+      .filter((d) => (d.organizationId || DEFAULT_ORGANIZATION_ID) === orgId && d.status !== "archived")
+      .sort((a, b) => String(b.scheduledDate || b.createdAt).localeCompare(String(a.scheduledDate || a.createdAt)));
+
+    if (!isManagerOrOwner) {
+      // Employee view: only drills they participate in; respect manager approval gate for AI analyses
+      const myDrills = orgDrillsAll
+        .filter((d) => (d.participants || []).some((p) => p.userId === caller.id))
+        .map((d) => ({
+          ...d,
+          participants: (d.participants || []).filter((p) => p.userId === caller.id),
+          aiAnalyses: (d.aiAnalyses || []).filter(
+            (a) =>
+              a.userId === caller.id &&
+              (!config.requireManagerApprovalBeforeEmployeeView || a.reviewStatus !== "pending_review")
+          ),
+        }));
+
+      const myProfiles = buildEmployeePerformanceProfiles(orgDrillsAll, orgUsers, config, {
+        onlyApprovedForUserId: caller.id,
+      }).filter((p) => p.userId === caller.id);
+
+      const deptReport = buildDepartmentReadinessReport(
+        orgDrillsAll,
+        buildEmployeePerformanceProfiles(orgDrillsAll, orgUsers, config),
+        orgId,
+        orgName,
+        config
+      );
+
+      return res.json({
+        config,
+        canManage: false,
+        drills: myDrills,
+        employeeProfiles: myProfiles,
+        departmentReadiness: {
+          organizationId: deptReport.organizationId,
+          organizationName: deptReport.organizationName,
+          overallReadinessScore: deptReport.overallReadinessScore,
+          readinessTier: deptReport.readinessTier,
+          readinessLabelAr: deptReport.readinessLabelAr,
+          completedDrillsCount: deptReport.completedDrillsCount,
+          activeDrillsCount: deptReport.activeDrillsCount,
+          dimensionAverages: deptReport.dimensionAverages,
+          governanceAudit: deptReport.governanceAudit,
+        },
+        templates: [],
+        orgEmployees: [],
+        governanceNotice: GOVERNANCE_NOTICE_AR,
+      });
+    }
+
+    const employeeProfiles = buildEmployeePerformanceProfiles(orgDrillsAll, orgUsers, config);
+    const departmentReadiness = buildDepartmentReadinessReport(
+      orgDrillsAll,
+      employeeProfiles,
+      orgId,
+      orgName,
+      config
+    );
+
+    res.json({
+      config,
+      canManage: true,
+      drills: orgDrillsAll,
+      employeeProfiles,
+      departmentReadiness,
+      templates: DRILL_SCENARIO_TEMPLATES,
+      orgEmployees: orgUsers.map((u) => ({
+        id: u.id,
+        name: u.name,
+        employeeCode: u.employeeId || u.id,
+        role: u.role,
+        jobTitle: u.title || "فرد أمن وسلامة",
+        department: "إدارة الأمن والسلامة",
+      })),
+      governanceNotice: GOVERNANCE_NOTICE_AR,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل بيانات مركز الفرضيات." });
+  }
+});
+
+// 2. Create New Security Drill (Manager / Owner)
+app.post("/api/drills", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = getActiveMaintenanceCaller(req, db);
+    if (!caller || !canManageDrills(caller)) {
+      return res.status(403).json({ error: "إنشاء الفرضيات مخصص للمدير أو المالك فقط." });
+    }
+    const orgId = resolveMaintenanceOrgForCaller(req, caller);
+    const config = getOrCreateDrillsAiConfig(db, orgId);
+    if (!config.enabled && caller.role !== "owner") {
+      return res.status(403).json({ error: "مركز الفرضيات ومحلل الأداء معطّل حالياً من مركز المالك." });
+    }
+
+    const {
+      title,
+      scenarioType,
+      location,
+      scheduledDate,
+      targetResponseSeconds,
+      description,
+      instructions,
+      participants,
+      status,
+    } = req.body || {};
+
+    const cleanTitle = String(title || "").trim();
+    if (cleanTitle.length < 3) {
+      return res.status(400).json({ error: "يرجى إدخال عنوان واضح للفرضية (3 أحرف على الأقل)." });
+    }
+
+    const orgUsers = (db.users || []).filter(
+      (u) => !u.isArchived && u.role !== "owner" && getUserOrgId(u) === orgId
+    );
+    if (!Array.isArray(db.securityDrills)) db.securityDrills = [];
+    const orgDrills = db.securityDrills.filter((d) => (d.organizationId || DEFAULT_ORGANIZATION_ID) === orgId);
+
+    const nowIso = new Date().toISOString();
+    const cleanInstructions = sanitizeDrillInstructions(instructions || []);
+    const cleanParticipants = sanitizeDrillParticipants(participants || [], orgUsers, caller.name);
+    const validStatus: DrillStatus =
+      status === "active" || status === "completed" || status === "draft" ? status : "active";
+
+    const drill: SecurityDrillRecord = {
+      id: `drill-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      organizationId: orgId,
+      code: generateDrillCode(orgDrills.length),
+      title: cleanTitle.slice(0, 160),
+      scenarioType: (DRILL_SCENARIO_LABELS[scenarioType as DrillScenarioType]
+        ? scenarioType
+        : "general_readiness") as DrillScenarioType,
+      location: String(location || "المقر الرئيسي").trim().slice(0, 140),
+      scheduledDate: String(scheduledDate || nowIso.slice(0, 10)).slice(0, 20),
+      startedAt: validStatus === "active" || validStatus === "completed" ? nowIso : null,
+      targetResponseSeconds: Math.max(15, Math.min(900, Math.round(Number(targetResponseSeconds || 90)))),
+      description: String(description || "").trim().slice(0, 1000),
+      instructions: cleanInstructions,
+      status: validStatus,
+      createdByUserId: caller.id,
+      createdByName: caller.name,
+      createdAt: nowIso,
+      completedAt: validStatus === "completed" ? nowIso : null,
+      updatedAt: nowIso,
+      participants: cleanParticipants,
+      aiAnalyses: [],
+      aiSummary: null,
+    };
+
+    if (drill.status === "completed" && config.autoAnalyzeOnComplete && drill.participants.length > 0) {
+      const { analyses, summary } = runFullDrillAiAnalysis(drill, orgDrills, config);
+      drill.aiAnalyses = analyses;
+      drill.aiSummary = summary;
+    }
+
+    db.securityDrills.unshift(drill);
+    saveDB(db);
+    emitSyncUpdate(["drills"], "POST", "/api/drills");
+
+    res.status(201).json({
+      message:
+        drill.aiAnalyses.length > 0
+          ? "تم إنشاء الفرضية وتحليل أداء جميع المشاركين تلقائياً بواسطة RASEEN AI."
+          : "تم إنشاء الفرضية الأمنية بنجاح.",
+      drill,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إنشاء الفرضية الأمنية." });
+  }
+});
+
+// 3. Update Drill & Documented Participant Evidence (Auto-analyzes via RASEEN AI on completion)
+app.put("/api/drills/:drillId", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = getActiveMaintenanceCaller(req, db);
+    if (!caller || !canManageDrills(caller)) {
+      return res.status(403).json({ error: "تعديل الفرضيات وتوثيق النتائج مخصص للمدير أو المالك فقط." });
+    }
+    const orgId = resolveMaintenanceOrgForCaller(req, caller);
+    const config = getOrCreateDrillsAiConfig(db, orgId);
+    const drill = (db.securityDrills || []).find(
+      (d) => d.id === req.params.drillId && (d.organizationId || DEFAULT_ORGANIZATION_ID) === orgId
+    );
+    if (!drill) return res.status(404).json({ error: "الفرضية غير موجودة." });
+
+    const {
+      title,
+      scenarioType,
+      location,
+      scheduledDate,
+      targetResponseSeconds,
+      description,
+      instructions,
+      participants,
+      status,
+      runAiAnalysis,
+    } = req.body || {};
+
+    const orgUsers = (db.users || []).filter(
+      (u) => !u.isArchived && u.role !== "owner" && getUserOrgId(u) === orgId
+    );
+    const nowIso = new Date().toISOString();
+
+    if (title !== undefined && String(title).trim().length >= 3) drill.title = String(title).trim().slice(0, 160);
+    if (scenarioType && DRILL_SCENARIO_LABELS[scenarioType as DrillScenarioType]) {
+      drill.scenarioType = scenarioType as DrillScenarioType;
+    }
+    if (location !== undefined) drill.location = String(location).trim().slice(0, 140);
+    if (scheduledDate !== undefined) drill.scheduledDate = String(scheduledDate).slice(0, 20);
+    if (targetResponseSeconds !== undefined) {
+      drill.targetResponseSeconds = Math.max(15, Math.min(900, Math.round(Number(targetResponseSeconds || 90))));
+    }
+    if (description !== undefined) drill.description = String(description).trim().slice(0, 1000);
+    if (Array.isArray(instructions)) drill.instructions = sanitizeDrillInstructions(instructions);
+
+    if (Array.isArray(participants)) {
+      const existingMap = new Map((drill.participants || []).map((p) => [p.userId, p]));
+      drill.participants = sanitizeDrillParticipants(participants, orgUsers, caller.name, existingMap);
+    }
+
+    const prevStatus = drill.status;
+    if (status === "draft" || status === "active" || status === "completed" || status === "archived") {
+      drill.status = status;
+      if (status === "active" && !drill.startedAt) drill.startedAt = nowIso;
+      if (status === "completed" && !drill.completedAt) drill.completedAt = nowIso;
+    }
+
+    drill.updatedAt = nowIso;
+
+    const shouldAutoAnalyze =
+      Boolean(runAiAnalysis) ||
+      (drill.status === "completed" &&
+        config.enabled &&
+        config.autoAnalyzeOnComplete &&
+        (prevStatus !== "completed" || Array.isArray(participants) || drill.aiAnalyses.length === 0));
+
+    if (shouldAutoAnalyze && drill.participants.length > 0) {
+      const orgDrills = (db.securityDrills || []).filter(
+        (d) => (d.organizationId || DEFAULT_ORGANIZATION_ID) === orgId
+      );
+      const { analyses, summary } = runFullDrillAiAnalysis(drill, orgDrills, config);
+      drill.aiAnalyses = analyses;
+      drill.aiSummary = summary;
+    }
+
+    saveDB(db);
+    emitSyncUpdate(["drills"], "PUT", `/api/drills/${drill.id}`);
+
+    res.json({
+      message: shouldAutoAnalyze
+        ? "تم تحديث بيانات الفرضية وتشغيل التحليل التلقائي RASEEN AI بنجاح (خاضع لمراجعة المدير)."
+        : "تم تحديث بيانات الفرضية بنجاح.",
+      drill,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث الفرضية." });
+  }
+});
+
+// 4. Employee Live Response Check-in during an Active Drill
+app.post("/api/drills/:drillId/self-checkin", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = getActiveMaintenanceCaller(req, db);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول." });
+    const orgId = resolveMaintenanceOrgForCaller(req, caller);
+    const config = getOrCreateDrillsAiConfig(db, orgId);
+    if (!config.enabled || !config.allowEmployeeSelfCheckIn) {
+      return res.status(403).json({ error: "التأكيد الميداني المباشر للموظف غير مفعّل في إعدادات المركز." });
+    }
+
+    const drill = (db.securityDrills || []).find(
+      (d) => d.id === req.params.drillId && (d.organizationId || DEFAULT_ORGANIZATION_ID) === orgId
+    );
+    if (!drill) return res.status(404).json({ error: "الفرضية غير موجودة." });
+    if (drill.status !== "active") {
+      return res.status(400).json({ error: "يمكن تسجيل الاستجابة الفورية للفرضيات النشطة فقط." });
+    }
+
+    const participant = (drill.participants || []).find((p) => p.userId === caller.id);
+    if (!participant) {
+      return res.status(403).json({ error: "أنت غير مدرج ضمن قائمة المشاركين في هذه الفرضية." });
+    }
+
+    const now = new Date();
+    const { selfReportNote, completedStepIds } = req.body || {};
+    participant.attended = true;
+    participant.selfCheckInAt = now.toISOString();
+    if (selfReportNote !== undefined) {
+      participant.selfReportNote = String(selfReportNote).trim().slice(0, 400);
+    }
+    if (Array.isArray(completedStepIds) && completedStepIds.length > 0) {
+      const validIds = new Set((drill.instructions || []).map((i) => i.id));
+      participant.completedStepIds = completedStepIds.map(String).filter((id: string) => validIds.has(id));
+    }
+    if (drill.startedAt) {
+      const elapsedSec = Math.max(5, Math.min(1800, Math.round((now.getTime() - new Date(drill.startedAt).getTime()) / 1000)));
+      participant.responseTimeSeconds = elapsedSec;
+    }
+    participant.recordedAt = now.toISOString();
+    drill.updatedAt = now.toISOString();
+
+    saveDB(db);
+    emitSyncUpdate(["drills"], "POST", `/api/drills/${drill.id}/self-checkin`);
+
+    res.json({
+      message: "تم توثيق استجابتك الميدانية في الفرضية بنجاح، وسيتم تحليلها ومراجعتها من المدير بعد إغلاق الفرضية.",
+      participant,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تسجيل الاستجابة." });
+  }
+});
+
+// 5. Explicitly Trigger RASEEN AI Automatic Analysis on a Drill
+app.post("/api/drills/:drillId/analyze", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = getActiveMaintenanceCaller(req, db);
+    if (!caller || !canManageDrills(caller)) {
+      return res.status(403).json({ error: "تشغيل محلل الأداء RASEEN AI مخصص للمدير أو المالك فقط." });
+    }
+    const orgId = resolveMaintenanceOrgForCaller(req, caller);
+    const config = getOrCreateDrillsAiConfig(db, orgId);
+    if (!config.enabled && caller.role !== "owner") {
+      return res.status(403).json({ error: "محلل الأداء RASEEN AI معطّل حالياً من مركز المالك." });
+    }
+
+    const drill = (db.securityDrills || []).find(
+      (d) => d.id === req.params.drillId && (d.organizationId || DEFAULT_ORGANIZATION_ID) === orgId
+    );
+    if (!drill) return res.status(404).json({ error: "الفرضية غير موجودة." });
+    if (!drill.participants || drill.participants.length === 0) {
+      return res.status(400).json({ error: "يرجى إضافة مشاركين للفرضية قبل تشغيل التحليل." });
+    }
+
+    const orgDrills = (db.securityDrills || []).filter(
+      (d) => (d.organizationId || DEFAULT_ORGANIZATION_ID) === orgId
+    );
+    const { analyses, summary } = runFullDrillAiAnalysis(drill, orgDrills, config);
+    drill.aiAnalyses = analyses;
+    drill.aiSummary = summary;
+    drill.updatedAt = new Date().toISOString();
+
+    saveDB(db);
+    emitSyncUpdate(["drills"], "POST", `/api/drills/${drill.id}/analyze`);
+
+    res.json({
+      message: `تم تحليل أداء ${analyses.length} مشارك بنجاح بواسطة RASEEN AI — النتائج جاهزة لمراجعة واعتماد المدير.`,
+      drill,
+      governanceNotice: GOVERNANCE_NOTICE_AR,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تشغيل التحليل الذكي للفرضية." });
+  }
+});
+
+// 6. Manager Review & Approval of a Participant's RASEEN AI Analysis (Mandatory Governance Gate)
+app.post("/api/drills/:drillId/reviews/:userId", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = getActiveMaintenanceCaller(req, db);
+    if (!caller || !canManageDrills(caller)) {
+      return res.status(403).json({ error: "مراجعة واعتماد نتائج التحليل مخصصة للمدير أو المالك فقط." });
+    }
+    const orgId = resolveMaintenanceOrgForCaller(req, caller);
+    const config = getOrCreateDrillsAiConfig(db, orgId);
+
+    const drill = (db.securityDrills || []).find(
+      (d) => d.id === req.params.drillId && (d.organizationId || DEFAULT_ORGANIZATION_ID) === orgId
+    );
+    if (!drill) return res.status(404).json({ error: "الفرضية غير موجودة." });
+
+    const analysis = (drill.aiAnalyses || []).find((a) => a.userId === req.params.userId);
+    if (!analysis) {
+      return res.status(404).json({ error: "لم يتم العثور على تحليل لهذا المشارك في الفرضية." });
+    }
+
+    const { reviewStatus, managerReviewNotes, managerAdjustedScore } = req.body || {};
+    const nextStatus = reviewStatus === "adjusted" ? "adjusted" : "approved";
+    const nowIso = new Date().toISOString();
+
+    analysis.reviewStatus = nextStatus;
+    analysis.reviewedByUserId = caller.id;
+    analysis.reviewedByName = caller.name;
+    analysis.reviewedAt = nowIso;
+    analysis.managerReviewNotes = String(managerReviewNotes || "").trim().slice(0, 600);
+
+    if (nextStatus === "adjusted" && managerAdjustedScore !== undefined && managerAdjustedScore !== null && managerAdjustedScore !== "") {
+      const clamped = Math.max(0, Math.min(100, Math.round(Number(managerAdjustedScore))));
+      analysis.managerAdjustedScore = clamped;
+      analysis.effectiveScore = clamped;
+    } else {
+      analysis.managerAdjustedScore = null;
+      analysis.effectiveScore = analysis.totalScore;
+    }
+
+    const tier = classifyReadinessTier(analysis.effectiveScore, config);
+    analysis.readinessTier = tier.tier;
+    analysis.readinessLabelAr = tier.labelAr;
+
+    // Recompute executive summary with updated effective scores & approval counts
+    drill.aiSummary = buildDrillExecutiveSummary(drill, drill.aiAnalyses, config);
+    drill.updatedAt = nowIso;
+
+    saveDB(db);
+    emitSyncUpdate(["drills"], "POST", `/api/drills/${drill.id}/reviews/${analysis.userId}`);
+
+    res.json({
+      message:
+        nextStatus === "adjusted"
+          ? "تم تعديل واعتماد تقييم المشارك رسمياً بواسطة المدير."
+          : "تم اعتماد تحليل RASEEN AI للمشارك رسمياً بنجاح.",
+      analysis,
+      drill,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ مراجعة المدير." });
+  }
+});
+
+// 7. Approve All Pending AI Analyses in a Drill (Batch Manager Review)
+app.post("/api/drills/:drillId/reviews-approve-all", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = getActiveMaintenanceCaller(req, db);
+    if (!caller || !canManageDrills(caller)) {
+      return res.status(403).json({ error: "اعتماد التحليلات مخصص للمدير أو المالك فقط." });
+    }
+    const orgId = resolveMaintenanceOrgForCaller(req, caller);
+    const config = getOrCreateDrillsAiConfig(db, orgId);
+
+    const drill = (db.securityDrills || []).find(
+      (d) => d.id === req.params.drillId && (d.organizationId || DEFAULT_ORGANIZATION_ID) === orgId
+    );
+    if (!drill) return res.status(404).json({ error: "الفرضية غير موجودة." });
+
+    const nowIso = new Date().toISOString();
+    let count = 0;
+    for (const analysis of drill.aiAnalyses || []) {
+      if (analysis.reviewStatus === "pending_review") {
+        analysis.reviewStatus = "approved";
+        analysis.reviewedByUserId = caller.id;
+        analysis.reviewedByName = caller.name;
+        analysis.reviewedAt = nowIso;
+        count += 1;
+      }
+    }
+    drill.aiSummary = buildDrillExecutiveSummary(drill, drill.aiAnalyses, config);
+    drill.updatedAt = nowIso;
+    saveDB(db);
+    emitSyncUpdate(["drills"], "POST", `/api/drills/${drill.id}/reviews-approve-all`);
+
+    res.json({
+      message: `تمت مراجعة واعتماد ${count} تحليل أداء بنجاح.`,
+      approvedCount: count,
+      drill,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر اعتماد التحليلات." });
+  }
+});
+
+// 8. Delete Security Drill (Manager / Owner)
+app.delete("/api/drills/:drillId", (req, res) => {
+  try {
+    const db = loadDB();
+    const caller = getActiveMaintenanceCaller(req, db);
+    if (!caller || !canManageDrills(caller)) {
+      return res.status(403).json({ error: "حذف الفرضيات مخصص للمدير أو المالك فقط." });
+    }
+    const orgId = resolveMaintenanceOrgForCaller(req, caller);
+    const idx = (db.securityDrills || []).findIndex(
+      (d) => d.id === req.params.drillId && (d.organizationId || DEFAULT_ORGANIZATION_ID) === orgId
+    );
+    if (idx < 0) return res.status(404).json({ error: "الفرضية غير موجودة." });
+
+    db.securityDrills!.splice(idx, 1);
+    saveDB(db);
+    emitSyncUpdate(["drills"], "DELETE", `/api/drills/${req.params.drillId}`);
+    res.json({ message: "تم حذف الفرضية بنجاح." });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حذف الفرضية." });
+  }
+});
+
+// 9. Owner Center Exclusive: RASEEN AI Drills Analyzer Management & Cross-Org Executive Overview
+app.get("/api/owner/drills-ai/overview", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "إدارة محلل الفرضيات RASEEN AI مخصصة لحساب المالك فقط." });
+    }
+    ensureMultiTenantState(db);
+    const requestedOrgId = String(req.query.orgId || "").trim();
+    const selectedOrg =
+      (requestedOrgId ? resolveOrganizationBySlugOrId(db, requestedOrgId) : null) ||
+      resolveOrganizationBySlugOrId(db, DEFAULT_ORGANIZATION_ID) ||
+      db.organizations![0];
+
+    const selectedOrgId = selectedOrg.id;
+    const config = getOrCreateDrillsAiConfig(db, selectedOrgId);
+    const orgUsers = (db.users || []).filter(
+      (u) => !u.isArchived && u.role !== "owner" && getUserOrgId(u) === selectedOrgId
+    );
+    const orgDrills = (db.securityDrills || []).filter(
+      (d) => (d.organizationId || DEFAULT_ORGANIZATION_ID) === selectedOrgId && d.status !== "archived"
+    );
+    const profiles = buildEmployeePerformanceProfiles(orgDrills, orgUsers, config);
+    const readinessReport = buildDepartmentReadinessReport(
+      orgDrills,
+      profiles,
+      selectedOrgId,
+      getOrgDisplayName(db, selectedOrgId),
+      config
+    );
+
+    const organizationsOverview = (db.organizations || []).map((org) => {
+      const cfg = getOrCreateDrillsAiConfig(db, org.id);
+      const drills = (db.securityDrills || []).filter(
+        (d) => (d.organizationId || DEFAULT_ORGANIZATION_ID) === org.id && d.status !== "archived"
+      );
+      const allAnl = drills.flatMap((d) => d.aiAnalyses || []);
+      const avg =
+        allAnl.length > 0
+          ? Number((allAnl.reduce((s, a) => s + a.effectiveScore, 0) / allAnl.length).toFixed(1))
+          : 0;
+      const tier = classifyReadinessTier(avg, cfg);
+      return {
+        id: org.id,
+        slug: org.slug,
+        name: org.configState.published.identity.organizationName || org.name,
+        enabled: cfg.enabled,
+        drillsCount: drills.length,
+        evaluationsCount: allAnl.length,
+        pendingReviewsCount: allAnl.filter((a) => a.reviewStatus === "pending_review").length,
+        readinessScore: avg,
+        readinessLabelAr: allAnl.length > 0 ? tier.labelAr : "بانتظار أول فرضية",
+      };
+    });
+
+    res.json({
+      selectedOrgId,
+      config,
+      readinessReport,
+      organizationsOverview,
+      engineVersion: RASEEN_DRILLS_AI_ENGINE_VERSION,
+      governanceNotice: GOVERNANCE_NOTICE_AR,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل إعدادات محلل الفرضيات." });
+  }
+});
+
+// 10. Owner Center Exclusive: Update RASEEN AI Drills Analyzer Config (Weights, Thresholds, Governance)
+app.put("/api/owner/drills-ai/config", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "تعديل إعدادات محلل الفرضيات مخصص للمالك فقط." });
+    }
+    ensureMultiTenantState(db);
+    const { orgId, ...cfgPatch } = req.body || {};
+    const targetOrg =
+      (orgId ? resolveOrganizationBySlugOrId(db, String(orgId)) : null) ||
+      resolveOrganizationBySlugOrId(db, DEFAULT_ORGANIZATION_ID) ||
+      db.organizations![0];
+
+    const existing = getOrCreateDrillsAiConfig(db, targetOrg.id);
+    const updated = sanitizeDrillsAiConfig(cfgPatch, targetOrg.id, auth.owner.name, existing);
+    db.drillsAiConfigs![targetOrg.id] = updated;
+
+    // Optionally re-evaluate unapproved analyses for this org when weights/thresholds change
+    const orgDrills = (db.securityDrills || []).filter(
+      (d) => (d.organizationId || DEFAULT_ORGANIZATION_ID) === targetOrg.id && d.status !== "archived"
+    );
+    for (const d of orgDrills) {
+      if (d.aiAnalyses && d.aiAnalyses.length > 0) {
+        const { analyses, summary } = runFullDrillAiAnalysis(d, orgDrills, updated);
+        d.aiAnalyses = analyses;
+        d.aiSummary = summary;
+      }
+    }
+
+    saveDB(db);
+    emitSyncUpdate(["drills", "settings"], "PUT", "/api/owner/drills-ai/config");
+
+    res.json({
+      message: `تم حفظ إعدادات محلل الأداء الأمني RASEEN AI لجهة "${targetOrg.name}" بنجاح.`,
+      config: updated,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ إعدادات محلل الفرضيات." });
+  }
+});
+
+// =========================================================================
+// OWNER CENTER EXCLUSIVE: AUTOMATIC TARDINESS & ABSENCE POLICY MANAGEMENT
+// =========================================================================
+
+app.get("/api/owner/attendance-policy", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "إدارة سياسة التأخير والغياب مخصصة للمالك فقط." });
+    }
+    ensureMultiTenantState(db);
+    const reqOrgId = String(req.query.orgId || "").trim();
+    const targetOrg =
+      (reqOrgId ? resolveOrganizationBySlugOrId(db, reqOrgId) : null) ||
+      resolveOrganizationBySlugOrId(db, DEFAULT_ORGANIZATION_ID) ||
+      db.organizations![0];
+
+    const policy = getOrCreateAttendancePolicy(db, targetOrg.id);
+    const shifts = (db.shifts || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      startTime: s.startTime,
+      endTime: s.endTime,
+      graceCutoffTime: computeGraceCutoffHHMM(s.startTime, policy.gracePeriodMinutes),
+      assignedCount: Array.isArray(s.assignedEmployees) ? s.assignedEmployees.length : 0,
+    }));
+
+    res.json({
+      organizationId: targetOrg.id,
+      organizationName: targetOrg.name,
+      organizations: (db.organizations || []).map((o) => ({
+        id: o.id,
+        name: o.name,
+        slug: o.slug,
+      })),
+      policy,
+      shifts,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل سياسة التأخير والغياب." });
+  }
+});
+
+app.put("/api/owner/attendance-policy", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "تعديل سياسة التأخير والغياب ومهلة السماح مخصص للمالك فقط." });
+    }
+    ensureMultiTenantState(db);
+    const { orgId, recalculateUnreviewedToday, ...patch } = req.body || {};
+    const targetOrg =
+      (orgId ? resolveOrganizationBySlugOrId(db, String(orgId)) : null) ||
+      resolveOrganizationBySlugOrId(db, DEFAULT_ORGANIZATION_ID) ||
+      db.organizations![0];
+
+    const existing = getOrCreateAttendancePolicy(db, targetOrg.id);
+    const updated = sanitizeAttendancePolicy(patch, targetOrg.id, auth.owner.name, existing);
+    db.attendancePolicies![targetOrg.id] = updated;
+
+    // Optionally re-evaluate today's unreviewed auto-recorded check-ins under the updated grace period
+    if (recalculateUnreviewedToday) {
+      const today = formatDateTimeInZone(new Date()).dateStr;
+      (db.attendance || []).forEach((rec) => {
+        const recOrg = rec.organizationId || DEFAULT_ORGANIZATION_ID;
+        if (
+          recOrg === targetOrg.id &&
+          rec.date === today &&
+          rec.checkInTime &&
+          rec.scheduledStart &&
+          rec.reviewStatus !== "corrected" &&
+          rec.reviewStatus !== "reviewed_confirmed" &&
+          !rec.isOffDayAttendance &&
+          !rec.exemptionType
+        ) {
+          const evalRes = evaluateCheckInStatus(
+            rec.checkInTime,
+            rec.scheduledStart,
+            rec.scheduledEnd,
+            updated
+          );
+          rec.arrivalStatus = evalRes.arrivalStatus;
+          rec.delayMinutes = evalRes.delayMinutes;
+          rec.gracePeriodAppliedMinutes = updated.gracePeriodMinutes;
+          if (!rec.checkOutTime) {
+            rec.status = evalRes.status;
+          }
+          rec.notes = evalRes.note;
+        }
+      });
+    }
+
+    db.evaluations = computeEvaluationsForUsers(db.users, db);
+    appendOwnerSecurityLog(db, {
+      actionType: "changelog_recorded",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `تحديث سياسة التأخير والغياب لجهة "${targetOrg.name}": مهلة السماح ${updated.gracePeriodMinutes} دقيقة، الغياب المبدئي التلقائي (${updated.autoProvisionalAbsenceEnabled ? "مفعّل" : "معطّل"}).`,
+      ip: req.ip || null,
+      severity: "info",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(
+      ["attendance", "shifts", "evaluations", "reports", "settings"],
+      "PUT",
+      "/api/owner/attendance-policy"
+    );
+
+    const shifts = (db.shifts || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      startTime: s.startTime,
+      endTime: s.endTime,
+      graceCutoffTime: computeGraceCutoffHHMM(s.startTime, updated.gracePeriodMinutes),
+      assignedCount: Array.isArray(s.assignedEmployees) ? s.assignedEmployees.length : 0,
+    }));
+
+    res.json({
+      message: `تم حفظ سياسة التأخير والغياب (مهلة السماح ${updated.gracePeriodMinutes} دقيقة) وتطبيقها تلقائياً على جميع جداول المناوبات لجهة "${targetOrg.name}".`,
+      policy: updated,
+      shifts,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ سياسة التأخير والغياب." });
+  }
+});
+
+// =========================================================================
+// RASEEN 9 APPROVED ADD-ONS & OPERATIONAL UNITS — CENTRALIZED GOVERNANCE & APIs
+// 5 Smart Add-ons: digital_twin, voice_assistant, smart_automation, account_protection, smart_profile
+// 4 Operational Units: digital_id, custody_center, building_efficiency, esignature_center
+// =========================================================================
+
+function getOrCreateOrgAddonsConfig(
+  db: DatabaseSchema,
+  organizationId = DEFAULT_ORGANIZATION_ID
+): RaseenOrgAddonsConfig {
+  const orgId = organizationId || DEFAULT_ORGANIZATION_ID;
+  if (!db.addonsConfigs || typeof db.addonsConfigs !== "object") {
+    db.addonsConfigs = {};
+  }
+  const normalized = ensureOrgAddonsConfig(db.addonsConfigs[orgId], orgId);
+  db.addonsConfigs[orgId] = normalized;
+  return normalized;
+}
+
+function resolveAddonCaller(
+  req: express.Request,
+  db: DatabaseSchema
+): { ok: boolean; user?: User; orgId: string; isOwner: boolean; reason?: string } {
+  const callerId = String(req.headers["x-user-id"] || req.query.userId || "").trim();
+  const caller = callerId ? db.users.find((u) => u.id === callerId && !u.isArchived) : undefined;
+  if (!caller || caller.status !== "active") {
+    return { ok: false, orgId: DEFAULT_ORGANIZATION_ID, isOwner: false, reason: "يرجى تسجيل الدخول بحساب نشط." };
+  }
+  if (caller.role === "owner") {
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return { ok: false, orgId: DEFAULT_ORGANIZATION_ID, isOwner: false, reason: "جلسة المالك غير صالحة." };
+    }
+    const requestedOrgId = String(req.query.orgId || req.body?.orgId || "").trim();
+    const orgId = requestedOrgId || DEFAULT_ORGANIZATION_ID;
+    return { ok: true, user: auth.owner, orgId, isOwner: true };
+  }
+  return { ok: true, user: caller, orgId: getUserOrgId(caller), isOwner: false };
+}
+
+function assertAddonAccess(
+  req: express.Request,
+  res: express.Response,
+  db: DatabaseSchema,
+  addonId: RaseenAddonId,
+  requiredAction: RaseenAddonAction = "view"
+): {
+  user: User;
+  orgId: string;
+  isOwner: boolean;
+  orgConfig: RaseenOrgAddonsConfig;
+  actions: RaseenAddonAction[];
+} | null {
+  const resolved = resolveAddonCaller(req, db);
+  if (!resolved.ok || !resolved.user) {
+    res.status(401).json({ error: resolved.reason || "غير مصرح." });
+    return null;
+  }
+  const orgConfig = getOrCreateOrgAddonsConfig(db, resolved.orgId);
+  const item = orgConfig.items[addonId];
+  const access = resolveAddonAccessForActor(item, resolved.user as any, {
+    allowOwnerPreview: resolved.isOwner,
+  });
+  if (!access.allowed) {
+    res.status(403).json({
+      error: access.reason || "لا تملك صلاحية الوصول إلى هذه الإضافة حالياً.",
+      addonRestricted: true,
+    });
+    return null;
+  }
+  if (!resolved.isOwner && !access.actions.includes(requiredAction)) {
+    res.status(403).json({
+      error: "لا تملك صلاحية تنفيذ هذا الإجراء داخل الإضافة وفق إعدادات مركز المالك.",
+    });
+    return null;
+  }
+  return {
+    user: resolved.user,
+    orgId: resolved.orgId,
+    isOwner: resolved.isOwner,
+    orgConfig,
+    actions: access.actions,
+  };
+}
+
+// --- OWNER CENTER EXCLUSIVE GOVERNANCE ENDPOINTS ---
+
+app.get("/api/owner/addons/config", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "إدارة الإضافات والوحدات مخصصة لمركز المالك فقط." });
+    }
+    ensureMultiTenantState(db);
+    const reqOrgId = String(req.query.orgId || "").trim();
+    const targetOrg =
+      (reqOrgId ? resolveOrganizationBySlugOrId(db, reqOrgId) : null) ||
+      resolveOrganizationBySlugOrId(db, DEFAULT_ORGANIZATION_ID) ||
+      db.organizations![0];
+
+    const config = getOrCreateOrgAddonsConfig(db, targetOrg.id);
+    const orgUsers = db.users
+      .filter((u) => !u.isArchived && u.status === "active" && u.role !== "owner")
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        employeeId: u.employeeId,
+        role: u.role,
+        department: (u as any).department || db.settings?.departmentName || "الأمن والسلامة",
+      }));
+    const departments = Array.from(
+      new Set(orgUsers.map((u) => u.department).filter(Boolean))
+    );
+
+    res.json({
+      organizationId: targetOrg.id,
+      organizationName: targetOrg.name,
+      organizations: (db.organizations || []).map((o) => ({
+        id: o.id,
+        name: o.name,
+        slug: o.slug,
+      })),
+      catalog: RASEEN_ADDONS_CATALOG,
+      config,
+      users: orgUsers,
+      departments,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل إعدادات الإضافات والوحدات." });
+  }
+});
+
+app.put("/api/owner/addons/config/:addonId", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "تعديل ونشر الإضافات والوحدات مخصص للمالك فقط." });
+    }
+    const { addonId } = req.params;
+    if (!isValidRaseenAddonId(addonId)) {
+      return res.status(400).json({ error: "معرّف الإضافة غير معتمد ضمن القائمة الرسمية لرَصِين." });
+    }
+
+    ensureMultiTenantState(db);
+    const {
+      orgId,
+      enabled,
+      published,
+      audience,
+      hiddenFromEmployees,
+      managerActions,
+      employeeActions,
+      allowedDepartments,
+      userOverrides,
+    } = req.body || {};
+
+    const targetOrg =
+      (orgId ? resolveOrganizationBySlugOrId(db, String(orgId)) : null) ||
+      resolveOrganizationBySlugOrId(db, DEFAULT_ORGANIZATION_ID) ||
+      db.organizations![0];
+
+    const config = getOrCreateOrgAddonsConfig(db, targetOrg.id);
+    const current = config.items[addonId];
+    const now = new Date().toISOString();
+
+    const prevEnabled = current.enabled;
+    const prevPublished = current.published;
+    const prevHidden = current.hiddenFromEmployees;
+
+    if (typeof enabled === "boolean") current.enabled = enabled;
+    if (typeof published === "boolean") {
+      current.published = published;
+      if (published) {
+        current.publishedAt = now;
+        current.publishedBy = auth.owner.name;
+      }
+    }
+    if (audience === "managers" || audience === "employees" || audience === "both") {
+      current.audience = audience;
+    }
+    if (typeof hiddenFromEmployees === "boolean") {
+      current.hiddenFromEmployees = hiddenFromEmployees;
+    }
+    const validActions: RaseenAddonAction[] = ["view", "create", "edit", "approve", "sign", "export"];
+    if (Array.isArray(managerActions)) {
+      current.managerActions = managerActions.filter((a: any) => validActions.includes(a));
+      if (!current.managerActions.includes("view")) current.managerActions.unshift("view");
+    }
+    if (Array.isArray(employeeActions)) {
+      current.employeeActions = employeeActions.filter((a: any) => validActions.includes(a));
+      if (!current.employeeActions.includes("view")) current.employeeActions.unshift("view");
+    }
+    if (Array.isArray(allowedDepartments)) {
+      current.allowedDepartments = allowedDepartments
+        .map((d: any) => String(d || "").trim())
+        .filter(Boolean);
+    }
+    if (Array.isArray(userOverrides)) {
+      current.userOverrides = userOverrides
+        .filter((o: any) => o && typeof o.userId === "string" && o.userId.trim())
+        .map((o: any) => ({
+          userId: String(o.userId).trim(),
+          userName: typeof o.userName === "string" ? o.userName : undefined,
+          allow: Boolean(o.allow),
+          actions: Array.isArray(o.actions)
+            ? o.actions.filter((a: any) => validActions.includes(a))
+            : undefined,
+        }));
+    }
+
+    current.updatedAt = now;
+    current.updatedBy = auth.owner.name;
+    config.updatedAt = now;
+    config.updatedBy = auth.owner.name;
+
+    let auditAction: "enabled" | "disabled" | "published" | "unpublished" | "hidden_employees" | "permissions_updated" =
+      "permissions_updated";
+    const detailParts: string[] = [];
+    if (prevPublished !== current.published) {
+      auditAction = current.published ? "published" : "unpublished";
+      detailParts.push(current.published ? "نشر رسمي على الرابط الأساسي" : "سحب وإلغاء النشر");
+    } else if (prevEnabled !== current.enabled) {
+      auditAction = current.enabled ? "enabled" : "disabled";
+      detailParts.push(current.enabled ? "تفعيل الإضافة" : "تعطيل الإضافة");
+    } else if (prevHidden !== current.hiddenFromEmployees) {
+      auditAction = "hidden_employees";
+      detailParts.push(current.hiddenFromEmployees ? "إخفاء عن الموظفين" : "إتاحة للظهور للموظفين");
+    } else {
+      detailParts.push("تحديث الجمهور والصلاحيات");
+    }
+
+    const audienceLabel =
+      current.audience === "both"
+        ? "المدراء والموظفون"
+        : current.audience === "managers"
+        ? "المدراء فقط"
+        : "الموظفون فقط";
+
+    appendAddonAudit(config, {
+      addonId,
+      addonTitle: current.title,
+      action: auditAction,
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `${detailParts.join(" · ")} — الجمهور: ${audienceLabel} (${targetOrg.name})`,
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "dynamic_module_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `[${current.title}] ${detailParts.join(" · ")} — التفعيل: ${current.enabled ? "نعم" : "لا"}، النشر: ${current.published ? "منشور" : "غير منشور"}، الجمهور: ${audienceLabel}`,
+      ip: req.ip || null,
+      severity: "info",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["addons", "settings"], "PUT", `/api/owner/addons/config/${addonId}`);
+
+    res.json({
+      message: `تم حفظ تحديثات "${current.title}" وانعكاسها مركزياً على تطبيقات المستخدمين بنجاح.`,
+      item: current,
+      config,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ إعدادات الإضافة." });
+  }
+});
+
+// --- RUNTIME VISIBLE ADD-ONS FOR LOGGED-IN USER ---
+
+app.get("/api/addons/visible", (req, res) => {
+  try {
+    const db = loadDB();
+    const resolved = resolveAddonCaller(req, db);
+    if (!resolved.ok || !resolved.user) {
+      return res.status(401).json({ error: resolved.reason || "يرجى تسجيل الدخول." });
+    }
+    const config = getOrCreateOrgAddonsConfig(db, resolved.orgId);
+    const addons = getVisibleAddonsForActor(config, resolved.user as any);
+    res.json({
+      organizationId: resolved.orgId,
+      addons,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر جلب قائمة الإضافات المتاحة." });
+  }
+});
+
+// --- 1. التوأم الرقمي للمبنى (DIGITAL TWIN) ---
+
+app.get("/api/addons/digital-twin", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "digital_twin", "view");
+    if (!ctx) return;
+
+    const today = formatDateTimeInZone(new Date()).dateStr;
+    const posts = db.securityPosts || [];
+    const extinguishers = db.fireExtinguishers || [];
+    const equipment = db.equipment || [];
+    const openIncidents = (db.incidents || []).filter(
+      (i) => i && i.status !== "مغلق"
+    );
+    const openMaintenance = (db.maintenanceTickets || []).filter(
+      (t) => t && t.status !== "closed"
+    );
+    const presentGuardsToday = (db.attendance || []).filter(
+      (a) => a.date === today && a.checkInTime && !a.checkOutTime
+    );
+    const checks = (db.addonTwinChecks || [])
+      .filter((c) => c.organizationId === ctx.orgId)
+      .slice(0, 30);
+
+    const floors = [
+      {
+        id: "ground",
+        name: "الدور الأرضي والمداخل والبوابات",
+        postsCount: posts.length,
+        extinguishersCount:
+          extinguishers.filter((e) => !e.location || e.location.includes("أرض") || e.location.includes("مدخل")).length ||
+          Math.ceil(extinguishers.length * 0.4),
+        openIncidentsCount: openIncidents.length,
+        openMaintenanceCount: openMaintenance.filter((m) => !m.location || m.location.includes("أرض") || m.location.includes("بوابة")).length,
+        activeGuardsCount: presentGuardsToday.length,
+        status: openIncidents.length > 0 ? "critical" : openMaintenance.length > 2 ? "attention" : "optimal",
+      },
+      {
+        id: "first",
+        name: "الدور الأول — المكاتب التشغيلية والخدمات",
+        postsCount: Math.max(1, Math.floor(posts.length * 0.4)),
+        extinguishersCount:
+          extinguishers.filter((e) => e.location && e.location.includes("أول")).length ||
+          Math.floor(extinguishers.length * 0.3),
+        openIncidentsCount: 0,
+        openMaintenanceCount: openMaintenance.filter((m) => m.location && m.location.includes("أول")).length,
+        activeGuardsCount: Math.max(0, Math.floor(presentGuardsToday.length * 0.4)),
+        status: openMaintenance.some((m) => m.location && m.location.includes("أول") && m.priority === "urgent")
+          ? "attention"
+          : "optimal",
+      },
+      {
+        id: "upper",
+        name: "الأدوار العليا والسطح وغرف التحكم",
+        postsCount: Math.max(1, Math.floor(posts.length * 0.3)),
+        extinguishersCount:
+          extinguishers.filter(
+            (e) => e.location && (e.location.includes("ثان") || e.location.includes("ثالث") || e.location.includes("سطح"))
+          ).length || Math.floor(extinguishers.length * 0.3),
+        openIncidentsCount: 0,
+        openMaintenanceCount: openMaintenance.filter((m) => m.location && (m.location.includes("سطح") || m.location.includes("تحكم"))).length,
+        activeGuardsCount: Math.max(0, Math.floor(presentGuardsToday.length * 0.2)),
+        status: "optimal",
+      },
+    ];
+
+    res.json({
+      actions: ctx.actions,
+      floors,
+      summary: {
+        postsCount: posts.length,
+        extinguishersTotal: extinguishers.length,
+        extinguishersHealthy: extinguishers.filter((e) => e.status === "صالح").length,
+        equipmentTotal: equipment.length,
+        openIncidentsCount: openIncidents.length,
+        openMaintenanceCount: openMaintenance.length,
+        activeGuardsNow: presentGuardsToday.length,
+      },
+      posts: posts.slice(0, 12),
+      recentChecks: checks,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل بيانات التوأم الرقمي." });
+  }
+});
+
+app.post("/api/addons/digital-twin/check", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "digital_twin", "create");
+    if (!ctx) return;
+
+    const { floor, zoneName, status, notes } = req.body || {};
+    if (!floor || !zoneName) {
+      return res.status(400).json({ error: "يرجى تحديد الدور والمنطقة." });
+    }
+    const check: DigitalTwinZoneCheck = {
+      id: `twin-chk-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      organizationId: ctx.orgId,
+      floor: String(floor).trim(),
+      zoneName: String(zoneName).trim(),
+      status: status === "critical" || status === "attention" ? status : "optimal",
+      notes: String(notes || "").trim() || "فحص ميداني مطابق عبر التوأم الرقمي",
+      checkedByUserId: ctx.user.id,
+      checkedByName: ctx.user.name,
+      createdAt: new Date().toISOString(),
+    };
+    if (!Array.isArray(db.addonTwinChecks)) db.addonTwinChecks = [];
+    db.addonTwinChecks.unshift(check);
+    appendAddonAudit(ctx.orgConfig, {
+      addonId: "digital_twin",
+      addonTitle: "التوأم الرقمي للمبنى",
+      action: "operational_event",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `تسجيل فحص منطقة (${check.floor} - ${check.zoneName}) بحالة ${check.status}`,
+    });
+    saveDB(db);
+    emitSyncUpdate(["addons"], "POST", "/api/addons/digital-twin/check");
+    res.status(201).json({ message: "تم توثيق فحص المنطقة في التوأم الرقمي بنجاح.", check });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل حفظ فحص المنطقة." });
+  }
+});
+
+// --- 2. المساعد الصوتي الذكي (VOICE ASSISTANT) ---
+
+app.post("/api/addons/voice-assistant/query", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "voice_assistant", "view");
+    if (!ctx) return;
+
+    const queryText = String(req.body?.query || "").trim();
+    const todayStr = formatDateTimeInZone(new Date()).dateStr;
+    const activeEmployees = db.users.filter((u) => u.role === "employee" && u.status === "active" && !u.isArchived);
+    const todayAtt = (db.attendance || []).filter((a) => a.date === todayStr);
+    const presentToday = todayAtt.filter((a) => hasEmployeeCheckedIn(a as any)).length;
+    const lateToday = todayAtt.filter((a) => isRecordCountedAsLate(a as any)).length;
+    const provisionalAbsentToday = todayAtt.filter((a) => !hasEmployeeCheckedIn(a as any) && a.status === "provisional_absent").length;
+    const openIncidents = (db.incidents || []).filter((i) => i && i.status !== "مغلق").length;
+    const openMaintenance = (db.maintenanceTickets || []).filter((t) => t && t.status !== "closed").length;
+    const extinguishersAttention = (db.fireExtinguishers || []).filter((e) => e && e.status !== "صالح").length;
+    const activeCustody = (db.addonCustodyItems || []).filter((c) => c.organizationId === ctx.orgId && c.status === "active").length;
+    const pendingSignatures = (db.addonSignatureRequests || []).filter((s) => s.organizationId === ctx.orgId && s.status === "pending").length;
+
+    const reply = runArabicVoiceAssistantQuery({
+      query: queryText || "ملخص اليوم",
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      todayStr,
+      stats: {
+        presentToday,
+        lateToday,
+        provisionalAbsentToday,
+        openIncidents,
+        openMaintenance,
+        extinguishersAttention,
+        activeCustody,
+        pendingSignatures,
+        activeEmployees: activeEmployees.length,
+      },
+    });
+
+    res.json({
+      query: queryText || "ملخص اليوم",
+      ...reply,
+      actions: ctx.actions,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تنفيذ أمر المساعد الصوتي." });
+  }
+});
+
+// --- 3. محرك الأتمتة الذكية (SMART AUTOMATION) ---
+
+app.get("/api/addons/automation", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "smart_automation", "view");
+    if (!ctx) return;
+
+    if (!Array.isArray(db.addonAutomationRules)) db.addonAutomationRules = [];
+    let orgRules = db.addonAutomationRules.filter((r) => r.organizationId === ctx.orgId);
+    if (orgRules.length === 0) {
+      const defaults = createDefaultAutomationRules(ctx.orgId);
+      db.addonAutomationRules.push(...defaults);
+      orgRules = defaults;
+      saveDB(db);
+    }
+    const logs = (db.addonAutomationLogs || [])
+      .filter((l) => l.organizationId === ctx.orgId)
+      .slice(0, 40);
+
+    res.json({ actions: ctx.actions, rules: orgRules, logs });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل قواعد الأتمتة الذكية." });
+  }
+});
+
+app.post("/api/addons/automation/rules", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "smart_automation", "create");
+    if (!ctx) return;
+
+    const { name, triggerType, threshold, actionType } = req.body || {};
+    if (!name || !triggerType) {
+      return res.status(400).json({ error: "اسم القاعدة ونوع المشغّل مطلوبان." });
+    }
+    const rule: SmartAutomationRule = {
+      id: `auto-rule-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      organizationId: ctx.orgId,
+      name: String(name).trim(),
+      triggerType,
+      threshold: Math.max(1, Number(threshold) || 1),
+      actionType: actionType || "notify_managers",
+      enabled: true,
+      lastRunAt: null,
+      lastMatchedCount: 0,
+      createdByUserId: ctx.user.id,
+      createdByName: ctx.user.name,
+      createdAt: new Date().toISOString(),
+    };
+    if (!Array.isArray(db.addonAutomationRules)) db.addonAutomationRules = [];
+    db.addonAutomationRules.unshift(rule);
+    saveDB(db);
+    emitSyncUpdate(["addons"], "POST", "/api/addons/automation/rules");
+    res.status(201).json({ message: "تمت إضافة قاعدة الأتمتة بنجاح.", rule });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل إنشاء قاعدة الأتمتة." });
+  }
+});
+
+app.put("/api/addons/automation/rules/:id", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "smart_automation", "edit");
+    if (!ctx) return;
+
+    const rule = (db.addonAutomationRules || []).find(
+      (r) => r.id === req.params.id && r.organizationId === ctx.orgId
+    );
+    if (!rule) return res.status(404).json({ error: "قاعدة الأتمتة غير موجودة." });
+    if (typeof req.body?.enabled === "boolean") rule.enabled = req.body.enabled;
+    if (req.body?.threshold !== undefined) rule.threshold = Math.max(1, Number(req.body.threshold) || 1);
+    if (req.body?.name) rule.name = String(req.body.name).trim();
+    saveDB(db);
+    emitSyncUpdate(["addons"], "PUT", `/api/addons/automation/rules/${rule.id}`);
+    res.json({ message: "تم تحديث القاعدة بنجاح.", rule });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تحديث قاعدة الأتمتة." });
+  }
+});
+
+app.post("/api/addons/automation/run", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "smart_automation", "approve");
+    if (!ctx) return;
+
+    const todayStr = formatDateTimeInZone(new Date()).dateStr;
+    const orgRules = (db.addonAutomationRules || []).filter(
+      (r) => r.organizationId === ctx.orgId && r.enabled
+    );
+    const custodyItems = (db.addonCustodyItems || []).filter((c) => c.organizationId === ctx.orgId);
+    const nowIso = new Date().toISOString();
+    const newLogs: SmartAutomationRunLog[] = [];
+
+    for (const rule of orgRules) {
+      const outcome = evaluateAutomationRuleAgainstDb(rule, {
+        todayStr,
+        fireExtinguishers: db.fireExtinguishers || [],
+        maintenanceTickets: db.maintenanceTickets || [],
+        attendance: db.attendance || [],
+        custodyItems,
+        incidents: db.incidents || [],
+      });
+      rule.lastRunAt = nowIso;
+      rule.lastMatchedCount = outcome.matchedCount;
+
+      const logEntry: SmartAutomationRunLog = {
+        id: `auto-log-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        organizationId: ctx.orgId,
+        ruleId: rule.id,
+        ruleName: rule.name,
+        matchedCount: outcome.matchedCount,
+        summary: outcome.summary,
+        triggeredByName: ctx.user.name,
+        at: nowIso,
+      };
+      newLogs.push(logEntry);
+
+      if (outcome.matchedCount >= rule.threshold && rule.actionType !== "log_recommendation") {
+        emitUnifiedNotification(db, {
+          title: `أتمتة ذكية: ${rule.name}`,
+          message: outcome.summary,
+          category: "system",
+          direction: "broadcast",
+          targetAudience: "managers",
+          actorUserId: ctx.user.id,
+          actorName: "محرك الأتمتة الذكية",
+          actorRole: "manager",
+          targetTab: "addon:smart_automation" as any,
+          priority: rule.actionType === "escalate_alert" ? "urgent" : "high",
+        });
+      }
+    }
+
+    if (!Array.isArray(db.addonAutomationLogs)) db.addonAutomationLogs = [];
+    db.addonAutomationLogs.unshift(...newLogs);
+    db.addonAutomationLogs = db.addonAutomationLogs.slice(0, 150);
+    saveDB(db);
+    emitSyncUpdate(["addons", "notifications"], "POST", "/api/addons/automation/run");
+
+    res.json({
+      message: `تم تشغيل ${orgRules.length} قاعدة أتمتة ذكية بنجاح.`,
+      logs: newLogs,
+      rules: orgRules,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تشغيل قواعد الأتمتة." });
+  }
+});
+
+// --- 4. الحماية الذكية للحسابات (ACCOUNT PROTECTION) ---
+
+app.get("/api/addons/account-protection", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "account_protection", "view");
+    if (!ctx) return;
+
+    const users = db.users.filter((u) => !u.isArchived && u.role !== "owner");
+    const pendingResets = (db.passwordResets || []).filter((p: any) => p.status === "pending");
+    const failedLogs = (db.ownerSecurityLogs || [])
+      .filter((l) => l.actionType.includes("failed") || l.actionType.includes("unauthorized"))
+      .slice(0, 20);
+    const securityActions = (db.addonSecurityLogs || [])
+      .filter((l) => l.organizationId === ctx.orgId)
+      .slice(0, 30);
+
+    const accounts = users.map((u) => {
+      const hasPendingReset = pendingResets.some((p: any) => p.userId === u.id);
+      const riskLevel =
+        u.status !== "active"
+          ? "مقيّد"
+          : hasPendingReset
+          ? "متابعة"
+          : "آمن";
+      return {
+        id: u.id,
+        name: u.name,
+        employeeId: u.employeeId,
+        role: u.role,
+        status: u.status,
+        hasPendingReset,
+        riskLevel,
+      };
+    });
+
+    res.json({
+      actions: ctx.actions,
+      summary: {
+        totalAccounts: accounts.length,
+        activeAccounts: accounts.filter((a) => a.status === "active").length,
+        lockedOrInactive: accounts.filter((a) => a.status !== "active").length,
+        pendingPasswordResets: pendingResets.length,
+        securityAlertsCount: failedLogs.length,
+      },
+      accounts,
+      recentAlerts: failedLogs,
+      actionLogs: securityActions,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل بيانات الحماية الذكية للحسابات." });
+  }
+});
+
+app.post("/api/addons/account-protection/action", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "account_protection", "approve");
+    if (!ctx) return;
+
+    const { targetUserId, action, reason } = req.body || {};
+    const target = db.users.find((u) => u.id === targetUserId && !u.isArchived && u.role !== "owner");
+    if (!target) return res.status(404).json({ error: "الحساب المستهدف غير موجود." });
+    if (target.id === ctx.user.id) {
+      return res.status(400).json({ error: "لا يمكنك تطبيق إجراء تقييد على حسابك الحالي." });
+    }
+    const cleanReason = String(reason || "").trim() || "إجراء حماية أمنية من مركز الحماية الذكية";
+
+    if (action === "lock_account") {
+      target.status = "disabled" as any;
+    } else if (action === "unlock_account") {
+      target.status = "active";
+    }
+
+    const logItem: AccountSecurityActionLog = {
+      id: `sec-act-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      organizationId: ctx.orgId,
+      targetUserId: target.id,
+      targetUserName: target.name,
+      action: action || "mark_verified",
+      reason: cleanReason,
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      at: new Date().toISOString(),
+    };
+    if (!Array.isArray(db.addonSecurityLogs)) db.addonSecurityLogs = [];
+    db.addonSecurityLogs.unshift(logItem);
+    appendAddonAudit(ctx.orgConfig, {
+      addonId: "account_protection",
+      addonTitle: "الحماية الذكية للحسابات",
+      action: "operational_event",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `${logItem.action} على حساب ${target.name} — ${cleanReason}`,
+    });
+    saveDB(db);
+    emitSyncUpdate(["addons", "employees"], "POST", "/api/addons/account-protection/action");
+    res.json({ message: `تم تنفيذ إجراء الحماية على حساب ${target.name} بنجاح.`, log: logItem });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تنفيذ إجراء الحماية." });
+  }
+});
+
+// --- 5. الملف المهني الذكي (SMART PROFESSIONAL PROFILE) ---
+
+app.get("/api/addons/smart-profile", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "smart_profile", "view");
+    if (!ctx) return;
+
+    const requestedUserId = String(req.query.targetUserId || "").trim();
+    const canViewAll = ctx.isOwner || ctx.user.role === "manager";
+    const employees = db.users.filter((u) => u.role === "employee" && u.status === "active" && !u.isArchived);
+
+    const targetUser = canViewAll
+      ? employees.find((e) => e.id === requestedUserId) || employees[0] || ctx.user
+      : ctx.user;
+
+    const evaluations = computeEvaluationsForUsers(db.users, db);
+    const ev = evaluations.find((e) => e.employeeId === targetUser.id);
+    const userAttendance = (db.attendance || []).filter((a) => a.userId === targetUser.id);
+    const lateCount = userAttendance.filter((a) => isRecordCountedAsLate(a as any)).length;
+    const totalDelayMinutes = userAttendance
+      .filter((a) => isRecordCountedAsLate(a as any))
+      .reduce((s, a) => s + Math.max(0, Number(a.delayMinutes || 0)), 0);
+    const achievements = (db.achievements || []).filter((a) => a.employeeId === targetUser.id);
+    const violations = (db.violations || []).filter(
+      (v) => v.employeeId === targetUser.id || (targetUser.employeeId && v.employeeNumber === targetUser.employeeId)
+    );
+    const custody = (db.addonCustodyItems || []).filter(
+      (c) => c.holderUserId === targetUser.id && c.status !== "returned"
+    );
+    const fireTraining = (db.fireTrainingResults || []).filter((f: any) => f.userId === targetUser.id);
+    const drillScores: number[] = [];
+    (db.securityDrills || []).forEach((d) => {
+      const a = (d.aiAnalyses || []).find((x) => x.userId === targetUser.id);
+      if (a) drillScores.push(a.effectiveScore ?? a.totalScore ?? 0);
+    });
+    const avgDrillScore =
+      drillScores.length > 0
+        ? Math.round(drillScores.reduce((s, n) => s + n, 0) / drillScores.length)
+        : null;
+
+    res.json({
+      actions: ctx.actions,
+      canSelectEmployee: canViewAll,
+      employees: canViewAll
+        ? employees.map((e) => ({ id: e.id, name: e.name, employeeId: e.employeeId, title: e.title }))
+        : [],
+      profile: {
+        userId: targetUser.id,
+        name: targetUser.name,
+        employeeId: targetUser.employeeId,
+        title: targetUser.title || "فرد أمن وسلامة",
+        department: (targetUser as any).department || db.settings?.departmentName || "إدارة الأمن والسلامة",
+        phone: targetUser.phone || "—",
+        status: targetUser.status,
+        evaluation: ev || null,
+        attendanceTotal: userAttendance.length,
+        lateCount,
+        totalDelayMinutes,
+        achievementsCount: achievements.length,
+        violationsCount: violations.length,
+        activeCustodyCount: custody.length,
+        fireTrainingCompleted: fireTraining.length,
+        drillsCount: drillScores.length,
+        avgDrillScore,
+        recentAchievements: achievements.slice(0, 5),
+        activeCustody: custody.slice(0, 8),
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل الملف المهني الذكي." });
+  }
+});
+
+// --- 6. الهوية الرقمية للموظف (EMPLOYEE DIGITAL ID) ---
+
+app.get("/api/addons/digital-id", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "digital_id", "view");
+    if (!ctx) return;
+
+    const canSelect = ctx.isOwner || ctx.user.role === "manager";
+    const employees = db.users.filter((u) => !u.isArchived && u.status === "active" && u.role !== "owner");
+    const requestedId = String(req.query.targetUserId || "").trim();
+    const target = canSelect
+      ? employees.find((u) => u.id === requestedId) || ctx.user
+      : ctx.user;
+
+    const shift =
+      (target.shiftId ? (db.shifts || []).find((s) => s.id === target.shiftId) : undefined) ||
+      (db.shifts || []).find((s) => Array.isArray(s.assignedEmployees) && s.assignedEmployees.includes(target.id));
+
+    const verificationCode = generateDigitalIdVerificationCode(target.id, target.employeeId, ctx.orgId);
+
+    res.json({
+      actions: ctx.actions,
+      canSelectEmployee: canSelect,
+      employees: canSelect
+        ? employees.map((e) => ({ id: e.id, name: e.name, employeeId: e.employeeId, role: e.role }))
+        : [],
+      card: {
+        userId: target.id,
+        name: target.name,
+        employeeId: target.employeeId,
+        title: target.title || (target.role === "manager" ? "مدير الأمن والسلامة" : "فرد أمن وسلامة"),
+        department: (target as any).department || db.settings?.departmentName || "إدارة الأمن والسلامة",
+        organizationName: db.settings?.organizationName || "منظومة رَصِين",
+        shiftName: shift?.name || "حسب الجدول التشغيلي",
+        shiftTime: shift ? `${shift.startTime} - ${shift.endTime}` : "—",
+        status: target.status === "active" ? "نشط ومعتمد" : "موقوف",
+        verificationCode,
+        issuedAt: (target as any).activatedAt || new Date().toISOString().slice(0, 10),
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل الهوية الرقمية." });
+  }
+});
+
+app.post("/api/addons/digital-id/verify", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "digital_id", "view");
+    if (!ctx) return;
+
+    const code = String(req.body?.verificationCode || "").trim().toUpperCase();
+    if (!code) return res.status(400).json({ error: "يرجى إدخال رمز التحقق." });
+    const matched = db.users.find(
+      (u) =>
+        !u.isArchived &&
+        u.role !== "owner" &&
+        generateDigitalIdVerificationCode(u.id, u.employeeId, ctx.orgId) === code
+    );
+    if (!matched) {
+      return res.json({ valid: false, message: "رمز التحقق غير مطابق لأي هوية رقمية نشطة." });
+    }
+    res.json({
+      valid: matched.status === "active",
+      message:
+        matched.status === "active"
+          ? `هوية رقمية صالحة ومعتمدة للموظف: ${matched.name} (${matched.employeeId}).`
+          : `الهوية تعود إلى ${matched.name} ولكن الحساب غير نشط حالياً.`,
+      holder: {
+        name: matched.name,
+        employeeId: matched.employeeId,
+        title: matched.title || "فرد أمن وسلامة",
+        status: matched.status,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل التحقق من الهوية الرقمية." });
+  }
+});
+
+// --- 7. مركز إدارة العهد (CUSTODY MANAGEMENT CENTER) ---
+
+app.get("/api/addons/custody", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "custody_center", "view");
+    if (!ctx) return;
+
+    const canSeeAll = ctx.isOwner || ctx.user.role === "manager";
+    const allItems = (db.addonCustodyItems || []).filter((c) => c.organizationId === ctx.orgId);
+    const items = canSeeAll ? allItems : allItems.filter((c) => c.holderUserId === ctx.user.id);
+    const employees = db.users
+      .filter((u) => u.role === "employee" && u.status === "active" && !u.isArchived)
+      .map((u) => ({ id: u.id, name: u.name, employeeId: u.employeeId }));
+
+    res.json({
+      actions: ctx.actions,
+      items,
+      employees: canSeeAll ? employees : [],
+      summary: {
+        total: items.length,
+        active: items.filter((i) => i.status === "active").length,
+        pendingReceipt: items.filter((i) => i.status === "pending_receipt").length,
+        returned: items.filter((i) => i.status === "returned").length,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل بيانات العهد." });
+  }
+});
+
+app.post("/api/addons/custody", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "custody_center", "create");
+    if (!ctx) return;
+
+    const { itemName, category, serialNumber, holderUserId, condition, expectedReturnDate, notes } = req.body || {};
+    if (!itemName || !holderUserId) {
+      return res.status(400).json({ error: "اسم العهدة والموظف المستلم مطلوبان." });
+    }
+    const holder = db.users.find((u) => u.id === holderUserId && !u.isArchived);
+    if (!holder) return res.status(404).json({ error: "الموظف المستلم غير موجود." });
+
+    const now = new Date().toISOString();
+    const item: CustodyAssetRecord = {
+      id: `cust-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      organizationId: ctx.orgId,
+      code: `CST-${String((db.addonCustodyItems?.length || 0) + 101)}`,
+      itemName: String(itemName).trim(),
+      category: category || "اتصالات",
+      serialNumber: String(serialNumber || "غير محدد").trim(),
+      holderUserId: holder.id,
+      holderName: holder.name,
+      holderEmployeeId: holder.employeeId,
+      condition: condition || "ممتازة",
+      status: "pending_receipt",
+      assignedAt: now,
+      expectedReturnDate: expectedReturnDate ? String(expectedReturnDate).slice(0, 10) : null,
+      returnedAt: null,
+      receiptConfirmedAt: null,
+      receiptSignatureHash: null,
+      notes: String(notes || "").trim() || undefined,
+      assignedByUserId: ctx.user.id,
+      assignedByName: ctx.user.name,
+      history: [
+        {
+          id: `ch-${Date.now()}`,
+          at: now,
+          actorName: ctx.user.name,
+          action: "صرف عهدة جديدة بانتظار تأكيد الاستلام",
+          note: notes ? String(notes).trim() : undefined,
+        },
+      ],
+    };
+
+    if (!Array.isArray(db.addonCustodyItems)) db.addonCustodyItems = [];
+    db.addonCustodyItems.unshift(item);
+    appendAddonAudit(ctx.orgConfig, {
+      addonId: "custody_center",
+      addonTitle: "مركز إدارة العهد",
+      action: "operational_event",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `صرف عهدة "${item.itemName}" (${item.code}) إلى ${holder.name}`,
+    });
+    saveDB(db);
+    emitSyncUpdate(["addons"], "POST", "/api/addons/custody");
+    res.status(201).json({ message: `تم صرف العهدة "${item.itemName}" للموظف ${holder.name} بنجاح.`, item });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل صرف العهدة." });
+  }
+});
+
+app.put("/api/addons/custody/:id/status", (req, res) => {
+  try {
+    const db = loadDB();
+    const { nextStatus, condition, note } = req.body || {};
+    const requiredAction: RaseenAddonAction = nextStatus === "active" ? "sign" : "edit";
+    const ctx = assertAddonAccess(req, res, db, "custody_center", requiredAction);
+    if (!ctx) return;
+
+    const item = (db.addonCustodyItems || []).find(
+      (c) => c.id === req.params.id && c.organizationId === ctx.orgId
+    );
+    if (!item) return res.status(404).json({ error: "سجل العهدة غير موجود." });
+
+    if (ctx.user.role === "employee" && item.holderUserId !== ctx.user.id) {
+      return res.status(403).json({ error: "يمكنك تأكيد استلام العهد المسجلة باسمك فقط." });
+    }
+
+    const now = new Date().toISOString();
+    if (nextStatus === "active") {
+      item.status = "active";
+      item.receiptConfirmedAt = now;
+      item.receiptSignatureHash = generateSignatureSealHash({
+        requestId: item.id,
+        signerUserId: ctx.user.id,
+        signedAt: now,
+        title: item.itemName,
+      });
+    } else if (nextStatus === "returned") {
+      item.status = "returned";
+      item.returnedAt = now;
+    } else if (nextStatus === "maintenance") {
+      item.status = "maintenance";
+    }
+    if (condition) item.condition = condition;
+    item.history.unshift({
+      id: `ch-${Date.now()}`,
+      at: now,
+      actorName: ctx.user.name,
+      action:
+        nextStatus === "active"
+          ? "تأكيد استلام العهدة إلكترونياً"
+          : nextStatus === "returned"
+          ? "إرجاع وإخلاء طرف العهدة"
+          : "تحويل العهدة للصيانة",
+      note: note ? String(note).trim() : undefined,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["addons"], "PUT", `/api/addons/custody/${item.id}/status`);
+    res.json({ message: "تم تحديث حالة العهدة وحفظ سجل الحركة بنجاح.", item });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تحديث حالة العهدة." });
+  }
+});
+
+// --- 8. مراقب كفاءة المبنى (BUILDING EFFICIENCY MONITOR) ---
+
+app.get("/api/addons/building-efficiency", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "building_efficiency", "view");
+    if (!ctx) return;
+
+    const readings = (db.addonEfficiencyReadings || []).filter((r) => r.organizationId === ctx.orgId);
+    const snapshot = computeBuildingEfficiencySnapshot({
+      maintenanceTickets: db.maintenanceTickets || [],
+      fireExtinguishers: db.fireExtinguishers || [],
+      equipment: db.equipment || [],
+      incidents: db.incidents || [],
+      risks: db.risks || [],
+      readings,
+    });
+
+    res.json({
+      actions: ctx.actions,
+      ...snapshot,
+      readings: readings.slice(0, 30),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل بيانات كفاءة المبنى." });
+  }
+});
+
+app.post("/api/addons/building-efficiency/reading", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "building_efficiency", "create");
+    if (!ctx) return;
+
+    const { zone, systemType, efficiencyPercent, energyStatus, notes } = req.body || {};
+    if (!zone || !systemType) {
+      return res.status(400).json({ error: "المنطقة ونوع النظام مطلوبان." });
+    }
+    const pct = Math.min(100, Math.max(0, Math.round(Number(efficiencyPercent) || 90)));
+    const reading: BuildingEfficiencyReading = {
+      id: `eff-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      organizationId: ctx.orgId,
+      zone: String(zone).trim(),
+      systemType,
+      efficiencyPercent: pct,
+      energyStatus: energyStatus || (pct >= 85 ? "مثالي" : pct >= 70 ? "متوسط" : "مرتفع الاستهلاك"),
+      notes: String(notes || "").trim() || "قراءة كفاءة دورية موثقة",
+      recordedByUserId: ctx.user.id,
+      recordedByName: ctx.user.name,
+      createdAt: new Date().toISOString(),
+    };
+    if (!Array.isArray(db.addonEfficiencyReadings)) db.addonEfficiencyReadings = [];
+    db.addonEfficiencyReadings.unshift(reading);
+    saveDB(db);
+    emitSyncUpdate(["addons"], "POST", "/api/addons/building-efficiency/reading");
+    res.status(201).json({ message: "تم تسجيل قراءة كفاءة المبنى بنجاح.", reading });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل حفظ قراءة كفاءة المبنى." });
+  }
+});
+
+// --- 9. التوقيع والاعتماد الإلكتروني (ELECTRONIC SIGNATURE & APPROVAL) ---
+
+app.get("/api/addons/esignatures", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "esignature_center", "view");
+    if (!ctx) return;
+
+    const canSeeAll = ctx.isOwner || ctx.user.role === "manager";
+    const allReqs = (db.addonSignatureRequests || []).filter((r) => r.organizationId === ctx.orgId);
+    const requests = canSeeAll
+      ? allReqs
+      : allReqs.filter((r) => r.signerUserId === ctx.user.id || r.requestedByUserId === ctx.user.id);
+    const signers = db.users
+      .filter((u) => !u.isArchived && u.status === "active" && u.role !== "owner")
+      .map((u) => ({ id: u.id, name: u.name, employeeId: u.employeeId, role: u.role }));
+
+    res.json({
+      actions: ctx.actions,
+      requests,
+      signers: canSeeAll ? signers : [],
+      summary: {
+        total: requests.length,
+        pending: requests.filter((r) => r.status === "pending").length,
+        signed: requests.filter((r) => r.status === "signed").length,
+        rejected: requests.filter((r) => r.status === "rejected").length,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل طلبات التوقيع الإلكتروني." });
+  }
+});
+
+app.post("/api/addons/esignatures", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "esignature_center", "create");
+    if (!ctx) return;
+
+    const { title, documentType, summary, signerUserId, linkedModule, linkedRecordId } = req.body || {};
+    if (!title || !signerUserId) {
+      return res.status(400).json({ error: "عنوان المستند والموظف المطلوب توقيعه إلزاميان." });
+    }
+    const signer = db.users.find((u) => u.id === signerUserId && !u.isArchived);
+    if (!signer) return res.status(404).json({ error: "الموقّع المستهدف غير موجود." });
+
+    const now = new Date().toISOString();
+    const record: ESignatureRequestRecord = {
+      id: `esig-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      organizationId: ctx.orgId,
+      referenceCode: `SIG-${String((db.addonSignatureRequests?.length || 0) + 1001)}`,
+      title: String(title).trim(),
+      documentType: documentType || "قرار إداري",
+      summary: String(summary || "").trim() || "مستند رسمي بانتظار التوقيع والاعتماد الإلكتروني",
+      linkedModule: linkedModule || null,
+      linkedRecordId: linkedRecordId || null,
+      signerUserId: signer.id,
+      signerName: signer.name,
+      signerEmployeeId: signer.employeeId,
+      requestedByUserId: ctx.user.id,
+      requestedByName: ctx.user.name,
+      status: "pending",
+      signatureDataUrl: null,
+      signatureSealHash: null,
+      signedAt: null,
+      decisionNote: null,
+      createdAt: now,
+      history: [
+        {
+          id: `esh-${Date.now()}`,
+          at: now,
+          actorName: ctx.user.name,
+          action: "إنشاء وإرسال طلب التوقيع الإلكتروني",
+        },
+      ],
+    };
+
+    if (!Array.isArray(db.addonSignatureRequests)) db.addonSignatureRequests = [];
+    db.addonSignatureRequests.unshift(record);
+    appendAddonAudit(ctx.orgConfig, {
+      addonId: "esignature_center",
+      addonTitle: "التوقيع والاعتماد الإلكتروني",
+      action: "operational_event",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `إرسال طلب توقيع (${record.referenceCode}: ${record.title}) إلى ${signer.name}`,
+    });
+    saveDB(db);
+    emitSyncUpdate(["addons"], "POST", "/api/addons/esignatures");
+    res.status(201).json({ message: `تم إرسال طلب التوقيع الإلكتروني إلى ${signer.name} بنجاح.`, request: record });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل إنشاء طلب التوقيع الإلكتروني." });
+  }
+});
+
+app.post("/api/addons/esignatures/:id/sign", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "esignature_center", "sign");
+    if (!ctx) return;
+
+    const record = (db.addonSignatureRequests || []).find(
+      (r) => r.id === req.params.id && r.organizationId === ctx.orgId
+    );
+    if (!record) return res.status(404).json({ error: "طلب التوقيع غير موجود." });
+    if (record.status !== "pending") {
+      return res.status(400).json({ error: "تم البت في هذا المستند مسبقاً." });
+    }
+    if (!ctx.isOwner && ctx.user.role !== "manager" && record.signerUserId !== ctx.user.id) {
+      return res.status(403).json({ error: "هذا المستند مخصص لتوقيع الموظف المعني فقط." });
+    }
+
+    const now = new Date().toISOString();
+    const sigData = typeof req.body?.signatureDataUrl === "string" ? req.body.signatureDataUrl.slice(0, 180000) : null;
+    const note = String(req.body?.decisionNote || "").trim() || "تم الاعتماد والتوقيع الإلكتروني بنجاح";
+
+    record.status = "signed";
+    record.signatureDataUrl = sigData;
+    record.signedAt = now;
+    record.decisionNote = note;
+    record.signatureSealHash = generateSignatureSealHash({
+      requestId: record.id,
+      signerUserId: ctx.user.id,
+      signedAt: now,
+      title: record.title,
+    });
+    record.history.unshift({
+      id: `esh-${Date.now()}`,
+      at: now,
+      actorName: ctx.user.name,
+      action: `توقيع واعتماد إلكتروني (ختم: ${record.signatureSealHash})`,
+      note,
+    });
+
+    appendAddonAudit(ctx.orgConfig, {
+      addonId: "esignature_center",
+      addonTitle: "التوقيع والاعتماد الإلكتروني",
+      action: "operational_event",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `توقيع واعتماد (${record.referenceCode}) بختم ${record.signatureSealHash}`,
+    });
+    saveDB(db);
+    emitSyncUpdate(["addons"], "POST", `/api/addons/esignatures/${record.id}/sign`);
+    res.json({ message: "تم التوقيع والاعتماد الإلكتروني وتوثيق الختم الرقمي بنجاح.", request: record });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تنفيذ التوقيع الإلكتروني." });
+  }
+});
+
+app.post("/api/addons/esignatures/:id/reject", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertAddonAccess(req, res, db, "esignature_center", "sign");
+    if (!ctx) return;
+
+    const record = (db.addonSignatureRequests || []).find(
+      (r) => r.id === req.params.id && r.organizationId === ctx.orgId
+    );
+    if (!record) return res.status(404).json({ error: "طلب التوقيع غير موجود." });
+    if (record.status !== "pending") {
+      return res.status(400).json({ error: "تم البت في هذا المستند مسبقاً." });
+    }
+    const reason = String(req.body?.decisionNote || "").trim();
+    if (reason.length < 3) {
+      return res.status(400).json({ error: "يرجى ذكر سبب رفض التوقيع أو الاعتماد." });
+    }
+    const now = new Date().toISOString();
+    record.status = "rejected";
+    record.decisionNote = reason;
+    record.history.unshift({
+      id: `esh-${Date.now()}`,
+      at: now,
+      actorName: ctx.user.name,
+      action: "رفض التوقيع والاعتماد",
+      note: reason,
+    });
+    saveDB(db);
+    emitSyncUpdate(["addons"], "POST", `/api/addons/esignatures/${record.id}/reject`);
+    res.json({ message: "تم توثيق رفض الاعتماد وحفظه في السجل.", request: record });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تسجيل رفض الاعتماد." });
+  }
+});
+
+// =========================================================================
+// RASEEN AI DEVELOPMENT CENTER — 11 SOFTWARE ENGINEERING & GOVERNANCE MODULES
+// =========================================================================
+
+function getOrCreateDevCenterOrgConfig(
+  db: DatabaseSchema,
+  organizationId = DEFAULT_ORGANIZATION_ID
+): DevCenterOrgConfig {
+  const orgId = organizationId || DEFAULT_ORGANIZATION_ID;
+  if (!db.devCenterConfigs || typeof db.devCenterConfigs !== "object") {
+    db.devCenterConfigs = {};
+  }
+  const normalized = ensureDevCenterOrgConfig(db.devCenterConfigs[orgId], orgId);
+  db.devCenterConfigs[orgId] = normalized;
+  return normalized;
+}
+
+function listRegisteredApiRoutes(): { method: string; path: string; domain: string }[] {
+  const routes: { method: string; path: string; domain: string }[] = [];
+  const stack = (app as any)?._router?.stack || [];
+  for (const layer of stack) {
+    if (layer?.route?.path && typeof layer.route.path === "string" && layer.route.path.startsWith("/api/")) {
+      const p: string = layer.route.path;
+      const methods = Object.keys(layer.route.methods || {})
+        .filter((m) => layer.route.methods[m])
+        .map((m) => m.toUpperCase());
+      const domain = p.startsWith("/api/owner/")
+        ? "مركز المالك"
+        : p.startsWith("/api/dev-center/")
+        ? "مركز الهندسة والبرمجة"
+        : p.startsWith("/api/addons/")
+        ? "الإضافات والوحدات الـ 9"
+        : p.startsWith("/api/auth/")
+        ? "المصادقة والأمان"
+        : p.startsWith("/api/attendance")
+        ? "الحضور والتأخير"
+        : p.startsWith("/api/drills")
+        ? "مركز الفرضيات AI"
+        : p.startsWith("/api/maintenance")
+        ? "إدارة الصيانة"
+        : "العمليات الأساسية";
+      for (const method of methods) {
+        routes.push({ method, path: p, domain });
+      }
+    }
+  }
+  return routes;
+}
+
+function assertDevCenterAccess(
+  req: express.Request,
+  res: express.Response,
+  db: DatabaseSchema,
+  moduleId: DevCenterModuleId,
+  requiredAction: DevCenterAction = "view"
+): {
+  user: User;
+  orgId: string;
+  isOwner: boolean;
+  orgConfig: DevCenterOrgConfig;
+  actions: DevCenterAction[];
+} | null {
+  const resolved = resolveAddonCaller(req, db);
+  if (!resolved.ok || !resolved.user) {
+    res.status(401).json({ error: resolved.reason || "يرجى تسجيل الدخول بحساب نشط." });
+    return null;
+  }
+  const orgConfig = getOrCreateDevCenterOrgConfig(db, resolved.orgId);
+  const mod = orgConfig.modules[moduleId];
+  const access = resolveDevCenterModuleAccess(mod, resolved.user as any, {
+    allowOwnerPreview: resolved.isOwner,
+  });
+  if (!access.allowed) {
+    res.status(403).json({
+      error: access.reason || "لا تملك صلاحية الوصول إلى هذه الوحدة البرمجية حالياً.",
+      devCenterRestricted: true,
+    });
+    return null;
+  }
+  if (!resolved.isOwner && !access.actions.includes(requiredAction)) {
+    res.status(403).json({
+      error: "لا تملك صلاحية تنفيذ هذا الإجراء داخل مركز الهندسة والبرمجة وفق إعدادات المالك.",
+    });
+    return null;
+  }
+  return {
+    user: resolved.user,
+    orgId: resolved.orgId,
+    isOwner: resolved.isOwner,
+    orgConfig,
+    actions: access.actions,
+  };
+}
+
+// --- OWNER EXCLUSIVE GOVERNANCE FOR DEV CENTER ---
+
+app.get("/api/owner/dev-center/config", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "إدارة مركز هندسة وبرمجة رَصِين مخصصة للمالك فقط." });
+    }
+    ensureMultiTenantState(db);
+    const reqOrgId = String(req.query.orgId || "").trim();
+    const targetOrg =
+      (reqOrgId ? resolveOrganizationBySlugOrId(db, reqOrgId) : null) ||
+      resolveOrganizationBySlugOrId(db, DEFAULT_ORGANIZATION_ID) ||
+      db.organizations![0];
+
+    const config = getOrCreateDevCenterOrgConfig(db, targetOrg.id);
+    const orgUsers = db.users
+      .filter((u) => !u.isArchived && u.status === "active" && u.role !== "owner")
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        employeeId: u.employeeId,
+        role: u.role,
+      }));
+    const pendingApprovalsCount = (db.devCenterProposals || []).filter(
+      (p) => p.organizationId === targetOrg.id && p.status === "pending_owner_approval"
+    ).length;
+
+    res.json({
+      organizationId: targetOrg.id,
+      organizationName: targetOrg.name,
+      organizations: (db.organizations || []).map((o) => ({
+        id: o.id,
+        name: o.name,
+        slug: o.slug,
+      })),
+      catalog: DEV_CENTER_CATALOG,
+      config,
+      users: orgUsers,
+      pendingApprovalsCount,
+      costStudy: getCostAndExternalServicesStudy(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل إعدادات مركز الهندسة والبرمجة." });
+  }
+});
+
+app.put("/api/owner/dev-center/config/:moduleId", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "تعديل ونشر وحدات الهندسة والبرمجة مخصص للمالك فقط." });
+    }
+    const { moduleId } = req.params;
+    if (!isValidDevCenterModuleId(moduleId)) {
+      return res.status(400).json({ error: "معرّف الوحدة البرمجية غير معتمد ضمن القائمة الرسمية (16 وحدة)." });
+    }
+    ensureMultiTenantState(db);
+    const {
+      orgId,
+      enabled,
+      published,
+      audience,
+      hiddenFromEmployees,
+      managerActions,
+      employeeActions,
+      allowedUserIds,
+      userOverrides,
+    } = req.body || {};
+
+    const targetOrg =
+      (orgId ? resolveOrganizationBySlugOrId(db, String(orgId)) : null) ||
+      resolveOrganizationBySlugOrId(db, DEFAULT_ORGANIZATION_ID) ||
+      db.organizations![0];
+
+    const config = getOrCreateDevCenterOrgConfig(db, targetOrg.id);
+    const mod = config.modules[moduleId];
+    const now = new Date().toISOString();
+
+    const prevEnabled = mod.enabled;
+    const prevPublished = mod.published;
+
+    if (typeof enabled === "boolean") mod.enabled = enabled;
+    if (typeof published === "boolean") {
+      mod.published = published;
+      if (published) {
+        mod.publishedAt = now;
+        mod.publishedBy = auth.owner.name;
+      }
+    }
+    if (
+      audience === "owner_only" ||
+      audience === "managers" ||
+      audience === "employees" ||
+      audience === "both"
+    ) {
+      mod.audience = audience;
+    }
+    if (typeof hiddenFromEmployees === "boolean") {
+      mod.hiddenFromEmployees = hiddenFromEmployees;
+    }
+
+    const validNonOwnerActions: DevCenterAction[] = ["view", "propose", "test", "request_approval"];
+    if (Array.isArray(managerActions)) {
+      mod.managerActions = managerActions.filter((a: any) => validNonOwnerActions.includes(a));
+      if (!mod.managerActions.includes("view")) mod.managerActions.unshift("view");
+    }
+    if (Array.isArray(employeeActions)) {
+      mod.employeeActions = employeeActions.filter((a: any) => validNonOwnerActions.includes(a));
+      if (!mod.employeeActions.includes("view")) mod.employeeActions.unshift("view");
+    }
+    if (Array.isArray(allowedUserIds)) {
+      mod.allowedUserIds = allowedUserIds.map((id: any) => String(id || "").trim()).filter(Boolean);
+    }
+    if (Array.isArray(userOverrides)) {
+      mod.userOverrides = userOverrides
+        .filter((o: any) => o && typeof o.userId === "string" && o.userId.trim())
+        .map((o: any) => ({
+          userId: String(o.userId).trim(),
+          userName: typeof o.userName === "string" ? o.userName : undefined,
+          allow: Boolean(o.allow),
+          actions: Array.isArray(o.actions)
+            ? o.actions.filter((a: any) => validNonOwnerActions.includes(a))
+            : undefined,
+        }));
+    }
+
+    mod.updatedAt = now;
+    mod.updatedBy = auth.owner.name;
+    config.updatedAt = now;
+    config.updatedBy = auth.owner.name;
+
+    const actionType =
+      prevPublished !== mod.published
+        ? mod.published
+          ? "module_published"
+          : "module_unpublished"
+        : prevEnabled !== mod.enabled
+        ? "module_toggled"
+        : "permissions_updated";
+
+    appendDevCenterAudit(config, {
+      moduleId,
+      moduleTitle: mod.title,
+      action: actionType,
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `التفعيل: ${mod.enabled ? "مفعّلة" : "معطّلة"} · النشر: ${mod.published ? "منشورة" : "مسودة"} · الجمهور: ${mod.audience} · إخفاء عن الموظفين: ${mod.hiddenFromEmployees ? "نعم" : "لا"}`,
+    });
+
+    appendOwnerSecurityLog(db, {
+      actionType: "dynamic_module_changed",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `[مركز الهندسة والبرمجة — ${mod.title}] تحديث حالة التفعيل/النشر/الصلاحيات.`,
+      ip: req.ip || null,
+      severity: "info",
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dev_center", "settings"], "PUT", `/api/owner/dev-center/config/${moduleId}`);
+
+    res.json({
+      message: `تم حفظ تحديثات "${mod.title}" وتطبيقها على الرابط الأساسي بنجاح.`,
+      module: mod,
+      config,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ إعدادات الوحدة البرمجية." });
+  }
+});
+
+// --- RUNTIME VISIBLE DEV CENTER MODULES FOR LOGGED-IN USER ---
+
+app.get("/api/dev-center/visible", (req, res) => {
+  try {
+    const db = loadDB();
+    const resolved = resolveAddonCaller(req, db);
+    if (!resolved.ok || !resolved.user) {
+      return res.status(401).json({ error: resolved.reason || "يرجى تسجيل الدخول." });
+    }
+    const config = getOrCreateDevCenterOrgConfig(db, resolved.orgId);
+    const modules = getVisibleDevCenterModulesForActor(config, resolved.user as any);
+    res.json({
+      organizationId: resolved.orgId,
+      modules,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر جلب وحدات الهندسة المتاحة." });
+  }
+});
+
+// --- MODULE 1: SAFE CODE EXPLORER (READ-ONLY + SECRET BLOCKLIST) ---
+
+app.get("/api/dev-center/code/files", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "code_explorer", "view");
+    if (!ctx) return;
+    const files = listSafeWorkspaceFiles(__dirname);
+    res.json({
+      actions: ctx.actions,
+      totalFiles: files.length,
+      files,
+      protectionNotice: "وضع القراءة الآمنة مفعل: يُمنع تعديل ملفات الإنتاج مباشرة ويُحجب الوصول لملفات الأسرار وقاعدة البيانات.",
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر قراءة فهرس الملفات البرمجية." });
+  }
+});
+
+app.get("/api/dev-center/code/file", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "code_explorer", "view");
+    if (!ctx) return;
+    const relPath = String(req.query.path || "").trim();
+    const startLine = Number(req.query.startLine) || 1;
+    const maxLines = Number(req.query.maxLines) || 160;
+    const result = readSafeWorkspaceFile(__dirname, relPath, startLine, maxLines);
+    if (!result.ok) {
+      return res.status(403).json({ error: result.error });
+    }
+    res.json({ actions: ctx.actions, ...result });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر قراءة محتوى الملف." });
+  }
+});
+
+app.get("/api/dev-center/code/search", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "code_explorer", "view");
+    if (!ctx) return;
+    const q = String(req.query.q || "").trim();
+    const hits = searchSafeWorkspaceCode(__dirname, q, 40);
+    res.json({ actions: ctx.actions, query: q, count: hits.length, hits });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر البحث في الشيفرة." });
+  }
+});
+
+// --- MODULE 2: AI ARCHITECT & TECHNICAL FEASIBILITY ANALYZER ---
+
+app.post("/api/dev-center/architect/analyze", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "ai_architect", "view");
+    if (!ctx) return;
+    const prompt = String(req.body?.prompt || "").trim();
+    if (prompt.length < 4) {
+      return res.status(400).json({ error: "يرجى كتابة وصف واضح للمتطلب التقني أو الميزة المقترحة." });
+    }
+    const sourceFiles = listSafeWorkspaceFiles(__dirname);
+    const routes = listRegisteredApiRoutes();
+    const plan = buildTechnicalArchitecturePlan({
+      prompt,
+      projectStats: {
+        sourceFilesCount: sourceFiles.length,
+        apiRoutesCount: routes.length,
+        dbCollectionsCount: Object.keys(db).length,
+        activeUsersCount: db.users.filter((u) => !u.isArchived && u.status === "active").length,
+      },
+    });
+    res.json({ actions: ctx.actions, plan });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحليل المتطلب الهندسي." });
+  }
+});
+
+// --- MODULE 3 & 4: ISOLATED STAGING SANDBOX, APPROVAL & ROLLBACK ---
+
+app.get("/api/dev-center/proposals", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "staging_sandbox", "view");
+    if (!ctx) return;
+    const proposals = (db.devCenterProposals || []).filter((p) => p.organizationId === ctx.orgId);
+    res.json({ actions: ctx.actions, proposals });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل مقترحات بيئة الاختبار." });
+  }
+});
+
+app.post("/api/dev-center/proposals", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "staging_sandbox", "propose");
+    if (!ctx) return;
+    const { title, targetArea, targetFilePath, description, proposedPayload } = req.body || {};
+    if (!title || !proposedPayload) {
+      return res.status(400).json({ error: "عنوان المقترح ومحتوى التعديل المعزول إلزاميان." });
+    }
+    const now = new Date().toISOString();
+    const count = (db.devCenterProposals || []).length;
+    const proposal: DevCenterProposal = {
+      id: `dcp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      code: `DEV-${String(count + 101)}`,
+      organizationId: ctx.orgId,
+      title: String(title).trim(),
+      targetArea: targetArea || "ui_enhancement",
+      targetFilePath: targetFilePath ? String(targetFilePath).trim() : null,
+      description: String(description || "").trim() || "مقترح تطوير معزول للمعاينة والاختبار",
+      proposedPayload:
+        typeof proposedPayload === "string"
+          ? proposedPayload
+          : JSON.stringify(proposedPayload, null, 2),
+      baselineSnapshot: JSON.stringify({ orgId: ctx.orgId, capturedAt: now }),
+      status: "draft",
+      sandboxPassed: false,
+      sandboxReport: null,
+      sandboxTestedAt: null,
+      createdByUserId: ctx.user.id,
+      createdByName: ctx.user.name,
+      createdByRole: ctx.user.role,
+      createdAt: now,
+      updatedAt: now,
+    };
+    if (!Array.isArray(db.devCenterProposals)) db.devCenterProposals = [];
+    db.devCenterProposals.unshift(proposal);
+    appendDevCenterAudit(ctx.orgConfig, {
+      moduleId: "staging_sandbox",
+      moduleTitle: "بيئة الاختبار المعزولة ومعاينة التعديلات",
+      action: "proposal_created",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `إنشاء مسودة معزولة (${proposal.code}): ${proposal.title}`,
+    });
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", "/api/dev-center/proposals");
+    res.status(201).json({ message: `تم حفظ المقترح (${proposal.code}) في البيئة المعزولة بنجاح.`, proposal });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل إنشاء مقترح بيئة الاختبار." });
+  }
+});
+
+app.post("/api/dev-center/proposals/:id/test-sandbox", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "staging_sandbox", "test");
+    if (!ctx) return;
+    const proposal = (db.devCenterProposals || []).find(
+      (p) => p.id === req.params.id && p.organizationId === ctx.orgId
+    );
+    if (!proposal) return res.status(404).json({ error: "المقترح غير موجود." });
+
+    const validation = validateProposalInSandbox(proposal.proposedPayload, proposal.targetFilePath);
+    const now = new Date().toISOString();
+    proposal.sandboxPassed = validation.passed;
+    proposal.sandboxReport = validation.report;
+    proposal.sandboxTestedAt = now;
+    proposal.updatedAt = now;
+    if (validation.passed && proposal.status === "draft") {
+      proposal.status = "sandbox_tested";
+    }
+
+    appendDevCenterAudit(ctx.orgConfig, {
+      moduleId: "staging_sandbox",
+      moduleTitle: "بيئة الاختبار المعزولة ومعاينة التعديلات",
+      action: "sandbox_tested",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `اختبار معزول للمقترح (${proposal.code}): ${validation.passed ? "نجاح" : "فشل"} — ${validation.report}`,
+    });
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", `/api/dev-center/proposals/${proposal.id}/test-sandbox`);
+    res.json({
+      message: validation.passed
+        ? "نجح الاختبار في البيئة المعزولة وأصبح المقترح جاهزاً لطلب موافقة المالك."
+        : "رُصدت ملاحظات في فحص البيئة المعزولة.",
+      proposal,
+      checks: validation.checks,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل اختبار البيئة المعزولة." });
+  }
+});
+
+app.post("/api/dev-center/proposals/:id/request-approval", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "staging_sandbox", "request_approval");
+    if (!ctx) return;
+    const proposal = (db.devCenterProposals || []).find(
+      (p) => p.id === req.params.id && p.organizationId === ctx.orgId
+    );
+    if (!proposal) return res.status(404).json({ error: "المقترح غير موجود." });
+    if (!proposal.sandboxPassed) {
+      return res.status(400).json({
+        error: "يجب اجتياز فحص البيئة المعزولة بنجاح قبل رفع طلب موافقة المالك.",
+      });
+    }
+    const now = new Date().toISOString();
+    proposal.status = "pending_owner_approval";
+    proposal.approvalRequestedAt = now;
+    proposal.updatedAt = now;
+
+    appendDevCenterAudit(ctx.orgConfig, {
+      moduleId: "release_governance",
+      moduleTitle: "بوابة موافقة المالك والنشر والتراجع",
+      action: "approval_requested",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `رفع طلب موافقة المالك لنشر المقترح (${proposal.code}): ${proposal.title}`,
+    });
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", `/api/dev-center/proposals/${proposal.id}/request-approval`);
+    res.json({
+      message: "تم رفع طلب الموافقة إلى مركز المالك بنجاح. لن يُنشر التحديث إلا بعد اعتماد المالك.",
+      proposal,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل رفع طلب موافقة المالك." });
+  }
+});
+
+app.get("/api/dev-center/releases", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "release_governance", "view");
+    if (!ctx) return;
+    const proposals = (db.devCenterProposals || []).filter((p) => p.organizationId === ctx.orgId);
+    const releases = (db.devCenterReleases || []).filter((r) => r.organizationId === ctx.orgId);
+    res.json({
+      actions: ctx.actions,
+      isOwner: ctx.isOwner,
+      pendingApprovals: proposals.filter((p) => p.status === "pending_owner_approval"),
+      proposals,
+      releases,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل سجل الإصدارات والموافقات." });
+  }
+});
+
+app.post("/api/owner/dev-center/proposals/:id/approve", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "اعتماد ونشر التحديثات النهائي مخصص للمالك فقط." });
+    }
+    const proposal = (db.devCenterProposals || []).find((p) => p.id === req.params.id);
+    if (!proposal) return res.status(404).json({ error: "المقترح غير موجود." });
+    if (!proposal.sandboxPassed) {
+      return res.status(400).json({ error: "لا يمكن نشر مقترح لم يجتز فحص البيئة المعزولة." });
+    }
+
+    const orgConfig = getOrCreateDevCenterOrgConfig(db, proposal.organizationId);
+    const now = new Date().toISOString();
+    const prevReleases = (db.devCenterReleases || []).filter((r) => r.organizationId === proposal.organizationId);
+    prevReleases.forEach((r) => {
+      if (r.status === "active") r.status = "superseded";
+    });
+
+    const version = `v1.${prevReleases.length + 1}.0`;
+    const snapshotJson = JSON.stringify({
+      capturedAt: now,
+      organizationId: proposal.organizationId,
+      devCenterModules: orgConfig.modules,
+      addonsConfig: db.addonsConfigs?.[proposal.organizationId] || null,
+    });
+
+    const release: DevCenterReleaseSnapshot = {
+      id: `dcr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      version,
+      organizationId: proposal.organizationId,
+      proposalId: proposal.id,
+      proposalCode: proposal.code,
+      title: proposal.title,
+      publishedByUserId: auth.owner.id,
+      publishedByName: auth.owner.name,
+      publishedAt: now,
+      status: "active",
+      configBackupJson: snapshotJson,
+      checksumSha256: computeSha256Short(snapshotJson),
+    };
+
+    proposal.status = "approved_published";
+    proposal.reviewedByUserId = auth.owner.id;
+    proposal.reviewedByName = auth.owner.name;
+    proposal.reviewedAt = now;
+    proposal.reviewNote = String(req.body?.note || "").trim() || "تمت المراجعة والاعتماد الرسمي من المالك";
+    proposal.releaseVersion = version;
+    proposal.updatedAt = now;
+
+    if (!Array.isArray(db.devCenterReleases)) db.devCenterReleases = [];
+    db.devCenterReleases.unshift(release);
+
+    appendDevCenterAudit(orgConfig, {
+      moduleId: "release_governance",
+      moduleTitle: "بوابة موافقة المالك والنشر والتراجع",
+      action: "release_published",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `اعتماد ونشر الإصدار ${version} للمقترح (${proposal.code}: ${proposal.title}) مع حفظ لقطة تراجع (${release.checksumSha256}).`,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dev_center", "settings"], "POST", `/api/owner/dev-center/proposals/${proposal.id}/approve`);
+    res.json({
+      message: `تم اعتماد ونشر الإصدار ${version} على الرابط الأساسي مع حفظ نسخة تراجع آلية.`,
+      proposal,
+      release,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل اعتماد ونشر المقترح." });
+  }
+});
+
+app.post("/api/owner/dev-center/proposals/:id/reject", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "رفض طلبات النشر مخصص للمالك فقط." });
+    }
+    const proposal = (db.devCenterProposals || []).find((p) => p.id === req.params.id);
+    if (!proposal) return res.status(404).json({ error: "المقترح غير موجود." });
+    const note = String(req.body?.note || "").trim() || "مرفوض من المالك بعد المراجعة";
+    const now = new Date().toISOString();
+
+    proposal.status = "rejected";
+    proposal.reviewedByUserId = auth.owner.id;
+    proposal.reviewedByName = auth.owner.name;
+    proposal.reviewedAt = now;
+    proposal.reviewNote = note;
+    proposal.updatedAt = now;
+
+    const orgConfig = getOrCreateDevCenterOrgConfig(db, proposal.organizationId);
+    appendDevCenterAudit(orgConfig, {
+      moduleId: "release_governance",
+      moduleTitle: "بوابة موافقة المالك والنشر والتراجع",
+      action: "release_rejected",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `رفض المقترح (${proposal.code}): ${note}`,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", `/api/owner/dev-center/proposals/${proposal.id}/reject`);
+    res.json({ message: "تم توثيق رفض المقترح بنجاح.", proposal });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل رفض المقترح." });
+  }
+});
+
+app.post("/api/owner/dev-center/releases/:id/rollback", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "التراجع عن التحديثات مخصص للمالك فقط." });
+    }
+    const release = (db.devCenterReleases || []).find((r) => r.id === req.params.id);
+    if (!release) return res.status(404).json({ error: "سجل الإصدار غير موجود." });
+
+    const reason = String(req.body?.reason || "").trim() || "تراجع احترازي من مركز المالك";
+    const now = new Date().toISOString();
+
+    try {
+      const parsedSnap = JSON.parse(release.configBackupJson);
+      if (parsedSnap?.devCenterModules) {
+        const orgConfig = getOrCreateDevCenterOrgConfig(db, release.organizationId);
+        orgConfig.modules = ensureDevCenterOrgConfig(
+          { ...orgConfig, modules: parsedSnap.devCenterModules },
+          release.organizationId
+        ).modules;
+      }
+      if (parsedSnap?.addonsConfig) {
+        if (!db.addonsConfigs) db.addonsConfigs = {};
+        db.addonsConfigs[release.organizationId] = ensureOrgAddonsConfig(
+          parsedSnap.addonsConfig,
+          release.organizationId
+        );
+      }
+    } catch {
+      // keep existing config if snapshot was legacy
+    }
+
+    release.status = "rolled_back";
+    release.rolledBackAt = now;
+    release.rolledBackByName = auth.owner.name;
+    release.rollbackReason = reason;
+
+    const linkedProposal = (db.devCenterProposals || []).find((p) => p.id === release.proposalId);
+    if (linkedProposal) {
+      linkedProposal.status = "rolled_back";
+      linkedProposal.updatedAt = now;
+    }
+
+    const orgConfig = getOrCreateDevCenterOrgConfig(db, release.organizationId);
+    appendDevCenterAudit(orgConfig, {
+      moduleId: "release_governance",
+      moduleTitle: "بوابة موافقة المالك والنشر والتراجع",
+      action: "release_rolled_back",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `التراجع الفوري عن الإصدار ${release.version} (${release.proposalCode}) — السبب: ${reason}`,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dev_center", "addons", "settings"], "POST", `/api/owner/dev-center/releases/${release.id}/rollback`);
+    res.json({
+      message: `تم التراجع عن الإصدار ${release.version} واستعادة الحالة السابقة بنجاح.`,
+      release,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تنفيذ التراجع عن التحديث." });
+  }
+});
+
+// --- MODULE 5: REAL COMPATIBILITY & BUILD QA RUNNER ---
+
+app.get("/api/dev-center/qa", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "compatibility_qa", "view");
+    if (!ctx) return;
+    const runs = (db.devCenterQaRuns || [])
+      .filter((r) => r.organizationId === ctx.orgId)
+      .slice(0, 25);
+    res.json({ actions: ctx.actions, runs });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل سجل اختبارات التوافق." });
+  }
+});
+
+app.post("/api/dev-center/qa/run", async (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "compatibility_qa", "test");
+    if (!ctx) return;
+    const suiteInput = String(req.body?.suite || "full_compatibility");
+    const suite: DevCenterQaRun["suite"] =
+      suiteInput === "typecheck" || suiteInput === "db_integrity" || suiteInput === "api_health"
+        ? suiteInput
+        : "full_compatibility";
+
+    const routes = listRegisteredApiRoutes();
+    const outcome = await runLiveCompatibilityQa({
+      projectRoot: __dirname,
+      suite,
+      db: db as any,
+      registeredRoutesCount: routes.length,
+    });
+
+    const run: DevCenterQaRun = {
+      id: `qa-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      organizationId: ctx.orgId,
+      suite,
+      passed: outcome.passed,
+      score: outcome.score,
+      durationMs: outcome.durationMs,
+      checks: outcome.checks,
+      triggeredByUserId: ctx.user.id,
+      triggeredByName: ctx.user.name,
+      at: new Date().toISOString(),
+    };
+
+    const freshDb = loadDB();
+    if (!Array.isArray(freshDb.devCenterQaRuns)) freshDb.devCenterQaRuns = [];
+    freshDb.devCenterQaRuns.unshift(run);
+    freshDb.devCenterQaRuns = freshDb.devCenterQaRuns.slice(0, 50);
+
+    const orgConfig = getOrCreateDevCenterOrgConfig(freshDb, ctx.orgId);
+    appendDevCenterAudit(orgConfig, {
+      moduleId: "compatibility_qa",
+      moduleTitle: "محرك اختبارات التوافق والجودة التلقائي",
+      action: "qa_run",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `تشغيل فحص التوافق (${suite}): ${run.passed ? "نجح" : "ملاحظات"} — النتيجة ${run.score}% (${run.durationMs}ms)`,
+    });
+    saveDB(freshDb);
+    emitSyncUpdate(["dev_center"], "POST", "/api/dev-center/qa/run");
+    res.json({
+      message: run.passed
+        ? `اجتاز التطبيق جميع اختبارات التوافق بنجاح (${run.score}%).`
+        : `انتهى الفحص مع وجود ملاحظات (${run.score}%).`,
+      run,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تشغيل اختبارات التوافق." });
+  }
+});
+
+// --- MODULE 6: DATABASE & BACKUP GUARDIAN ---
+
+app.get("/api/dev-center/db-health", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "db_backup_guardian", "view");
+    if (!ctx) return;
+
+    const dbPath = path.resolve(__dirname, "database.json");
+    const sizeBytes = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
+    const collections = [
+      { key: "users", label: "المستخدمون والحسابات", count: (db.users || []).length },
+      { key: "organizations", label: "الجهات والشركات", count: (db.organizations || []).length },
+      { key: "attendance", label: "سجلات الحضور والتأخير", count: (db.attendance || []).length },
+      { key: "shifts", label: "الورديات", count: (db.shifts || []).length },
+      { key: "incidents", label: "البلاغات والحوادث", count: (db.incidents || []).length },
+      { key: "maintenanceTickets", label: "طلبات الصيانة", count: (db.maintenanceTickets || []).length },
+      { key: "securityDrills", label: "الفرضيات الأمنية AI", count: (db.securityDrills || []).length },
+      { key: "addonCustodyItems", label: "العهد المسجلة", count: (db.addonCustodyItems || []).length },
+      { key: "addonSignatureRequests", label: "التواقيع الإلكترونية", count: (db.addonSignatureRequests || []).length },
+      { key: "devCenterProposals", label: "مقترحات مركز الهندسة", count: (db.devCenterProposals || []).length },
+      { key: "devCenterReleases", label: "إصدارات ولقطات التراجع", count: (db.devCenterReleases || []).length },
+    ];
+
+    if (!fs.existsSync(BACKUPS_DIR)) {
+      fs.mkdirSync(BACKUPS_DIR, { recursive: true, mode: 0o700 });
+    }
+    const backupFiles = fs
+      .readdirSync(BACKUPS_DIR)
+      .filter((f) => f.endsWith(".json") && !f.startsWith("."))
+      .map((fileName) => {
+        const full = path.join(BACKUPS_DIR, fileName);
+        const stat = fs.statSync(full);
+        return {
+          fileName,
+          sizeKb: Math.round((stat.size / 1024) * 10) / 10,
+          createdAt: stat.mtime.toISOString(),
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 25);
+
+    res.json({
+      actions: ctx.actions,
+      isOwner: ctx.isOwner,
+      dbSizeKb: Math.round((sizeBytes / 1024) * 10) / 10,
+      collections,
+      backups: backupFiles,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر قراءة حالة قاعدة البيانات والنسخ الاحتياطي." });
+  }
+});
+
+app.post("/api/owner/dev-center/backups/create", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "إنشاء النسخ الاحتياطي الموثق مخصص للمالك فقط." });
+    }
+    if (!fs.existsSync(BACKUPS_DIR)) {
+      fs.mkdirSync(BACKUPS_DIR, { recursive: true, mode: 0o700 });
+    }
+    const raw = JSON.stringify(db, null, 2);
+    const checksum = computeSha256Short(raw);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const fileName = `devcenter-backup-${stamp}-${checksum.slice(0, 8)}.json`;
+    fs.writeFileSync(path.join(BACKUPS_DIR, fileName), raw, "utf8");
+
+    const orgConfig = getOrCreateDevCenterOrgConfig(db, String(req.body?.orgId || DEFAULT_ORGANIZATION_ID));
+    appendDevCenterAudit(orgConfig, {
+      moduleId: "db_backup_guardian",
+      moduleTitle: "حارس قواعد البيانات والنسخ الاحتياطي",
+      action: "backup_created",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `إنشاء نسخة احتياطية موثقة (${fileName}) ببصمة SHA-256: ${checksum}`,
+    });
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", "/api/owner/dev-center/backups/create");
+    res.status(201).json({
+      message: `تم إنشاء النسخة الاحتياطية الموثقة بنجاح (${fileName}).`,
+      fileName,
+      checksum,
+      sizeKb: Math.round((Buffer.byteLength(raw, "utf8") / 1024) * 10) / 10,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل إنشاء النسخة الاحتياطية." });
+  }
+});
+
+app.post("/api/owner/dev-center/backups/:fileName/restore", (req, res) => {
+  try {
+    const db = loadDB();
+    const auth = authenticateOwnerRequest(req, db);
+    if (!auth.ok || !auth.owner) {
+      return res.status(403).json({ error: "استعادة النسخ الاحتياطي مخصصة للمالك فقط." });
+    }
+    const safeName = path.basename(String(req.params.fileName || ""));
+    if (!safeName.endsWith(".json") || safeName.startsWith(".")) {
+      return res.status(400).json({ error: "اسم ملف النسخة الاحتياطية غير صالح." });
+    }
+    const fullPath = path.join(BACKUPS_DIR, safeName);
+    if (!fs.existsSync(fullPath)) {
+      return res.status(404).json({ error: "ملف النسخة الاحتياطية غير موجود." });
+    }
+
+    // Automatic pre-restore safety backup first
+    const preStamp = new Date().toISOString().replace(/[:.]/g, "-");
+    fs.writeFileSync(
+      path.join(BACKUPS_DIR, `pre-restore-safety-${preStamp}.json`),
+      JSON.stringify(db, null, 2),
+      "utf8"
+    );
+
+    const restoredRaw = fs.readFileSync(fullPath, "utf8");
+    const restoredDb = JSON.parse(restoredRaw) as DatabaseSchema;
+    if (!Array.isArray(restoredDb.users)) {
+      return res.status(400).json({ error: "النسخة الاحتياطية غير صالحة للاستعادة." });
+    }
+    const orgConfig = getOrCreateDevCenterOrgConfig(restoredDb, DEFAULT_ORGANIZATION_ID);
+    appendDevCenterAudit(orgConfig, {
+      moduleId: "db_backup_guardian",
+      moduleTitle: "حارس قواعد البيانات والنسخ الاحتياطي",
+      action: "backup_restored",
+      actorUserId: auth.owner.id,
+      actorName: auth.owner.name,
+      actorRole: "owner",
+      details: `استعادة قاعدة البيانات من النسخة (${safeName}) مع أخذ نسخة أمان تلقائية قبل الاستعادة.`,
+    });
+    saveDB(restoredDb);
+    emitSyncUpdate(["*"], "POST", `/api/owner/dev-center/backups/${safeName}/restore`);
+    res.json({ message: `تمت استعادة النسخة الاحتياطية (${safeName}) بنجاح بعد حفظ نسخة أمان تلقائية.` });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل استعادة النسخة الاحتياطية." });
+  }
+});
+
+// --- MODULE 7: LIVE ERROR & PERFORMANCE MONITOR ---
+
+app.get("/api/dev-center/telemetry", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "perf_error_monitor", "view");
+    if (!ctx) return;
+    res.json({
+      actions: ctx.actions,
+      telemetry: runtimeTelemetry.getSnapshot(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر قراءة بيانات الأداء والأخطاء الحية." });
+  }
+});
+
+// --- MODULE 8: SECURITY & SECRETS VAULT ---
+
+app.get("/api/dev-center/security-audit", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "security_secrets_vault", "view");
+    if (!ctx) return;
+    const audit = runSecurityAndSecretsAudit(__dirname);
+    const recentOwnerSecurityEvents = (db.ownerSecurityLogs || []).slice(0, 20);
+    res.json({
+      actions: ctx.actions,
+      audit,
+      recentOwnerSecurityEvents,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تشغيل فحص الحماية والمفاتيح." });
+  }
+});
+
+// --- MODULE 9: INTERNAL API & INTEGRATION WORKBENCH ---
+
+app.get("/api/dev-center/api-catalog", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "api_workbench", "view");
+    if (!ctx) return;
+    const routes = listRegisteredApiRoutes();
+    res.json({
+      actions: ctx.actions,
+      totalRoutes: routes.length,
+      routes,
+      costStudy: getCostAndExternalServicesStudy(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر جلب فهرس واجهات البرمجة." });
+  }
+});
+
+app.post("/api/dev-center/api-probe", async (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "api_workbench", "test");
+    if (!ctx) return;
+    const targetPath = String(req.body?.path || "").trim();
+    const allowedProbePrefixes = [
+      "/api/health",
+      "/api/settings",
+      "/api/branding",
+      "/api/sync/version",
+      "/api/addons/visible",
+      "/api/dev-center/visible",
+    ];
+    if (!allowedProbePrefixes.includes(targetPath)) {
+      return res.status(400).json({
+        error: "يُسمح بالفحص المباشر للقراءة الآمنة على المسارات المعتمدة فقط لحماية البيانات.",
+      });
+    }
+    const t0 = Date.now();
+    const port = Number(process.env.PORT) || 3000;
+    const probeRes = await fetch(`http://127.0.0.1:${port}${targetPath}`, {
+      headers: {
+        "x-user-id": ctx.user.id,
+        "x-user-role": ctx.user.role,
+        ...(req.headers["x-owner-token"] ? { "x-owner-token": String(req.headers["x-owner-token"]) } : {}),
+        ...(req.headers["authorization"] ? { authorization: String(req.headers["authorization"]) } : {}),
+      },
+    });
+    const elapsedMs = Date.now() - t0;
+    let bodyText = "";
+    try {
+      bodyText = (await probeRes.text()).slice(0, 600);
+    } catch {
+      bodyText = "";
+    }
+    res.json({
+      path: targetPath,
+      status: probeRes.status,
+      ok: probeRes.ok,
+      elapsedMs,
+      preview: bodyText,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل فحص المسار الداخلي." });
+  }
+});
+
+// --- MODULE 10: EXTENSIBLE MODULES REGISTRY ---
+
+app.get("/api/dev-center/module-registry", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "module_registry", "view");
+    if (!ctx) return;
+
+    const addonsCfg = getOrCreateOrgAddonsConfig(db, ctx.orgId);
+    const devCfg = ctx.orgConfig;
+
+    res.json({
+      actions: ctx.actions,
+      summary: {
+        devCenterCount: Object.keys(devCfg.modules).length,
+        addonsCount: Object.keys(addonsCfg.items).length,
+        dynamicModulesCount: (db.dynamicModules || []).length,
+        organizationsCount: (db.organizations || []).length,
+      },
+      devCenterModules: Object.values(devCfg.modules).sort((a, b) => a.order - b.order),
+      approvedAddons: Object.values(addonsCfg.items),
+      dynamicModules: (db.dynamicModules || []).map((m) => ({
+        id: m.id,
+        title: m.title,
+        enabled: m.enabled,
+        published: m.published !== false,
+      })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل سجل الوحدات القابلة للتوسعة." });
+  }
+});
+
+// --- MODULE 11: UNIFIED AUDIT, CHANGELOG & FEASIBILITY HUB ---
+
+app.get("/api/dev-center/audit-hub", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "audit_changelog_hub", "view");
+    if (!ctx) return;
+    res.json({
+      actions: ctx.actions,
+      auditLogs: ctx.orgConfig.auditLogs || [],
+      releases: (db.devCenterReleases || []).filter((r) => r.organizationId === ctx.orgId),
+      qaRuns: (db.devCenterQaRuns || []).filter((r) => r.organizationId === ctx.orgId).slice(0, 15),
+      costStudy: getCostAndExternalServicesStudy(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل السجل الشامل ودراسة الجدوى." });
+  }
+});
+
+// --- MODULE 12: SMART COMMAND CENTER (ARABIC INTERPRETER + OWNER GATE) ---
+
+app.get("/api/dev-center/commands", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "smart_command_center", "view");
+    if (!ctx) return;
+
+    const logs = (db.devCenterCommandLogs || [])
+      .filter((l) => l.organizationId === ctx.orgId)
+      .slice(0, 50);
+
+    res.json({
+      actions: ctx.actions,
+      logs,
+      quickPresets: [
+        { label: "فحص حالة النظام الشاملة", command: "اعرض حالة المنظومة الشاملة والأداء الحي", sensitive: false },
+        { label: "قياس الأداء والذاكرة", command: "افحص أداء الخادم واستهلاك الذاكرة وزمن الاستجابة", sensitive: false },
+        { label: "تدقيق الأمان والمفاتيح", command: "نفذ تدقيق أمان فوري وفحص تسريب المفاتيح", sensitive: false },
+        { label: "جرد الوحدات البرمجية (16)", command: "اعرض جرد الوحدات المنشورة والمخفية في مركز التطوير", sensitive: false },
+        { label: "فحص قاعدة البيانات والنسخ", command: "اعرض حالة قاعدة البيانات وعدد النسخ الاحتياطية", sensitive: false },
+        { label: "فحص الصيانة التنبؤية", command: "شغّل فحص تنبؤي سريع لمخاطر الأعطال", sensitive: false },
+        { label: "اختبار عزل أمر حساس (يتطلب موافقة المالك)", command: "نشر تعديل إعدادات الصلاحيات مباشرة على الإنتاج", sensitive: true },
+      ],
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل مركز الأوامر الذكي." });
+  }
+});
+
+app.post("/api/dev-center/commands/execute", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "smart_command_center", "view");
+    if (!ctx) return;
+
+    const commandText = String(req.body?.commandText || "").trim();
+    if (commandText.length < 2) {
+      return res.status(400).json({ error: "يرجى إدخال أمر عربي أو تقني واضح للتنفيذ." });
+    }
+
+    const analysis = analyzeAndExecuteSmartCommand(
+      commandText,
+      {
+        organizationId: ctx.orgId,
+        projectRoot: __dirname,
+        db,
+        orgConfig: ctx.orgConfig,
+        totalApiRoutes: listRegisteredApiRoutes().length,
+        backupsDir: BACKUPS_DIR,
+      },
+      { id: ctx.user.id, name: ctx.user.name, role: ctx.user.role }
+    );
+
+    let createdProposal: DevCenterProposal | null = null;
+    if (analysis.requiresOwnerProposal && analysis.proposalDraft) {
+      // Sensitive command NEVER executes directly — always isolated as a staging proposal requiring test + Owner approval
+      const now = new Date().toISOString();
+      const seq = (db.devCenterProposals || []).length + 1;
+      createdProposal = {
+        id: `dcp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        code: `DEV-CMD-${String(seq).padStart(4, "0")}`,
+        organizationId: ctx.orgId,
+        title: analysis.proposalDraft.title,
+        targetArea: analysis.proposalDraft.targetArea,
+        targetFilePath: null,
+        description: analysis.proposalDraft.description,
+        proposedPayload: analysis.proposalDraft.proposedPayload,
+        baselineSnapshot: null,
+        status: "draft",
+        sandboxPassed: false,
+        sandboxReport: "بانتظار اختبار البيئة المعزولة ثم موافقة المالك قبل أي تنفيذ.",
+        sandboxTestedAt: null,
+        createdByUserId: ctx.user.id,
+        createdByName: ctx.user.name,
+        createdByRole: ctx.user.role,
+        createdAt: now,
+        updatedAt: now,
+        approvalRequestedAt: null,
+      };
+      db.devCenterProposals = [createdProposal, ...(db.devCenterProposals || [])].slice(0, 200);
+      analysis.log.linkedProposalId = createdProposal.id;
+      analysis.log.linkedProposalCode = createdProposal.code;
+    }
+
+    db.devCenterCommandLogs = [analysis.log, ...(db.devCenterCommandLogs || [])].slice(0, 200);
+    appendDevCenterAudit(ctx.orgConfig, {
+      moduleId: "smart_command_center",
+      moduleTitle: ctx.orgConfig.modules.smart_command_center.shortTitle,
+      action: analysis.requiresOwnerProposal ? "sensitive_command_gated" : "smart_command_executed",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: analysis.requiresOwnerProposal
+        ? `تم حجب التنفيذ المباشر لأمر حساس وعزله في مقترح ${createdProposal?.code || ""}: ${commandText.slice(0, 80)}`
+        : `تنفيذ أمر فحص آمن: ${commandText.slice(0, 80)}`,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", "/api/dev-center/commands/execute");
+
+    res.json({
+      ok: true,
+      log: analysis.log,
+      requiresOwnerProposal: analysis.requiresOwnerProposal,
+      proposal: createdProposal,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحليل أو تنفيذ الأمر الذكي." });
+  }
+});
+
+// --- MODULE 13: NO-CODE BUILDER (TEST-BEFORE-PUBLISH + OWNER APPROVAL) ---
+
+app.get("/api/dev-center/nocode", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "nocode_builder", "view");
+    if (!ctx) return;
+
+    const blueprints = (db.devCenterNoCodeBlueprints || []).filter((b) => b.organizationId === ctx.orgId);
+    res.json({
+      actions: ctx.actions,
+      blueprints,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل مخططات البرمجة بدون كود." });
+  }
+});
+
+app.post("/api/dev-center/nocode", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "nocode_builder", "propose");
+    if (!ctx) return;
+
+    const { name, blueprintType, description, targetAudience, fields, steps } = req.body || {};
+    if (!name || String(name).trim().length < 3) {
+      return res.status(400).json({ error: "يرجى إدخال اسم واضح للمخطط (3 أحرف على الأقل)." });
+    }
+
+    const now = new Date().toISOString();
+    const seq = (db.devCenterNoCodeBlueprints || []).length + 1;
+    const normalizedFields = Array.isArray(fields)
+      ? fields.slice(0, 30).map((f: any, idx: number) => ({
+          id: String(f?.id || `fld-${Date.now()}-${idx}`),
+          key: String(f?.key || `field_${idx + 1}`).trim(),
+          label: String(f?.label || `حقل ${idx + 1}`).trim(),
+          type: (["text", "number", "select", "date", "boolean", "textarea"].includes(f?.type)
+            ? f.type
+            : "text") as "text" | "number" | "select" | "date" | "boolean" | "textarea",
+          required: Boolean(f?.required),
+          options: Array.isArray(f?.options) ? f.options.map((o: any) => String(o).trim()).filter(Boolean) : undefined,
+        }))
+      : [];
+
+    const normalizedSteps = Array.isArray(steps)
+      ? steps.slice(0, 20).map((s: any, idx: number) => ({
+          id: String(s?.id || `stp-${Date.now()}-${idx}`),
+          stepType: (["trigger", "condition", "action", "notification"].includes(s?.stepType)
+            ? s.stepType
+            : "action") as "trigger" | "condition" | "action" | "notification",
+          title: String(s?.title || `خطوة ${idx + 1}`).trim(),
+          detail: String(s?.detail || "").trim(),
+        }))
+      : [];
+
+    const blueprint: DevCenterNoCodeBlueprint = {
+      id: `ncb-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      code: `NC-${String(seq).padStart(4, "0")}`,
+      organizationId: ctx.orgId,
+      name: String(name).trim(),
+      blueprintType: (["smart_form", "workflow_rule", "kpi_widget", "approval_flow"].includes(blueprintType)
+        ? blueprintType
+        : "smart_form") as DevCenterNoCodeBlueprint["blueprintType"],
+      description: String(description || "مخطط عملي مصمم عبر البرمجة بدون كود").trim(),
+      targetAudience: (["managers", "employees", "both"].includes(targetAudience)
+        ? targetAudience
+        : "managers") as DevCenterNoCodeBlueprint["targetAudience"],
+      fields: normalizedFields,
+      steps: normalizedSteps,
+      testPassed: false,
+      testReport: null,
+      testedAt: null,
+      status: "draft",
+      linkedProposalId: null,
+      linkedProposalCode: null,
+      createdByUserId: ctx.user.id,
+      createdByName: ctx.user.name,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.devCenterNoCodeBlueprints = [blueprint, ...(db.devCenterNoCodeBlueprints || [])].slice(0, 150);
+    appendDevCenterAudit(ctx.orgConfig, {
+      moduleId: "nocode_builder",
+      moduleTitle: ctx.orgConfig.modules.nocode_builder.shortTitle,
+      action: "nocode_blueprint_saved",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `حفظ مخطط بدون كود جديد (${blueprint.code}): ${blueprint.name}`,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", "/api/dev-center/nocode");
+    res.status(201).json({ ok: true, blueprint });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل حفظ مخطط البرمجة بدون كود." });
+  }
+});
+
+app.post("/api/dev-center/nocode/:id/test", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "nocode_builder", "test");
+    if (!ctx) return;
+
+    const bp = (db.devCenterNoCodeBlueprints || []).find(
+      (b) => b.id === req.params.id && b.organizationId === ctx.orgId
+    );
+    if (!bp) return res.status(404).json({ error: "المخطط المطلوب غير موجود." });
+
+    const validation = validateNoCodeBlueprint(bp);
+    const now = new Date().toISOString();
+    bp.testPassed = validation.passed;
+    bp.testReport = validation.report;
+    bp.testedAt = now;
+    bp.updatedAt = now;
+    bp.status = validation.passed ? "tested" : "draft";
+
+    appendDevCenterAudit(ctx.orgConfig, {
+      moduleId: "nocode_builder",
+      moduleTitle: ctx.orgConfig.modules.nocode_builder.shortTitle,
+      action: "nocode_blueprint_tested",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `اختبار مخطط بدون كود (${bp.code}): ${validation.passed ? "نجح" : "فشل"}`,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", `/api/dev-center/nocode/${bp.id}/test`);
+    res.json({ ok: true, blueprint: bp, validation });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل اختبار مخطط البرمجة بدون كود." });
+  }
+});
+
+app.post("/api/dev-center/nocode/:id/submit-approval", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "nocode_builder", "request_approval");
+    if (!ctx) return;
+
+    const bp = (db.devCenterNoCodeBlueprints || []).find(
+      (b) => b.id === req.params.id && b.organizationId === ctx.orgId
+    );
+    if (!bp) return res.status(404).json({ error: "المخطط المطلوب غير موجود." });
+    if (!bp.testPassed) {
+      return res.status(400).json({
+        error: "لا يمكن رفع المخطط لموافقة المالك قبل اجتياز الاختبار الآلي بنجاح.",
+      });
+    }
+
+    const now = new Date().toISOString();
+    const seq = (db.devCenterProposals || []).length + 1;
+    const proposal: DevCenterProposal = {
+      id: `dcp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      code: `DEV-NC-${String(seq).padStart(4, "0")}`,
+      organizationId: ctx.orgId,
+      title: `اعتماد مخطط بدون كود: ${bp.name} (${bp.code})`,
+      targetArea: "ui_enhancement",
+      targetFilePath: null,
+      description: `${bp.description} — الجمهور المستهدف: ${bp.targetAudience} (${bp.fields.length} حقل، ${bp.steps.length} خطوة).`,
+      proposedPayload: JSON.stringify(
+        {
+          source: "nocode_builder",
+          blueprintCode: bp.code,
+          blueprintType: bp.blueprintType,
+          targetAudience: bp.targetAudience,
+          fields: bp.fields,
+          steps: bp.steps,
+        },
+        null,
+        2
+      ),
+      baselineSnapshot: null,
+      status: "pending_owner_approval",
+      sandboxPassed: true,
+      sandboxReport: bp.testReport || "اجتاز اختبار البرمجة بدون كود بنجاح.",
+      sandboxTestedAt: bp.testedAt || now,
+      createdByUserId: ctx.user.id,
+      createdByName: ctx.user.name,
+      createdByRole: ctx.user.role,
+      createdAt: now,
+      updatedAt: now,
+      approvalRequestedAt: now,
+    };
+
+    db.devCenterProposals = [proposal, ...(db.devCenterProposals || [])].slice(0, 200);
+    bp.status = "submitted_for_approval";
+    bp.linkedProposalId = proposal.id;
+    bp.linkedProposalCode = proposal.code;
+    bp.updatedAt = now;
+
+    appendDevCenterAudit(ctx.orgConfig, {
+      moduleId: "nocode_builder",
+      moduleTitle: ctx.orgConfig.modules.nocode_builder.shortTitle,
+      action: "approval_requested",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `رفع مخطط بدون كود (${bp.code}) لموافقة المالك عبر المقترح ${proposal.code}`,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", `/api/dev-center/nocode/${bp.id}/submit-approval`);
+    res.json({ ok: true, blueprint: bp, proposal });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل رفع المخطط لطلب موافقة المالك." });
+  }
+});
+
+// --- MODULE 14: VISUAL ASSISTANT (LIVE TOPOLOGY + WCAG CONTRAST + INSPECTIONS) ---
+
+app.get("/api/dev-center/visual-assistant", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "visual_assistant", "view");
+    if (!ctx) return;
+
+    const analysis = computeVisualAssistantAnalysis(
+      db,
+      ctx.orgId,
+      ctx.orgConfig,
+      listRegisteredApiRoutes().length
+    );
+    const inspections = (db.devCenterVisualInspections || [])
+      .filter((i) => i.organizationId === ctx.orgId)
+      .slice(0, 50);
+
+    res.json({
+      actions: ctx.actions,
+      analysis,
+      inspections,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل المساعد المرئي." });
+  }
+});
+
+app.post("/api/dev-center/visual-assistant/contrast", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "visual_assistant", "view");
+    if (!ctx) return;
+
+    const fgHex = String(req.body?.fgHex || "#0b5345").trim();
+    const bgHex = String(req.body?.bgHex || "#ffffff").trim();
+    const ratio = computeContrastRatio(fgHex, bgHex);
+    res.json({
+      fgHex,
+      bgHex,
+      ratio,
+      wcagAA: ratio >= 4.5,
+      wcagAAA: ratio >= 7,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حساب نسبة التباين." });
+  }
+});
+
+app.post("/api/dev-center/visual-assistant/inspections", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "visual_assistant", "propose");
+    if (!ctx) return;
+
+    const { screenName, viewport, note, severity, contrastRatio, createProposal } = req.body || {};
+    if (!screenName || !note || String(note).trim().length < 4) {
+      return res.status(400).json({ error: "يرجى تحديد اسم الشاشة وكتابة ملاحظة الفحص المرئي." });
+    }
+
+    const now = new Date().toISOString();
+    let linkedProposal: DevCenterProposal | null = null;
+
+    if (createProposal) {
+      const seq = (db.devCenterProposals || []).length + 1;
+      linkedProposal = {
+        id: `dcp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        code: `DEV-VIS-${String(seq).padStart(4, "0")}`,
+        organizationId: ctx.orgId,
+        title: `تحسين مرئي مقترح: ${String(screenName).trim()}`,
+        targetArea: "ui_enhancement",
+        targetFilePath: null,
+        description: String(note).trim(),
+        proposedPayload: JSON.stringify(
+          {
+            source: "visual_assistant",
+            screenName: String(screenName).trim(),
+            viewport: viewport || "mobile",
+            severity: severity || "improvement",
+            contrastRatio: typeof contrastRatio === "number" ? contrastRatio : null,
+          },
+          null,
+          2
+        ),
+        baselineSnapshot: null,
+        status: "draft",
+        sandboxPassed: false,
+        sandboxReport: null,
+        sandboxTestedAt: null,
+        createdByUserId: ctx.user.id,
+        createdByName: ctx.user.name,
+        createdByRole: ctx.user.role,
+        createdAt: now,
+        updatedAt: now,
+        approvalRequestedAt: null,
+      };
+      db.devCenterProposals = [linkedProposal, ...(db.devCenterProposals || [])].slice(0, 200);
+    }
+
+    const inspection: DevCenterVisualInspection = {
+      id: `vis-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      organizationId: ctx.orgId,
+      screenName: String(screenName).trim(),
+      viewport: (["mobile", "tablet", "desktop"].includes(viewport) ? viewport : "mobile") as
+        | "mobile"
+        | "tablet"
+        | "desktop",
+      note: String(note).trim(),
+      severity: (["info", "warning", "improvement"].includes(severity) ? severity : "improvement") as
+        | "info"
+        | "warning"
+        | "improvement",
+      contrastRatio: typeof contrastRatio === "number" ? contrastRatio : null,
+      linkedProposalId: linkedProposal?.id || null,
+      linkedProposalCode: linkedProposal?.code || null,
+      createdByUserId: ctx.user.id,
+      createdByName: ctx.user.name,
+      createdAt: now,
+    };
+
+    db.devCenterVisualInspections = [inspection, ...(db.devCenterVisualInspections || [])].slice(0, 150);
+    appendDevCenterAudit(ctx.orgConfig, {
+      moduleId: "visual_assistant",
+      moduleTitle: ctx.orgConfig.modules.visual_assistant.shortTitle,
+      action: "visual_inspection_saved",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `تسجيل فحص مرئي لشاشة (${inspection.screenName})${linkedProposal ? ` مع مقترح ${linkedProposal.code}` : ""}`,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", "/api/dev-center/visual-assistant/inspections");
+    res.status(201).json({ ok: true, inspection, proposal: linkedProposal });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل حفظ ملاحظة الفحص المرئي." });
+  }
+});
+
+// --- MODULE 15: SAFE EXPERIMENT LAB (ZERO-MUTATION SIMULATION + PROMOTE) ---
+
+app.get("/api/dev-center/experiments", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "safe_experiment_lab", "view");
+    if (!ctx) return;
+
+    const experiments = (db.devCenterExperiments || []).filter((e) => e.organizationId === ctx.orgId);
+    res.json({
+      actions: ctx.actions,
+      experiments,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل بيئة التجارب الآمنة." });
+  }
+});
+
+app.post("/api/dev-center/experiments", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "safe_experiment_lab", "propose");
+    if (!ctx) return;
+
+    const { title, experimentType, description, parameters } = req.body || {};
+    if (!title || String(title).trim().length < 3) {
+      return res.status(400).json({ error: "يرجى إدخال عنوان واضح للتجربة المعزولة." });
+    }
+
+    const now = new Date().toISOString();
+    const seq = (db.devCenterExperiments || []).length + 1;
+    const experiment: DevCenterExperiment = {
+      id: `exp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      code: `EXP-${String(seq).padStart(4, "0")}`,
+      organizationId: ctx.orgId,
+      title: String(title).trim(),
+      experimentType: (["policy_simulation", "feature_rollout", "ui_variant", "sla_stress_check"].includes(
+        experimentType
+      )
+        ? experimentType
+        : "policy_simulation") as DevCenterExperiment["experimentType"],
+      description: String(description || "تجربة معزولة بالكامل في الذاكرة دون تعديل بيانات الإنتاج").trim(),
+      parameters: parameters && typeof parameters === "object" ? parameters : {},
+      status: "draft",
+      baselineMetrics: null,
+      simulatedMetrics: null,
+      riskScore: null,
+      recommendation: null,
+      linkedProposalId: null,
+      linkedProposalCode: null,
+      createdByUserId: ctx.user.id,
+      createdByName: ctx.user.name,
+      createdAt: now,
+      lastRunAt: null,
+    };
+
+    db.devCenterExperiments = [experiment, ...(db.devCenterExperiments || [])].slice(0, 150);
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", "/api/dev-center/experiments");
+    res.status(201).json({ ok: true, experiment });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل إنشاء التجربة المعزولة." });
+  }
+});
+
+app.post("/api/dev-center/experiments/:id/simulate", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "safe_experiment_lab", "test");
+    if (!ctx) return;
+
+    const exp = (db.devCenterExperiments || []).find(
+      (e) => e.id === req.params.id && e.organizationId === ctx.orgId
+    );
+    if (!exp) return res.status(404).json({ error: "التجربة غير موجودة." });
+
+    const sim = runSafeExperimentSimulation(exp, db);
+    exp.status = sim.status;
+    exp.baselineMetrics = sim.baselineMetrics;
+    exp.simulatedMetrics = sim.simulatedMetrics;
+    exp.riskScore = sim.riskScore;
+    exp.recommendation = sim.recommendation;
+    exp.lastRunAt = new Date().toISOString();
+
+    appendDevCenterAudit(ctx.orgConfig, {
+      moduleId: "safe_experiment_lab",
+      moduleTitle: ctx.orgConfig.modules.safe_experiment_lab.shortTitle,
+      action: "experiment_simulated",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `تشغيل محاكاة معزولة (${exp.code}) بدون تعديل الإنتاج — مؤشر المخاطرة ${sim.riskScore}/100`,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", `/api/dev-center/experiments/${exp.id}/simulate`);
+    res.json({ ok: true, experiment: exp });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تشغيل المحاكاة الآمنة." });
+  }
+});
+
+app.post("/api/dev-center/experiments/:id/promote", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "safe_experiment_lab", "request_approval");
+    if (!ctx) return;
+
+    const exp = (db.devCenterExperiments || []).find(
+      (e) => e.id === req.params.id && e.organizationId === ctx.orgId
+    );
+    if (!exp) return res.status(404).json({ error: "التجربة غير موجودة." });
+    if (!exp.lastRunAt) {
+      return res.status(400).json({
+        error: "يجب تشغيل المحاكاة الآمنة واختبار النتائج قبل رفع التجربة لموافقة المالك.",
+      });
+    }
+
+    const now = new Date().toISOString();
+    const seq = (db.devCenterProposals || []).length + 1;
+    const proposal: DevCenterProposal = {
+      id: `dcp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      code: `DEV-EXP-${String(seq).padStart(4, "0")}`,
+      organizationId: ctx.orgId,
+      title: `ترقية تجربة آمنة: ${exp.title} (${exp.code})`,
+      targetArea: exp.experimentType === "ui_variant" ? "ui_enhancement" : "feature_flag",
+      targetFilePath: null,
+      description: `${exp.description} — التوصية: ${exp.recommendation || ""}`,
+      proposedPayload: JSON.stringify(
+        {
+          source: "safe_experiment_lab",
+          experimentCode: exp.code,
+          experimentType: exp.experimentType,
+          parameters: exp.parameters,
+          riskScore: exp.riskScore,
+          simulatedMetrics: exp.simulatedMetrics,
+        },
+        null,
+        2
+      ),
+      baselineSnapshot: JSON.stringify(exp.baselineMetrics || {}),
+      status: "pending_owner_approval",
+      sandboxPassed: true,
+      sandboxReport: exp.recommendation || "نجحت المحاكاة المعزولة دون تعديل الإنتاج.",
+      sandboxTestedAt: exp.lastRunAt,
+      createdByUserId: ctx.user.id,
+      createdByName: ctx.user.name,
+      createdByRole: ctx.user.role,
+      createdAt: now,
+      updatedAt: now,
+      approvalRequestedAt: now,
+    };
+
+    db.devCenterProposals = [proposal, ...(db.devCenterProposals || [])].slice(0, 200);
+    exp.status = "promoted_to_approval";
+    exp.linkedProposalId = proposal.id;
+    exp.linkedProposalCode = proposal.code;
+
+    appendDevCenterAudit(ctx.orgConfig, {
+      moduleId: "safe_experiment_lab",
+      moduleTitle: ctx.orgConfig.modules.safe_experiment_lab.shortTitle,
+      action: "approval_requested",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `ترقية التجربة الآمنة (${exp.code}) إلى مقترح اعتماد المالك ${proposal.code}`,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", `/api/dev-center/experiments/${exp.id}/promote`);
+    res.json({ ok: true, experiment: exp, proposal });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل ترقية التجربة لطلب موافقة المالك." });
+  }
+});
+
+// --- MODULE 16: PREDICTIVE MAINTENANCE (LIVE HEALTH FORECASTING) ---
+
+app.get("/api/dev-center/predictive-maintenance", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "predictive_maintenance", "view");
+    if (!ctx) return;
+
+    const liveScan = runPredictiveMaintenanceAnalysis(db, ctx.orgId, BACKUPS_DIR, {
+      id: ctx.user.id,
+      name: ctx.user.name,
+    });
+    const history = (db.devCenterPredictiveScans || [])
+      .filter((s) => s.organizationId === ctx.orgId)
+      .slice(0, 25);
+
+    res.json({
+      actions: ctx.actions,
+      liveScan,
+      history,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر قراءة تحليلات الصيانة التنبؤية." });
+  }
+});
+
+app.post("/api/dev-center/predictive-maintenance/scan", (req, res) => {
+  try {
+    const db = loadDB();
+    const ctx = assertDevCenterAccess(req, res, db, "predictive_maintenance", "test");
+    if (!ctx) return;
+
+    const scan = runPredictiveMaintenanceAnalysis(db, ctx.orgId, BACKUPS_DIR, {
+      id: ctx.user.id,
+      name: ctx.user.name,
+    });
+
+    db.devCenterPredictiveScans = [scan, ...(db.devCenterPredictiveScans || [])].slice(0, 60);
+    appendDevCenterAudit(ctx.orgConfig, {
+      moduleId: "predictive_maintenance",
+      moduleTitle: ctx.orgConfig.modules.predictive_maintenance.shortTitle,
+      action: "predictive_scan_run",
+      actorUserId: ctx.user.id,
+      actorName: ctx.user.name,
+      actorRole: ctx.user.role,
+      details: `تشغيل فحص الصيانة التنبؤية — مؤشر الصحة ${scan.healthScore}/100 (${scan.alerts.length} تنبيهات)`,
+    });
+
+    saveDB(db);
+    emitSyncUpdate(["dev_center"], "POST", "/api/dev-center/predictive-maintenance/scan");
+    res.json({ ok: true, scan });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تشغيل فحص الصيانة التنبؤية." });
+  }
+});
+
+// =========================================================================
+// RASEEN MASTER DATA CENTER — STRICTLY OWNER-EXCLUSIVE (12 SECTIONS)
+// =========================================================================
+
+function requireMasterDataCenterOwner(
+  req: express.Request,
+  res: express.Response,
+  db: DatabaseSchema,
+  section: MasterDataCenterState["auditLogs"][number]["section"]
+): { owner: User; state: MasterDataCenterState } | null {
+  const state = ensureMasterDataCenterState(db.masterDataCenter, MASTER_DATA_DIRS);
+  db.masterDataCenter = state;
+  const auth = authenticateOwnerRequest(req, db);
+  if (!auth.ok || !auth.owner) {
+    const callerId = String(req.headers["x-user-id"] || "unknown");
+    const callerUser = db.users.find((u) => u.id === callerId);
+    appendMasterDataAudit(state, {
+      operation: "unauthorized_blocked",
+      section,
+      organizationId: "all",
+      actorUserId: callerUser?.id || callerId,
+      actorName: callerUser?.name || "مستخدم غير مصرح",
+      actorRole: callerUser?.role || "guest",
+      ownerApproved: false,
+      summary: `تم صد محاولة وصول غير مصرح بها إلى مركز البيانات والتحكم المركزي (${req.method} ${req.path}).`,
+    });
+    saveDB(db);
+    res.status(403).json({
+      error: "مركز البيانات والتحكم المركزي مخصص لحساب المالك فقط ولا يمكن لأي مستخدم آخر الوصول إليه.",
+      ownerExclusive: true,
+    });
+    return null;
+  }
+  return { owner: auth.owner, state };
+}
+
+// 1-12 Unified Overview for Owner Master Data Center
+app.get("/api/owner/data-center/overview", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "databases");
+    if (!guard) return;
+    const { state } = guard;
+    ensureMultiTenantState(db);
+    ensureMasterDataDirs(MASTER_DATA_DIRS);
+
+    const filterOrgId = String(req.query.orgId || "all").trim();
+    const databaseOverview = buildCentralDatabaseOverview(db, DEFAULT_ORGANIZATION_ID, filterOrgId);
+    const mediaOverview = scanAllMediaAndDocuments(db, MASTER_DATA_DIRS, DEFAULT_ORGANIZATION_ID);
+    const storageAndCapacity = computeStorageAndCapacityMetrics(db, MASTER_DATA_DIRS, state.policy);
+    const vaultReplicas = listIndependentVaultReplicas(MASTER_DATA_DIRS);
+    const syncSnapshot = masterSyncTracker.getSnapshot({
+      wsClients: syncWsClients.size,
+      sseClients: syncSseClients.size + radarSseClients.size,
+      chatClients: activeChatWss ? activeChatWss.clients.size : 0,
+      currentVersion: currentSyncVersion,
+    });
+
+    res.json({
+      ownerExclusive: true,
+      organizations: (db.organizations || []).map((o) => ({
+        id: o.id,
+        name: o.name,
+        slug: o.slug,
+        status: o.status || "active",
+      })),
+      policy: state.policy,
+      autoBackupConfig: {
+        ...getDefaultAutoBackupConfig(),
+        ...(db.autoBackupConfig || {}),
+      },
+      databaseOverview,
+      mediaOverview,
+      backups: (db.databaseBackups || []).slice(0, 60),
+      vaultReplicas,
+      restoreTests: (state.restoreTests || []).slice(0, 40),
+      archives: (state.archives || []).slice(0, 60),
+      storageAndCapacity,
+      integrityRuns: (state.integrityRuns || []).slice(0, 20),
+      syncSnapshot,
+      auditLogs: (state.auditLogs || []).slice(0, 120),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل مركز البيانات والتحكم المركزي." });
+  }
+});
+
+// Section 1: Isolated Organization or Full Database JSON Export
+app.get("/api/owner/data-center/export-org", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "databases");
+    if (!guard) return;
+    const { owner, state } = guard;
+    const orgId = String(req.query.orgId || "all").trim();
+
+    const filterByOrg = (arr: any[]) =>
+      orgId === "all"
+        ? arr
+        : arr.filter((item) => (item?.organizationId || item?.orgId || DEFAULT_ORGANIZATION_ID) === orgId);
+
+    const exported = {
+      exportedAt: new Date().toISOString(),
+      exportedBy: owner.name,
+      organizationId: orgId,
+      tenantIsolated: orgId !== "all",
+      users: filterByOrg(db.users || []).map((u) => ({ ...u, passwordHash: "[PROTECTED]" })),
+      organizations: orgId === "all" ? db.organizations || [] : (db.organizations || []).filter((o) => o.id === orgId),
+      attendance: filterByOrg(db.attendance || []),
+      incidents: filterByOrg(db.incidents || []),
+      maintenanceTickets: filterByOrg(db.maintenanceTickets || []),
+      securityDrills: filterByOrg(db.securityDrills || []),
+      addonCustodyItems: filterByOrg(db.addonCustodyItems || []),
+      addonSignatureRequests: filterByOrg(db.addonSignatureRequests || []),
+    };
+
+    appendMasterDataAudit(state, {
+      operation: "save",
+      section: "databases",
+      organizationId: orgId,
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `تصدير نسخة بيانات منظمة (${orgId === "all" ? "كامل المنظومة" : `الجهة ${orgId}`}).`,
+    });
+    saveDB(db);
+
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="raseen-data-${orgId.replace(/[^a-zA-Z0-9_-]/g, "")}-${Date.now()}.json"`
+    );
+    res.send(JSON.stringify(exported, null, 2));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تصدير البيانات." });
+  }
+});
+
+// Section 2: Register/Upload Managed File into Master Vault Media + Owner-Approved Delete
+app.post("/api/owner/data-center/media/register", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "media_storage");
+    if (!guard) return;
+    const { owner, state } = guard;
+    ensureMasterDataDirs(MASTER_DATA_DIRS);
+
+    const { fileName, contentBase64, textContent, organizationId } = req.body || {};
+    const safeFileName = path.basename(String(fileName || "").trim()).replace(/[^a-zA-Z0-9._\u0600-\u06FF-]/g, "_");
+    if (!safeFileName || safeFileName.length < 2) {
+      return res.status(400).json({ error: "يرجى إدخال اسم ملف صالح مع الامتداد." });
+    }
+
+    const storedName = `${Date.now()}-${safeFileName}`;
+    const fullPath = path.resolve(MASTER_MEDIA_DIR, storedName);
+    if (contentBase64 && typeof contentBase64 === "string") {
+      const cleaned = contentBase64.includes(",") ? contentBase64.split(",").pop() || "" : contentBase64;
+      const buf = Buffer.from(cleaned, "base64");
+      if (buf.length > 15 * 1024 * 1024) {
+        return res.status(400).json({ error: "الحد الأقصى للرفع المباشر في هذا الطلب 15 ميجابايت." });
+      }
+      fs.writeFileSync(fullPath, buf, { mode: 0o600 });
+    } else {
+      const txt = String(textContent || `مستند محفوظ عبر مركز البيانات المركزي بواسطة ${owner.name}`);
+      fs.writeFileSync(fullPath, txt, { encoding: "utf8", mode: 0o600 });
+    }
+
+    const stat = fs.statSync(fullPath);
+    appendMasterDataAudit(state, {
+      operation: "media_uploaded",
+      section: "media_storage",
+      organizationId: String(organizationId || DEFAULT_ORGANIZATION_ID),
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `حفظ ملف جديد في خزينة الوسائط المركزية: ${storedName} (${Math.max(1, Math.round(stat.size / 1024))} KB)`,
+    });
+    saveDB(db);
+    res.status(201).json({ ok: true, fileName: storedName, sizeBytes: stat.size });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حفظ الملف في خزينة الوسائط." });
+  }
+});
+
+app.delete("/api/owner/data-center/media", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "media_storage");
+    if (!guard) return;
+    const { owner, state } = guard;
+
+    const { source, relativePath, ownerConfirmed } = req.body || {};
+    if (ownerConfirmed !== true) {
+      return res.status(400).json({ error: "حذف الملفات إجراء حساس يتطلب موافقة وتأكيد المالك الصريح." });
+    }
+
+    const dirMap: Record<string, string> = {
+      master_vault: MASTER_MEDIA_DIR,
+      dynamic_uploads: DYNAMIC_UPLOADS_DIR,
+      chat_uploads: CHAT_UPLOADS_DIR,
+    };
+    const baseDir = dirMap[String(source || "")];
+    if (!baseDir || !relativePath) {
+      return res.status(400).json({ error: "مسار الملف المطلوب حذفه غير مدعوم." });
+    }
+
+    const resolvedTarget = path.resolve(baseDir, String(relativePath));
+    if (!resolvedTarget.startsWith(baseDir + path.sep) || !fs.existsSync(resolvedTarget)) {
+      return res.status(404).json({ error: "الملف غير موجود أو المسار غير مصرح به." });
+    }
+
+    fs.unlinkSync(resolvedTarget);
+    appendMasterDataAudit(state, {
+      operation: "media_deleted",
+      section: "media_storage",
+      organizationId: "all",
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `حذف ملف بموافقة المالك الصريحة: ${source}/${relativePath}`,
+    });
+    saveDB(db);
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر حذف الملف." });
+  }
+});
+
+// Section 3: Auto-Backup Policy + Independent Vault Creation & Download
+app.put("/api/owner/data-center/auto-backup/policy", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "auto_backup");
+    if (!guard) return;
+    const { owner, state } = guard;
+
+    const {
+      enabled,
+      intervalHours,
+      retentionCount,
+      independentVaultEnabled,
+      encryptVaultCopies,
+    } = req.body || {};
+
+    const autoCfg: AutoBackupConfig = {
+      ...getDefaultAutoBackupConfig(),
+      ...(db.autoBackupConfig || {}),
+    };
+    if (typeof enabled === "boolean") autoCfg.enabled = enabled;
+    if (typeof intervalHours === "number") {
+      autoCfg.intervalHours = Math.max(1, Math.min(168, Math.round(intervalHours)));
+    }
+    if (typeof retentionCount === "number") {
+      autoCfg.retentionCount = Math.max(7, Math.min(365, Math.round(retentionCount)));
+    }
+    db.autoBackupConfig = autoCfg;
+
+    if (typeof independentVaultEnabled === "boolean") {
+      state.policy.independentVaultEnabled = independentVaultEnabled;
+    }
+    if (typeof encryptVaultCopies === "boolean") {
+      state.policy.encryptVaultCopies = encryptVaultCopies;
+    }
+    // Hard invariant: never allow auto-delete when storage is full
+    state.policy.autoDeleteOnFull = false;
+    state.policy.updatedAt = new Date().toISOString();
+    state.policy.updatedBy = owner.name;
+
+    appendMasterDataAudit(state, {
+      operation: "policy_updated",
+      section: "auto_backup",
+      organizationId: "all",
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `تحديث سياسة النسخ الاحتياطي التلقائي (كل ${autoCfg.intervalHours} ساعة · الخزينة المستقلة: ${state.policy.independentVaultEnabled ? "مفعلة" : "معطلة"} · منع الحذف التلقائي: مقفل).`,
+    });
+    saveDB(db);
+    res.json({ ok: true, autoBackupConfig: autoCfg, policy: state.policy });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث سياسة النسخ الاحتياطي." });
+  }
+});
+
+app.post("/api/owner/data-center/backups/create", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "auto_backup");
+    if (!guard) return;
+    const { owner, state } = guard;
+
+    const label = String(req.body?.label || `نسخة مركز البيانات الشاملة (${new Date().toISOString().slice(0, 10)})`).trim();
+    const note = String(req.body?.note || "تم الإنشاء من مركز البيانات والتحكم المركزي مع نسخة مستقلة مشفرة").trim();
+
+    const backup = createServerBackupSnapshot(db, {
+      label,
+      note,
+      triggerType: "manual",
+      actor: owner,
+    });
+
+    let vaultReplica = null;
+    if (state.policy.independentVaultEnabled) {
+      const payloadJson = fs.readFileSync(path.resolve(BACKUPS_DIR, backup.fileName), "utf8");
+      vaultReplica = writeIndependentVaultReplica(
+        MASTER_DATA_DIRS,
+        backup.fileName,
+        payloadJson,
+        state.policy.encryptVaultCopies
+      );
+    }
+
+    appendMasterDataAudit(state, {
+      operation: vaultReplica ? "offsite_replica_created" : "backup_created",
+      section: "auto_backup",
+      organizationId: "all",
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `إنشاء نسخة احتياطية [${backup.code}]${vaultReplica ? ` + نسخة مستقلة مشفرة (${vaultReplica.vaultFileName})` : ""}.`,
+    });
+    saveDB(db);
+    emitSyncUpdate(["backups", "settings"], "POST", "/api/owner/data-center/backups/create");
+    res.status(201).json({ ok: true, backup, vaultReplica });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إنشاء النسخة الاحتياطية." });
+  }
+});
+
+app.get("/api/owner/data-center/backups/:fileName/download", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "auto_backup");
+    if (!guard) return;
+
+    const safeName = path.basename(String(req.params.fileName || ""));
+    const inPrimary = path.resolve(BACKUPS_DIR, safeName);
+    const inVault = path.resolve(OFFSITE_VAULT_DIR, safeName);
+    const targetPath = fs.existsSync(inVault) ? inVault : fs.existsSync(inPrimary) ? inPrimary : null;
+    if (!targetPath) {
+      return res.status(404).json({ error: "ملف النسخة الاحتياطية غير موجود." });
+    }
+
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+    res.send(fs.readFileSync(targetPath, "utf8"));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل النسخة الاحتياطية." });
+  }
+});
+
+// Section 4: Periodic Restore Dry-Run Test + Owner-Confirmed Live Restore
+app.post("/api/owner/data-center/backups/:id/test-restore", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "restore_center");
+    if (!guard) return;
+    const { owner, state } = guard;
+
+    const backup = (db.databaseBackups || []).find((b) => b.id === req.params.id || b.fileName === req.params.id);
+    if (!backup) return res.status(404).json({ error: "النسخة الاحتياطية المطلوبة غير موجودة." });
+
+    const testResult = runBackupRestoreDryRunTest({
+      dirs: MASTER_DATA_DIRS,
+      backupId: backup.id,
+      backupCode: backup.code,
+      fileName: backup.fileName,
+      expectedChecksum: backup.checksumSha256,
+      actor: { id: owner.id, name: owner.name },
+    });
+
+    state.restoreTests = [testResult, ...(state.restoreTests || [])].slice(0, 60);
+    state.policy.lastPeriodicRestoreTestAt = testResult.testedAt;
+    appendMasterDataAudit(state, {
+      operation: "restore_tested",
+      section: "restore_center",
+      organizationId: "all",
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `اختبار استعادة دوري للنسخة [${backup.code}]: ${testResult.passed ? "ناجح 100%" : "يحتاج مراجعة"} (${testResult.recordsVerified} سجل).`,
+    });
+    saveDB(db);
+    res.json({ ok: true, testResult });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل تشغيل اختبار الاستعادة." });
+  }
+});
+
+app.post("/api/owner/data-center/backups/:id/restore", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "restore_center");
+    if (!guard) return;
+    const { owner, state } = guard;
+
+    const { ownerConfirmed, confirmCode } = req.body || {};
+    const backup = (db.databaseBackups || []).find((b) => b.id === req.params.id);
+    if (!backup) return res.status(404).json({ error: "النسخة الاحتياطية غير موجودة." });
+
+    if (ownerConfirmed !== true || String(confirmCode || "").trim() !== backup.code) {
+      return res.status(400).json({
+        error: `تتطلب الاستعادة الفورية موافقة المالك الصريحة وإدخال رمز النسخة (${backup.code}) للتأكيد.`,
+      });
+    }
+
+    const dryRun = runBackupRestoreDryRunTest({
+      dirs: MASTER_DATA_DIRS,
+      backupId: backup.id,
+      backupCode: backup.code,
+      fileName: backup.fileName,
+      expectedChecksum: backup.checksumSha256,
+      actor: { id: owner.id, name: owner.name },
+    });
+    if (!dryRun.passed) {
+      return res.status(400).json({ error: `تم إيقاف الاستعادة لحماية البيانات: ${dryRun.summary}` });
+    }
+
+    // Automatic pre-restore safety snapshot before touching live DB
+    const safetyBkp = createServerBackupSnapshot(db, {
+      label: `لقطة أمان تلقائية قبل استعادة ${backup.code}`,
+      note: "حماية تلقائية لضمان عدم فقدان أي سجل أثناء الاستعادة",
+      triggerType: "auto_pre_restore",
+      actor: owner,
+    });
+    const prevMasterState = state;
+    const prevBackups = db.databaseBackups || [];
+
+    const restoredRaw = fs.readFileSync(path.resolve(BACKUPS_DIR, path.basename(backup.fileName)), "utf8");
+    const restoredDb = JSON.parse(restoredRaw) as DatabaseSchema;
+
+    // Preserve safety backup list and master data center audit continuity
+    restoredDb.databaseBackups = prevBackups;
+    restoredDb.masterDataCenter = prevMasterState;
+    appendMasterDataAudit(restoredDb.masterDataCenter, {
+      operation: "restore_executed",
+      section: "restore_center",
+      organizationId: "all",
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `استعادة بيانات المنظومة من النسخة [${backup.code}] بموافقة المالك (بعد إنشاء لقطة أمان [${safetyBkp.code}]).`,
+    });
+
+    saveDB(restoredDb);
+    emitSyncUpdate(["*"], "POST", `/api/owner/data-center/backups/${backup.id}/restore`);
+    res.json({ ok: true, restoredFrom: backup.code, safetyBackupCode: safetyBkp.code });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشلت عملية استعادة البيانات." });
+  }
+});
+
+// Section 5: Long-Term Immutable Electronic Archive
+app.post("/api/owner/data-center/archives", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "long_term_archive");
+    if (!guard) return;
+    const { owner, state } = guard;
+    ensureMultiTenantState(db);
+
+    const { title, organizationId, scope, retentionYears } = req.body || {};
+    if (!title || String(title).trim().length < 3) {
+      return res.status(400).json({ error: "يرجى إدخال عنوان واضح للحزمة الأرشيفية." });
+    }
+
+    const orgId = String(organizationId || "all").trim();
+    const orgObj = orgId === "all" ? null : (db.organizations || []).find((o) => o.id === orgId);
+    const orgName = orgObj ? orgObj.name : "كامل منظومة رَصِين";
+
+    const validScope = ["full_org", "attendance", "incidents_drills", "custody_signatures", "custom"].includes(scope)
+      ? scope
+      : "full_org";
+
+    const pkg = createLongTermArchivePackage({
+      db,
+      dirs: MASTER_DATA_DIRS,
+      organizationId: orgId,
+      organizationName: orgName,
+      defaultOrgId: DEFAULT_ORGANIZATION_ID,
+      title: String(title).trim(),
+      scope: validScope,
+      retentionYears: Number(retentionYears) || 7,
+      encrypt: state.policy.encryptVaultCopies,
+      seqNumber: (state.archives || []).length + 1,
+      actor: { id: owner.id, name: owner.name },
+    });
+
+    state.archives = [pkg, ...(state.archives || [])].slice(0, 200);
+    appendMasterDataAudit(state, {
+      operation: "archive_sealed",
+      section: "long_term_archive",
+      organizationId: orgId,
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `ختم حزمة أرشيف طويل الأمد [${pkg.code}] (${orgName}) · ${pkg.recordCount} سجل · احتفاظ ${pkg.retentionYears} سنوات.`,
+    });
+    saveDB(db);
+    res.status(201).json({ ok: true, archive: pkg });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر إنشاء حزمة الأرشيف طويل الأمد." });
+  }
+});
+
+app.post("/api/owner/data-center/archives/:id/verify", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "long_term_archive");
+    if (!guard) return;
+    const { owner, state } = guard;
+
+    const arc = (state.archives || []).find((a) => a.id === req.params.id);
+    if (!arc) return res.status(404).json({ error: "الحزمة الأرشيفية غير موجودة." });
+
+    const check = verifyLongTermArchiveIntegrity(arc, MASTER_DATA_DIRS);
+    arc.lastVerifiedAt = new Date().toISOString();
+    arc.lastVerifiedOk = check.ok;
+
+    appendMasterDataAudit(state, {
+      operation: "archive_verified",
+      section: "long_term_archive",
+      organizationId: arc.organizationId,
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `التحقق من سلامة الأرشيف [${arc.code}]: ${check.ok ? "سليم ومطابق" : "تحذير"}.`,
+    });
+    saveDB(db);
+    res.json({ ok: true, archive: arc, verification: check });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر التحقق من سلامة الأرشيف." });
+  }
+});
+
+app.get("/api/owner/data-center/archives/:id/download", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "long_term_archive");
+    if (!guard) return;
+    const { state } = guard;
+
+    const arc = (state.archives || []).find((a) => a.id === req.params.id);
+    if (!arc) return res.status(404).json({ error: "الحزمة الأرشيفية غير موجودة." });
+
+    const fullPath = path.resolve(LONG_TERM_ARCHIVE_DIR, path.basename(arc.fileName));
+    if (!fs.existsSync(fullPath)) return res.status(404).json({ error: "ملف الحزمة الأرشيفية غير موجود." });
+
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${arc.fileName}"`);
+    res.send(fs.readFileSync(fullPath, "utf8"));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحميل الحزمة الأرشيفية." });
+  }
+});
+
+// Section 7: Deep Database Integrity Scanner
+app.post("/api/owner/data-center/integrity/run", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "db_integrity");
+    if (!guard) return;
+    const { owner, state } = guard;
+
+    const run = runDeepDatabaseIntegrityCheck(db, MASTER_DATA_DIRS, state, {
+      id: owner.id,
+      name: owner.name,
+    });
+    state.integrityRuns = [run, ...(state.integrityRuns || [])].slice(0, 40);
+    appendMasterDataAudit(state, {
+      operation: "integrity_checked",
+      section: "db_integrity",
+      organizationId: "all",
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `فحص سلامة قواعد البيانات المركزية: اجتاز ${run.passedChecks}/${run.totalChecks} معايير (${run.score}%).`,
+    });
+    saveDB(db);
+    res.json({ ok: true, run });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تنفيذ فحص سلامة قواعد البيانات." });
+  }
+});
+
+// Section 8: Global Cross-System Search & Retrieval
+app.get("/api/owner/data-center/search", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "global_search");
+    if (!guard) return;
+    const { state } = guard;
+
+    const result = searchMasterDataCenter({
+      db,
+      state,
+      query: String(req.query.q || ""),
+      organizationId: String(req.query.orgId || "all"),
+      category: String(req.query.category || "all"),
+      defaultOrgId: DEFAULT_ORGANIZATION_ID,
+    });
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر البحث في البيانات المركزية." });
+  }
+});
+
+// Section 9: Owner-Wide Live App Sync Broadcast
+app.post("/api/owner/data-center/sync/broadcast", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "sync_monitor");
+    if (!guard) return;
+    const { owner, state } = guard;
+
+    const resources = Array.isArray(req.body?.resources) && req.body.resources.length > 0
+      ? req.body.resources.map((r: any) => String(r))
+      : ["*", "settings", "attendance", "organizations"];
+
+    emitSyncUpdate(resources, "OWNER_SYNC", "/api/owner/data-center/sync/broadcast");
+    appendMasterDataAudit(state, {
+      operation: "sync_broadcast",
+      section: "sync_monitor",
+      organizationId: "all",
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `بث مزامنة فورية لجميع تطبيقات رَصِين المتصلة (${resources.join("، ")}).`,
+    });
+    saveDB(db);
+
+    res.json({
+      ok: true,
+      syncSnapshot: masterSyncTracker.getSnapshot({
+        wsClients: syncWsClients.size,
+        sseClients: syncSseClients.size + radarSseClients.size,
+        chatClients: activeChatWss ? activeChatWss.clients.size : 0,
+        currentVersion: currentSyncVersion,
+      }),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر بث المزامنة الفورية." });
+  }
+});
+
+// Section 11: Real AES-256-GCM Self-Test & Owner-Confirmed Key Rotation
+app.post("/api/owner/data-center/encryption/self-test", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "encryption_security");
+    if (!guard) return;
+    const { owner, state } = guard;
+
+    const result = runAes256SelfTest(MASTER_DATA_DIRS);
+    appendMasterDataAudit(state, {
+      operation: "encryption_verified",
+      section: "encryption_security",
+      organizationId: "all",
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `${result.detail} (البصمة: ${result.fingerprint})`,
+    });
+    saveDB(db);
+    res.json({ ok: true, result });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "فشل اختبار التشفير." });
+  }
+});
+
+app.post("/api/owner/data-center/encryption/rotate-key", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "encryption_security");
+    if (!guard) return;
+    const { owner, state } = guard;
+
+    if (req.body?.ownerConfirmed !== true) {
+      return res.status(400).json({ error: "تدوير مفتاح التشفير الرئيسي يتطلب موافقة وتأكيد المالك الصريح." });
+    }
+
+    const rotated = rotateMasterEncryptionKey(MASTER_DATA_DIRS);
+    state.policy.keyVersion = (state.policy.keyVersion || 1) + 1;
+    state.policy.keyFingerprint = rotated.fingerprint;
+    state.policy.keyRotatedAt = rotated.rotatedAt;
+    state.policy.updatedAt = rotated.rotatedAt;
+    state.policy.updatedBy = owner.name;
+
+    appendMasterDataAudit(state, {
+      operation: "key_rotated",
+      section: "encryption_security",
+      organizationId: "all",
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `تدوير مفتاح التشفير AES-256-GCM إلى الإصدار v${state.policy.keyVersion} بموافقة المالك (بصمة: ${rotated.fingerprint}).`,
+    });
+    saveDB(db);
+    res.json({ ok: true, policy: state.policy });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تدوير مفتاح التشفير." });
+  }
+});
+
+// Section 12: Capacity Planning & Scaling Policy (autoDeleteOnFull ALWAYS locked false)
+app.put("/api/owner/data-center/capacity", (req, res) => {
+  try {
+    const db = loadDB();
+    const guard = requireMasterDataCenterOwner(req, res, db, "capacity_scaling");
+    if (!guard) return;
+    const { owner, state } = guard;
+
+    const { storageQuotaGb, warningThresholdPercent, periodicRestoreTestDays, strictTenantIsolation } = req.body || {};
+    if (typeof storageQuotaGb === "number") {
+      state.policy.storageQuotaGb = Math.max(5, Math.min(100_000, Math.round(storageQuotaGb)));
+    }
+    if (typeof warningThresholdPercent === "number") {
+      state.policy.warningThresholdPercent = Math.max(50, Math.min(95, Math.round(warningThresholdPercent)));
+    }
+    if (typeof periodicRestoreTestDays === "number") {
+      state.policy.periodicRestoreTestDays = Math.max(1, Math.min(90, Math.round(periodicRestoreTestDays)));
+    }
+    if (typeof strictTenantIsolation === "boolean") {
+      state.policy.strictTenantIsolation = strictTenantIsolation;
+    }
+    // Hard-locked invariant: NEVER auto-delete data when storage fills up
+    state.policy.autoDeleteOnFull = false;
+    state.policy.updatedAt = new Date().toISOString();
+    state.policy.updatedBy = owner.name;
+
+    appendMasterDataAudit(state, {
+      operation: "capacity_updated",
+      section: "capacity_scaling",
+      organizationId: "all",
+      actorUserId: owner.id,
+      actorName: owner.name,
+      actorRole: "owner",
+      ownerApproved: true,
+      summary: `تحديث إعدادات السعة والتوسع: الحد التنبيهي ${state.policy.storageQuotaGb} GB (${state.policy.warningThresholdPercent}%) · الحذف التلقائي معطّل نهائياً.`,
+    });
+    saveDB(db);
+    res.json({
+      ok: true,
+      policy: state.policy,
+      storageAndCapacity: computeStorageAndCapacityMetrics(db, MASTER_DATA_DIRS, state.policy),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "تعذر تحديث إعدادات السعة والتوسع." });
+  }
 });
 
 // Active runtime handles for clean shutdown without lingering port bindings

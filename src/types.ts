@@ -51,6 +51,7 @@ export interface AuthUser {
   organizationStatus?: "active" | "suspended";
   isMaintenanceOfficer?: boolean;
   maintenanceOnlyAccess?: boolean;
+  requiresOwnerPasswordReset?: boolean;
 }
 
 export type ShiftType = "morning" | "evening" | "night" | "custom" | "off";
@@ -126,24 +127,112 @@ export interface InspectionTour {
   updatedAt?: string;
 }
 
+export type AttendanceRecordStatus =
+  | "present"
+  | "late"
+  | "left"
+  | "absent"
+  | "provisional_absent"
+  | "excused";
+
+export type AttendanceExemptionType =
+  | "leave"
+  | "permission"
+  | "assignment"
+  | "rest_day"
+  | "manager_override";
+
+export interface AttendanceCorrectionEntry {
+  id: string;
+  at: string;
+  actorUserId: string;
+  actorName: string;
+  actorRole: string;
+  previousStatus: AttendanceRecordStatus;
+  newStatus: AttendanceRecordStatus;
+  previousDelayMinutes: number;
+  newDelayMinutes: number;
+  exemptionType?: AttendanceExemptionType | null;
+  reason: string;
+}
+
 export interface AttendanceRecord {
   id: string;
   userId: string;
   userName: string;
   employeeId: string;
   shiftId: string | null;
+  shiftName?: string | null;
+  organizationId?: string;
   date: string;
   checkInTime: string | null;
   checkInCoords: { lat: number; lng: number } | null;
   checkOutTime: string | null;
   checkOutCoords: { lat: number; lng: number } | null;
-  status: "present" | "late" | "left" | "absent";
+  status: AttendanceRecordStatus;
+  arrivalStatus?: "present" | "late";
   scheduledStart?: string;
   scheduledEnd?: string;
   delayMinutes?: number;
+  gracePeriodAppliedMinutes?: number;
   isOffDayAttendance?: boolean;
+  isProvisionalAbsence?: boolean;
+  exemptionType?: AttendanceExemptionType | null;
+  exemptionRefId?: string | null;
+  exemptionReason?: string | null;
+  reviewStatus?: "auto" | "pending_review" | "reviewed_confirmed" | "corrected";
+  reviewedByUserId?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  reviewNote?: string | null;
+  correctionHistory?: AttendanceCorrectionEntry[];
   verificationMethod?: "camera_auto" | "manual";
   notes?: string;
+}
+
+export interface AttendancePolicyConfig {
+  organizationId: string;
+  enabled: boolean;
+  /** Default 10 minutes from each shift start time — editable by Owner */
+  gracePeriodMinutes: number;
+  /** Apply grace period dynamically to all shift schedules according to each shift start time */
+  applyToAllShifts: boolean;
+  /** Automatically mark provisional absence if employee never clocks in during entire shift */
+  autoProvisionalAbsenceEnabled: boolean;
+  /** Never mark employee absent if they registered check-in, even if late */
+  neverAbsentIfCheckedIn: boolean;
+  /** Automatically exclude approved leaves */
+  exemptApprovedLeaves: boolean;
+  /** Automatically exclude approved leave permissions */
+  exemptApprovedPermissions: boolean;
+  /** Automatically exclude approved official assignments/missions */
+  exemptApprovedAssignments: boolean;
+  /** Whether unconfirmed provisional absence deducts in monthly evaluation (default false until manager confirms, or configurable) */
+  countProvisionalAbsenceInEvaluation: boolean;
+  /** Points deducted per late day in Monthly Evaluation (default 3) */
+  lateDeductionPoints: number;
+  /** Points deducted per confirmed absence day in Monthly Evaluation (default 10) */
+  absenceDeductionPoints: number;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface AttendanceExemptionRecord {
+  id: string;
+  organizationId: string;
+  userId: string;
+  userName: string;
+  employeeId: string;
+  type: "leave" | "permission" | "assignment";
+  title: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  status: "approved" | "revoked";
+  notes?: string;
+  approvedByUserId: string;
+  approvedByName: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface PasswordResetRequest {
@@ -478,6 +567,10 @@ export interface MonthlyEvaluation {
   achievementsCount: number;
   absenceDays: number;
   lateDays: number;
+  totalDelayMinutes?: number;
+  provisionalAbsenceDays?: number;
+  excusedDays?: number;
+  gracePeriodMinutesUsed?: number;
   notes?: string;
   reviewedBy?: string;
   updatedAt: string;
@@ -1963,6 +2056,11 @@ export interface OwnerSecurityLogRecord {
     | "owner_initialized"
     | "owner_login"
     | "owner_login_failed"
+    | "owner_recovery_code_issued"
+    | "owner_recovery_code_revoked"
+    | "owner_recovery_login"
+    | "owner_recovery_login_failed"
+    | "owner_password_recovered"
     | "unauthorized_owner_api_attempt"
     | "owner_profile_updated"
     | "owner_password_rotated"
@@ -1987,6 +2085,19 @@ export interface OwnerSecurityLogRecord {
   time: string;
   timestamp: string;
   severity: "info" | "success" | "warning" | "critical";
+}
+
+export interface OwnerRecoveryCodeStatusSummary {
+  hasRecord: boolean;
+  id?: string | null;
+  status: "none" | "active" | "used" | "expired" | "invalidated";
+  createdAt?: string | null;
+  expiresAt?: string | null;
+  usedAt?: string | null;
+  invalidatedAt?: string | null;
+  invalidatedReason?: string | null;
+  remainingMinutes?: number;
+  codeHint?: string | null;
 }
 
 export type OwnerActivitySourceCategory =
@@ -2669,6 +2780,7 @@ export interface EmployeePrivateMessagesResponse {
 
 export type OrganizationCategory = "government" | "company" | "authority" | "institution";
 export type OrganizationStatus = "active" | "suspended";
+export type OrganizationOperationMode = "unified" | "standalone" | "both";
 export type OrganizationSubscriptionPlan = "trial" | "standard" | "enterprise" | "government" | "custom";
 export type OrganizationSubscriptionStatus = "active" | "expiring_soon" | "expired" | "suspended";
 export type OrganizationTargetApps = "both" | "manager" | "employee";
@@ -2717,6 +2829,7 @@ export interface OrganizationSubscriptionConfig {
 export interface OrganizationConfigPayload {
   identity: OrganizationIdentityConfig;
   loginDesign: OrganizationLoginDesignConfig;
+  welcomeScreen?: UltimateWelcomeScreenConfig;
   managerDesign: AppDesignConfig;
   employeeDesign: AppDesignConfig;
   sectionRules: OrganizationSectionRule[];
@@ -2763,6 +2876,15 @@ export interface OrganizationLiveStats {
   daysRemaining: number | null;
 }
 
+export interface OrganizationStudioMeta {
+  sectionDesignOverridesDraft: Record<string, UltimateSectionOverride>;
+  sectionDesignOverridesPublished: Record<string, UltimateSectionOverride>;
+  mediaAssets: StudioMediaAsset[];
+  savedVersions: UltimateDesignVersionSnapshot[];
+  auditLogs: UltimateStudioAuditRecord[];
+  aiProposals: UltimateStudioAiProposal[];
+}
+
 export interface OrganizationRecord {
   id: string;
   code: string;
@@ -2771,12 +2893,14 @@ export interface OrganizationRecord {
   englishName?: string;
   category: OrganizationCategory;
   status: OrganizationStatus;
+  operationMode?: OrganizationOperationMode;
   isDefaultRaseen?: boolean;
   contactName?: string;
   contactPhone?: string;
   contactEmail?: string;
   subscription: OrganizationSubscriptionConfig;
   configState: OrganizationConfigState;
+  studioMeta?: OrganizationStudioMeta;
   lastActivityAt?: string | null;
   lastActivitySummary?: string | null;
   createdAt: string;
@@ -2793,11 +2917,29 @@ export interface PublicOrganizationInfo {
   englishName?: string;
   category: OrganizationCategory;
   status: OrganizationStatus;
+  operationMode: OrganizationOperationMode;
   isDefaultRaseen?: boolean;
   identity: OrganizationIdentityConfig;
   loginDesign: OrganizationLoginDesignConfig;
+  welcomeScreen?: UltimateWelcomeScreenConfig;
   publishedVersion: number;
   lastPublishedAt?: string | null;
+}
+
+export interface PublicUnifiedOrgItem {
+  id: string;
+  code: string;
+  slug: string;
+  name: string;
+  englishName?: string;
+  category: OrganizationCategory;
+  operationMode: OrganizationOperationMode;
+  isDefaultRaseen?: boolean;
+  logoDataUrl: string | null;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  loginWelcomeTitle: string;
 }
 
 export interface OrganizationActivityEvent {
@@ -3124,5 +3266,1209 @@ export interface MaintenanceSummaryPayload {
   }>;
 }
 
+// =============================================================
+// RASEEN ULTIMATE DESIGN STUDIO — Owner-Only Design & Local AI
+// =============================================================
+export type StudioMediaCategory =
+  | "logo"
+  | "background"
+  | "welcome"
+  | "hero"
+  | "section_icon"
+  | "illustration"
+  | "document";
 
+export interface StudioMediaAsset {
+  id: string;
+  name: string;
+  category: StudioMediaCategory;
+  dataUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+  uploadedBy: string;
+}
+
+export type WelcomeAnimationPreset = "fade" | "slide_up" | "zoom_glow" | "pulse_shield";
+
+export interface UltimateWelcomeScreenConfig {
+  enabled: boolean;
+  durationSeconds: number;
+  animationPreset: WelcomeAnimationPreset;
+  logoDataUrl: string | null;
+  backgroundImageUrl: string | null;
+  overlayOpacity: number;
+  primaryColor: string;
+  accentColor: string;
+  title: string;
+  subtitle: string;
+  personalMessage: string;
+  employeeGreeting: string;
+  managerGreeting: string;
+  ownerGreeting: string;
+  showSkipButton: boolean;
+  updatedAt: string;
+}
+
+export interface OwnerCenterThemeConfig {
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  canvasBgLight: string;
+  canvasBgDark: string;
+  fontFamily: AppDesignFontFamily;
+  fontScale: "compact" | "normal" | "large";
+  buttonRadius: AppDesignButtonRadius;
+  cardStyle: "elevated" | "flat" | "bordered" | "glass";
+  layoutDensity: "comfortable" | "compact";
+  customHeaderTitle: string;
+  customHeaderSubtitle: string;
+  customLogoDataUrl: string | null;
+  bannerImageUrl: string | null;
+  updatedAt: string;
+}
+
+export interface UltimateSubSectionItem {
+  id: string;
+  title: string;
+  description: string;
+  targetRole: "both" | "employee" | "manager";
+  enabled: boolean;
+}
+
+export interface UltimateSectionAttachment {
+  id: string;
+  name: string;
+  kind: "pdf" | "image" | "video";
+  dataUrl: string;
+  sizeBytes?: number;
+}
+
+export interface UltimateSectionOverride {
+  sectionKey: string;
+  accentColor?: string;
+  bannerImageUrl?: string | null;
+  customDescription?: string;
+  badgeText?: string;
+  hidden?: boolean;
+  priorityOrder?: number;
+  linkNotifications?: boolean;
+  linkApprovals?: boolean;
+  linkReports?: boolean;
+  allowedUserIds?: string[];
+  subSections?: UltimateSubSectionItem[];
+  attachments?: UltimateSectionAttachment[];
+}
+
+export interface UltimateStudioSnapshotPayload {
+  managerDesign: AppDesignConfig;
+  employeeDesign: AppDesignConfig;
+  ownerInterfaceDesign: OwnerCenterThemeConfig;
+  welcomeScreen: UltimateWelcomeScreenConfig;
+  identity?: OrganizationIdentityConfig;
+  loginDesign?: OrganizationLoginDesignConfig;
+  sectionDesignOverrides: Record<string, UltimateSectionOverride>;
+}
+
+export interface UltimateDesignVersionSnapshot {
+  id: string;
+  versionCode: string;
+  label: string;
+  note: string;
+  source: "manual" | "ai_assistant" | "pre_publish_backup" | "template";
+  createdAt: string;
+  createdBy: string;
+  snapshot: UltimateStudioSnapshotPayload;
+}
+
+export interface UltimateStudioAuditRecord {
+  id: string;
+  action:
+    | "draft_saved"
+    | "published"
+    | "version_saved"
+    | "version_restored"
+    | "media_uploaded"
+    | "media_deleted"
+    | "section_updated"
+    | "ai_proposed"
+    | "ai_applied_draft"
+    | "ai_published"
+    | "ai_rejected";
+  actorName: string;
+  details: string;
+  timestamp: string;
+}
+
+export interface UltimateStudioAiProposedChange {
+  id: string;
+  category: "colors" | "layout" | "welcome" | "section_create" | "section_order" | "icons" | "typography";
+  targetLabel: string;
+  title: string;
+  beforeValue: string;
+  afterValue: string;
+}
+
+export interface UltimateStudioAiProposedSection {
+  title: string;
+  description: string;
+  icon: DynamicModuleIcon;
+  accentColor: string;
+  targetApps: "both" | "employee" | "manager";
+  placement: DynamicSidebarPlacement;
+  enableNotifications: boolean;
+  enableApprovals: boolean;
+  enableReports: boolean;
+  fields: Array<{
+    key: string;
+    label: string;
+    type: DynamicFieldType;
+    required: boolean;
+    placeholder?: string;
+    options?: string[];
+  }>;
+  subSections: UltimateSubSectionItem[];
+}
+
+export interface UltimateStudioAiProposal {
+  id: string;
+  prompt: string;
+  createdAt: string;
+  engineLabel: string;
+  summaryAr: string;
+  targetApps: Array<"employee" | "manager" | "owner">;
+  changes: UltimateStudioAiProposedChange[];
+  employeeDesignPatch?: Partial<AppDesignConfig>;
+  managerDesignPatch?: Partial<AppDesignConfig>;
+  ownerThemePatch?: Partial<OwnerCenterThemeConfig>;
+  welcomeScreenPatch?: Partial<UltimateWelcomeScreenConfig>;
+  proposedNewSection?: UltimateStudioAiProposedSection | null;
+  status: "pending" | "applied_draft" | "published" | "rejected";
+}
+
+export interface UltimateStudioState {
+  organizationId?: string;
+  organizationName?: string;
+  organizationSlug?: string;
+  operationMode?: OrganizationOperationMode;
+  ownerInterfaceDesignDraft: OwnerCenterThemeConfig;
+  ownerInterfaceDesignPublished: OwnerCenterThemeConfig;
+  welcomeScreenDraft: UltimateWelcomeScreenConfig;
+  welcomeScreenPublished: UltimateWelcomeScreenConfig;
+  sectionDesignOverridesDraft: Record<string, UltimateSectionOverride>;
+  sectionDesignOverridesPublished: Record<string, UltimateSectionOverride>;
+  mediaAssets: StudioMediaAsset[];
+  savedVersions: UltimateDesignVersionSnapshot[];
+  auditLogs: UltimateStudioAuditRecord[];
+  aiProposals: UltimateStudioAiProposal[];
+  publishedVersionNumber: number;
+  lastPublishedAt: string | null;
+  lastPublishedBy: string | null;
+  hasUnpublishedChanges: boolean;
+}
+
+export interface UltimateStudioRuntimePayload {
+  organizationId?: string;
+  organizationSlug?: string;
+  organizationName?: string;
+  operationMode?: OrganizationOperationMode;
+  versionNumber: number;
+  lastPublishedAt: string | null;
+  welcomeScreen: UltimateWelcomeScreenConfig;
+  loginDesign?: OrganizationLoginDesignConfig | null;
+  identity?: OrganizationIdentityConfig | null;
+  sectionDesignOverrides: Record<string, UltimateSectionOverride>;
+  ownerInterfaceDesign?: OwnerCenterThemeConfig | null;
+}
+
+// ============================================================================
+// RASEEN AI — SECURITY DRILLS CENTER & PERFORMANCE ANALYZER TYPES
+// ============================================================================
+
+export type DrillScenarioType =
+  | "fire_evacuation"
+  | "intrusion_response"
+  | "medical_emergency"
+  | "power_outage"
+  | "gate_lockdown"
+  | "vip_protection"
+  | "general_readiness";
+
+export type DrillStatus = "draft" | "active" | "completed" | "archived";
+
+export type DrillReviewStatus = "pending_review" | "approved" | "adjusted";
+
+export type DrillDimensionKey =
+  | "response_speed"
+  | "discipline"
+  | "communication"
+  | "instruction_execution";
+
+export type DrillReadinessTier =
+  | "excellent"
+  | "very_good"
+  | "good"
+  | "needs_development"
+  | "urgent_training";
+
+export interface DrillInstructionStep {
+  id: string;
+  title: string;
+  mandatory: boolean;
+  expectedSeconds?: number;
+}
+
+export interface DrillParticipantEvidence {
+  userId: string;
+  userName: string;
+  employeeCode: string;
+  jobTitle?: string;
+  department?: string;
+  attended: boolean;
+  responseTimeSeconds: number;
+  completedStepIds: string[];
+  disciplineScoreInput: number;
+  communicationScoreInput: number;
+  documentedNotes: string;
+  selfCheckInAt?: string | null;
+  selfReportNote?: string;
+  recordedAt: string;
+  recordedBy: string;
+}
+
+export interface DrillAiDimensionBreakdown {
+  key: DrillDimensionKey;
+  label: string;
+  score: number;
+  weight: number;
+  weightedContribution: number;
+  status: "strong" | "good" | "needs_improvement" | "critical";
+  evidence: string;
+}
+
+export interface DrillAiTrainingRecommendation {
+  id: string;
+  dimension: DrillDimensionKey;
+  dimensionLabel: string;
+  priority: "high" | "medium" | "low";
+  title: string;
+  actionPlan: string;
+  evidenceBasis: string;
+  suggestedDurationHours: number;
+}
+
+export interface DrillPerformanceComparison {
+  previousDrillId: string | null;
+  previousDrillTitle: string | null;
+  previousDrillDate: string | null;
+  previousScore: number | null;
+  delta: number | null;
+  trend: "improved" | "stable" | "declined" | "first_assessment";
+  previousCount: number;
+  personalAverageBefore: number | null;
+}
+
+export interface DrillParticipantAiAnalysis {
+  id: string;
+  drillId: string;
+  drillCode: string;
+  drillTitle: string;
+  drillDate: string;
+  scenarioType: DrillScenarioType;
+  userId: string;
+  userName: string;
+  employeeCode: string;
+  jobTitle?: string;
+  totalScore: number;
+  effectiveScore: number;
+  readinessTier: DrillReadinessTier;
+  readinessLabelAr: string;
+  dimensions: DrillAiDimensionBreakdown[];
+  strengths: string[];
+  weaknesses: string[];
+  recommendations: DrillAiTrainingRecommendation[];
+  comparison: DrillPerformanceComparison;
+  executiveSummaryAr: string;
+  governanceNotice: string;
+  noAutomatedPenalties: true;
+  reviewStatus: DrillReviewStatus;
+  reviewedByUserId?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  managerReviewNotes?: string;
+  managerAdjustedScore?: number | null;
+  analyzedAt: string;
+  engineVersion: string;
+}
+
+export interface DrillExecutiveSummary {
+  analyzedCount: number;
+  attendedCount: number;
+  averageScore: number;
+  readinessTier: DrillReadinessTier;
+  readinessLabelAr: string;
+  averageResponseSeconds: number;
+  dimensionAverages: Record<DrillDimensionKey, number>;
+  topPerformers: Array<{ userId: string; userName: string; score: number }>;
+  focusAreas: Array<{ key: DrillDimensionKey; label: string; averageScore: number }>;
+  executiveBriefAr: string;
+  pendingReviewCount: number;
+  approvedCount: number;
+  generatedAt: string;
+}
+
+export interface SecurityDrillRecord {
+  id: string;
+  organizationId: string;
+  code: string;
+  title: string;
+  scenarioType: DrillScenarioType;
+  location: string;
+  scheduledDate: string;
+  startedAt?: string | null;
+  targetResponseSeconds: number;
+  description: string;
+  instructions: DrillInstructionStep[];
+  status: DrillStatus;
+  createdByUserId: string;
+  createdByName: string;
+  createdAt: string;
+  completedAt?: string | null;
+  updatedAt: string;
+  participants: DrillParticipantEvidence[];
+  aiAnalyses: DrillParticipantAiAnalysis[];
+  aiSummary?: DrillExecutiveSummary | null;
+}
+
+export interface DrillsAiSystemConfig {
+  organizationId: string;
+  enabled: boolean;
+  autoAnalyzeOnComplete: boolean;
+  requireManagerApprovalBeforeEmployeeView: boolean;
+  allowEmployeeSelfCheckIn: boolean;
+  weights: {
+    responseSpeed: number;
+    discipline: number;
+    communication: number;
+    instructionExecution: number;
+  };
+  thresholds: {
+    excellentMin: number;
+    veryGoodMin: number;
+    goodMin: number;
+    needsDevelopmentMin: number;
+  };
+  governanceLockNoPenalties: true;
+  customTrainingNotes?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface DrillScenarioTemplate {
+  id: string;
+  scenarioType: DrillScenarioType;
+  labelAr: string;
+  title: string;
+  description: string;
+  defaultLocation: string;
+  targetResponseSeconds: number;
+  instructions: Array<{ title: string; mandatory: boolean; expectedSeconds: number }>;
+}
+
+export interface EmployeeDrillProfileSummary {
+  userId: string;
+  userName: string;
+  employeeCode: string;
+  jobTitle?: string;
+  department?: string;
+  totalDrills: number;
+  approvedDrills: number;
+  averageScore: number;
+  latestScore: number | null;
+  bestScore: number | null;
+  lowestScore: number | null;
+  averageResponseSeconds: number;
+  overallTrend: "improved" | "stable" | "declined" | "first_assessment";
+  deltaFromPrevious: number | null;
+  readinessTier: DrillReadinessTier;
+  readinessLabelAr: string;
+  dimensionAverages: Record<DrillDimensionKey, number>;
+  topStrengths: string[];
+  recurringWeaknesses: string[];
+  activeRecommendations: DrillAiTrainingRecommendation[];
+  history: Array<{
+    drillId: string;
+    drillCode: string;
+    drillTitle: string;
+    drillDate: string;
+    scenarioType: DrillScenarioType;
+    totalScore: number;
+    effectiveScore: number;
+    delta: number | null;
+    reviewStatus: DrillReviewStatus;
+    responseTimeSeconds: number;
+    dimensions: DrillAiDimensionBreakdown[];
+  }>;
+}
+
+export interface DepartmentReadinessReport {
+  organizationId: string;
+  organizationName: string;
+  overallReadinessScore: number;
+  readinessTier: DrillReadinessTier;
+  readinessLabelAr: string;
+  totalDrillsCount: number;
+  completedDrillsCount: number;
+  activeDrillsCount: number;
+  totalEvaluationsCount: number;
+  pendingReviewsCount: number;
+  approvedReviewsCount: number;
+  averageResponseSeconds: number;
+  dimensionAverages: Record<DrillDimensionKey, number>;
+  scenarioBreakdown: Array<{
+    scenarioType: DrillScenarioType;
+    labelAr: string;
+    drillsCount: number;
+    averageScore: number;
+  }>;
+  drillTrendSeries: Array<{
+    drillId: string;
+    drillCode: string;
+    drillTitle: string;
+    drillDate: string;
+    scenarioType: DrillScenarioType;
+    averageScore: number;
+    participantsCount: number;
+    averageResponseSeconds: number;
+  }>;
+  topEmployees: Array<{
+    userId: string;
+    userName: string;
+    employeeCode: string;
+    averageScore: number;
+    drillsCount: number;
+    trend: string;
+  }>;
+  employeesNeedingTraining: Array<{
+    userId: string;
+    userName: string;
+    employeeCode: string;
+    averageScore: number;
+    weakestDimensionLabel: string;
+    weakestDimensionScore: number;
+    primaryRecommendation: string;
+  }>;
+  departmentRecommendations: string[];
+  executiveReportAr: string;
+  governanceAudit: {
+    noAutomatedPenaltiesEnforced: true;
+    evidenceGroundedOnly: true;
+    managerReviewRequired: boolean;
+    engineVersion: string;
+    generatedAt: string;
+  };
+}
+
+// =========================================================================
+// RASEEN APPROVED ADD-ONS (5 SMART ADD-ONS + 4 OPERATIONAL UNITS)
+// =========================================================================
+
+export type RaseenAddonId =
+  | "digital_twin"
+  | "voice_assistant"
+  | "smart_automation"
+  | "account_protection"
+  | "smart_profile"
+  | "digital_id"
+  | "custody_center"
+  | "building_efficiency"
+  | "esignature_center";
+
+export type RaseenAddonGroup = "smart_addons" | "operational_units";
+
+export type RaseenAddonAudience = "managers" | "employees" | "both";
+
+export type RaseenAddonAction = "view" | "create" | "edit" | "approve" | "sign" | "export";
+
+export interface RaseenAddonUserOverride {
+  userId: string;
+  userName?: string;
+  allow: boolean;
+  actions?: RaseenAddonAction[];
+}
+
+export interface RaseenAddonItemConfig {
+  id: RaseenAddonId;
+  group: RaseenAddonGroup;
+  title: string;
+  shortTitle: string;
+  description: string;
+  enabled: boolean;
+  published: boolean;
+  audience: RaseenAddonAudience;
+  hiddenFromEmployees: boolean;
+  managerActions: RaseenAddonAction[];
+  employeeActions: RaseenAddonAction[];
+  allowedDepartments: string[];
+  userOverrides: RaseenAddonUserOverride[];
+  publishedAt?: string | null;
+  publishedBy?: string | null;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface RaseenAddonAuditEntry {
+  id: string;
+  at: string;
+  addonId: RaseenAddonId | "all";
+  addonTitle: string;
+  action:
+    | "enabled"
+    | "disabled"
+    | "published"
+    | "unpublished"
+    | "hidden_employees"
+    | "permissions_updated"
+    | "operational_event";
+  actorUserId: string;
+  actorName: string;
+  actorRole: string;
+  details: string;
+}
+
+export interface RaseenOrgAddonsConfig {
+  organizationId: string;
+  items: Record<RaseenAddonId, RaseenAddonItemConfig>;
+  auditLogs: RaseenAddonAuditEntry[];
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface VisibleRaseenAddonDTO {
+  id: RaseenAddonId;
+  group: RaseenAddonGroup;
+  title: string;
+  shortTitle: string;
+  description: string;
+  enabled: boolean;
+  published: boolean;
+  audience: RaseenAddonAudience;
+  effectiveActions: RaseenAddonAction[];
+}
+
+export interface DigitalTwinZoneCheck {
+  id: string;
+  organizationId: string;
+  floor: string;
+  zoneName: string;
+  status: "optimal" | "attention" | "critical";
+  notes: string;
+  checkedByUserId: string;
+  checkedByName: string;
+  createdAt: string;
+}
+
+export interface SmartAutomationRule {
+  id: string;
+  organizationId: string;
+  name: string;
+  triggerType:
+    | "extinguisher_expiry"
+    | "repeated_lateness"
+    | "urgent_maintenance"
+    | "overdue_custody"
+    | "open_incidents";
+  threshold: number;
+  actionType: "notify_managers" | "escalate_alert" | "log_recommendation";
+  enabled: boolean;
+  lastRunAt?: string | null;
+  lastMatchedCount?: number;
+  createdByUserId: string;
+  createdByName: string;
+  createdAt: string;
+}
+
+export interface SmartAutomationRunLog {
+  id: string;
+  organizationId: string;
+  ruleId: string;
+  ruleName: string;
+  matchedCount: number;
+  summary: string;
+  triggeredByName: string;
+  at: string;
+}
+
+export interface AccountSecurityActionLog {
+  id: string;
+  organizationId: string;
+  targetUserId: string;
+  targetUserName: string;
+  action: "lock_account" | "unlock_account" | "force_password_review" | "mark_verified";
+  reason: string;
+  actorUserId: string;
+  actorName: string;
+  at: string;
+}
+
+export interface CustodyAssetRecord {
+  id: string;
+  organizationId: string;
+  code: string;
+  itemName: string;
+  category: "اتصالات" | "مركبات" | "مفاتيح" | "سلامة" | "أجهزة ذكية" | "زي ومعدات";
+  serialNumber: string;
+  holderUserId: string;
+  holderName: string;
+  holderEmployeeId: string;
+  condition: "ممتازة" | "جيدة" | "تحتاج صيانة" | "تالفة";
+  status: "pending_receipt" | "active" | "returned" | "maintenance";
+  assignedAt: string;
+  expectedReturnDate?: string | null;
+  returnedAt?: string | null;
+  receiptConfirmedAt?: string | null;
+  receiptSignatureHash?: string | null;
+  notes?: string;
+  assignedByUserId: string;
+  assignedByName: string;
+  history: {
+    id: string;
+    at: string;
+    actorName: string;
+    action: string;
+    note?: string;
+  }[];
+}
+
+export interface BuildingEfficiencyReading {
+  id: string;
+  organizationId: string;
+  zone: string;
+  systemType:
+    | "التكييف والتهوية"
+    | "الإضاءة والطاقة"
+    | "أنظمة الإطفاء والإنذار"
+    | "المياه والمرافق"
+    | "الأمن والمراقبة";
+  efficiencyPercent: number;
+  energyStatus: "مثالي" | "متوسط" | "مرتفع الاستهلاك";
+  notes: string;
+  recordedByUserId: string;
+  recordedByName: string;
+  createdAt: string;
+}
+
+export interface ESignatureRequestRecord {
+  id: string;
+  organizationId: string;
+  referenceCode: string;
+  title: string;
+  documentType: "تعميم رسمي" | "محضر استلام عهدة" | "اعتماد صيانة" | "قرار إداري" | "تسليم وردية";
+  summary: string;
+  linkedModule?: string | null;
+  linkedRecordId?: string | null;
+  signerUserId: string;
+  signerName: string;
+  signerEmployeeId: string;
+  requestedByUserId: string;
+  requestedByName: string;
+  status: "pending" | "signed" | "rejected";
+  signatureDataUrl?: string | null;
+  signatureSealHash?: string | null;
+  signedAt?: string | null;
+  decisionNote?: string | null;
+  createdAt: string;
+  history: {
+    id: string;
+    at: string;
+    actorName: string;
+    action: string;
+    note?: string;
+  }[];
+}
+
+// =========================================================================
+// RASEEN AI DEVELOPMENT CENTER (16 SOFTWARE ENGINEERING & GOVERNANCE MODULES)
+// =========================================================================
+
+export type DevCenterModuleId =
+  | "code_explorer"
+  | "ai_architect"
+  | "staging_sandbox"
+  | "release_governance"
+  | "compatibility_qa"
+  | "db_backup_guardian"
+  | "perf_error_monitor"
+  | "security_secrets_vault"
+  | "api_workbench"
+  | "module_registry"
+  | "audit_changelog_hub"
+  | "smart_command_center"
+  | "nocode_builder"
+  | "visual_assistant"
+  | "safe_experiment_lab"
+  | "predictive_maintenance";
+
+export type DevCenterModuleCategory =
+  | "engineering_ai"
+  | "staging_release"
+  | "protection_ops"
+  | "governance_registry";
+
+export type DevCenterAudience = "owner_only" | "managers" | "employees" | "both";
+
+export type DevCenterAction =
+  | "view"
+  | "propose"
+  | "test"
+  | "request_approval"
+  | "approve_publish"
+  | "rollback"
+  | "manage_backups";
+
+export interface DevCenterUserOverride {
+  userId: string;
+  userName?: string;
+  allow: boolean;
+  actions?: DevCenterAction[];
+}
+
+export interface DevCenterModuleConfig {
+  id: DevCenterModuleId;
+  order: number;
+  category: DevCenterModuleCategory;
+  title: string;
+  shortTitle: string;
+  description: string;
+  requiresExternalService: boolean;
+  externalServiceNote: string;
+  enabled: boolean;
+  published: boolean;
+  audience: DevCenterAudience;
+  hiddenFromEmployees: boolean;
+  managerActions: DevCenterAction[];
+  employeeActions: DevCenterAction[];
+  allowedUserIds: string[];
+  userOverrides: DevCenterUserOverride[];
+  publishedAt?: string | null;
+  publishedBy?: string | null;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface VisibleDevCenterModuleDTO {
+  id: DevCenterModuleId;
+  order: number;
+  category: DevCenterModuleCategory;
+  title: string;
+  shortTitle: string;
+  description: string;
+  enabled: boolean;
+  published: boolean;
+  audience: DevCenterAudience;
+  effectiveActions: DevCenterAction[];
+}
+
+export type DevCenterProposalStatus =
+  | "draft"
+  | "sandbox_tested"
+  | "pending_owner_approval"
+  | "approved_published"
+  | "rejected"
+  | "rolled_back";
+
+export interface DevCenterProposal {
+  id: string;
+  code: string;
+  organizationId: string;
+  title: string;
+  targetArea:
+    | "feature_flag"
+    | "ui_enhancement"
+    | "api_blueprint"
+    | "addon_policy"
+    | "security_hardening"
+    | "code_review";
+  targetFilePath?: string | null;
+  description: string;
+  proposedPayload: string;
+  baselineSnapshot?: string | null;
+  status: DevCenterProposalStatus;
+  sandboxPassed: boolean;
+  sandboxReport?: string | null;
+  sandboxTestedAt?: string | null;
+  createdByUserId: string;
+  createdByName: string;
+  createdByRole: string;
+  createdAt: string;
+  updatedAt: string;
+  approvalRequestedAt?: string | null;
+  reviewedByUserId?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  reviewNote?: string | null;
+  releaseVersion?: string | null;
+}
+
+export interface DevCenterReleaseSnapshot {
+  id: string;
+  version: string;
+  organizationId: string;
+  proposalId: string;
+  proposalCode: string;
+  title: string;
+  publishedByUserId: string;
+  publishedByName: string;
+  publishedAt: string;
+  status: "active" | "rolled_back" | "superseded";
+  rolledBackAt?: string | null;
+  rolledBackByName?: string | null;
+  rollbackReason?: string | null;
+  configBackupJson: string;
+  checksumSha256: string;
+}
+
+export interface DevCenterQaRun {
+  id: string;
+  organizationId: string;
+  suite: "full_compatibility" | "typecheck" | "db_integrity" | "api_health";
+  passed: boolean;
+  score: number;
+  durationMs: number;
+  checks: {
+    name: string;
+    passed: boolean;
+    detail: string;
+    durationMs: number;
+  }[];
+  triggeredByUserId: string;
+  triggeredByName: string;
+  at: string;
+}
+
+export interface DevCenterAuditEntry {
+  id: string;
+  at: string;
+  moduleId: DevCenterModuleId | "all";
+  moduleTitle: string;
+  action:
+    | "module_toggled"
+    | "module_published"
+    | "module_unpublished"
+    | "permissions_updated"
+    | "proposal_created"
+    | "sandbox_tested"
+    | "approval_requested"
+    | "release_published"
+    | "release_rejected"
+    | "release_rolled_back"
+    | "qa_run"
+    | "backup_created"
+    | "backup_restored"
+    | "security_scan"
+    | "code_inspected"
+    | "smart_command_executed"
+    | "sensitive_command_gated"
+    | "nocode_blueprint_saved"
+    | "nocode_blueprint_tested"
+    | "visual_inspection_saved"
+    | "experiment_simulated"
+    | "predictive_scan_run";
+  actorUserId: string;
+  actorName: string;
+  actorRole: string;
+  details: string;
+}
+
+export interface DevCenterOrgConfig {
+  organizationId: string;
+  modules: Record<DevCenterModuleId, DevCenterModuleConfig>;
+  auditLogs: DevCenterAuditEntry[];
+  updatedAt: string;
+  updatedBy: string;
+}
+
+// --- MODULE 12: SMART COMMAND CENTER ---
+export interface DevCenterCommandLog {
+  id: string;
+  organizationId: string;
+  commandText: string;
+  intent: string;
+  sensitivity: "safe_readonly" | "sensitive_mutation";
+  status: "executed" | "queued_for_owner_approval" | "blocked";
+  summary: string;
+  resultData?: Record<string, unknown> | null;
+  linkedProposalId?: string | null;
+  linkedProposalCode?: string | null;
+  durationMs: number;
+  actorUserId: string;
+  actorName: string;
+  actorRole: string;
+  at: string;
+}
+
+// --- MODULE 13: NO-CODE BUILDER ---
+export interface DevCenterNoCodeField {
+  id: string;
+  key: string;
+  label: string;
+  type: "text" | "number" | "select" | "date" | "boolean" | "textarea";
+  required: boolean;
+  options?: string[];
+}
+
+export interface DevCenterNoCodeRuleStep {
+  id: string;
+  stepType: "trigger" | "condition" | "action" | "notification";
+  title: string;
+  detail: string;
+}
+
+export interface DevCenterNoCodeBlueprint {
+  id: string;
+  code: string;
+  organizationId: string;
+  name: string;
+  blueprintType: "smart_form" | "workflow_rule" | "kpi_widget" | "approval_flow";
+  description: string;
+  targetAudience: "managers" | "employees" | "both";
+  fields: DevCenterNoCodeField[];
+  steps: DevCenterNoCodeRuleStep[];
+  testPassed: boolean;
+  testReport?: string | null;
+  testedAt?: string | null;
+  status: "draft" | "tested" | "submitted_for_approval" | "published";
+  linkedProposalId?: string | null;
+  linkedProposalCode?: string | null;
+  createdByUserId: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// --- MODULE 14: VISUAL ASSISTANT ---
+export interface DevCenterVisualInspection {
+  id: string;
+  organizationId: string;
+  screenName: string;
+  viewport: "mobile" | "tablet" | "desktop";
+  note: string;
+  severity: "info" | "warning" | "improvement";
+  contrastRatio?: number | null;
+  linkedProposalId?: string | null;
+  linkedProposalCode?: string | null;
+  createdByUserId: string;
+  createdByName: string;
+  createdAt: string;
+}
+
+// --- MODULE 15: SAFE EXPERIMENT LAB ---
+export interface DevCenterExperiment {
+  id: string;
+  code: string;
+  organizationId: string;
+  title: string;
+  experimentType: "policy_simulation" | "feature_rollout" | "ui_variant" | "sla_stress_check";
+  description: string;
+  parameters: Record<string, string | number | boolean>;
+  status: "draft" | "simulated_pass" | "simulated_warn" | "promoted_to_approval";
+  baselineMetrics?: Record<string, string | number> | null;
+  simulatedMetrics?: Record<string, string | number> | null;
+  riskScore?: number | null;
+  recommendation?: string | null;
+  linkedProposalId?: string | null;
+  linkedProposalCode?: string | null;
+  createdByUserId: string;
+  createdByName: string;
+  createdAt: string;
+  lastRunAt?: string | null;
+}
+
+// --- MODULE 16: PREDICTIVE MAINTENANCE ---
+export interface DevCenterPredictiveAlert {
+  id: string;
+  subsystem: "memory" | "latency" | "database" | "backups" | "security" | "operations";
+  title: string;
+  severity: "low" | "medium" | "high";
+  metricValue: string;
+  forecastWindow: string;
+  recommendedAction: string;
+  requiresOwnerApproval: boolean;
+}
+
+export interface DevCenterPredictiveScan {
+  id: string;
+  organizationId: string;
+  healthScore: number;
+  riskLevel: "low" | "medium" | "high";
+  summary: string;
+  metrics: {
+    memoryRssMb: number;
+    avgLatencyMs: number;
+    errorRatePercent: number;
+    dbSizeKb: number;
+    hoursSinceLastBackup: number | null;
+    openMaintenanceTickets: number;
+    pendingProposals: number;
+    recentSecurityWarnings: number;
+  };
+  alerts: DevCenterPredictiveAlert[];
+  triggeredByUserId: string;
+  triggeredByName: string;
+  at: string;
+}
+
+// =========================================================================
+// RASEEN MASTER DATA CENTER — OWNER-EXCLUSIVE 12-SECTION DATA GOVERNANCE
+// =========================================================================
+
+export type MasterDataCenterSectionId =
+  | "databases"
+  | "media_storage"
+  | "auto_backup"
+  | "restore_center"
+  | "long_term_archive"
+  | "resource_monitor"
+  | "db_integrity"
+  | "global_search"
+  | "sync_monitor"
+  | "operations_audit"
+  | "encryption_security"
+  | "capacity_scaling";
+
+export interface MasterDataCenterMediaItem {
+  id: string;
+  fileName: string;
+  relativePath: string;
+  source: "dynamic_uploads" | "chat_uploads" | "master_vault" | "studio_assets";
+  mediaType: "image" | "video" | "document" | "other";
+  mimeHint: string;
+  sizeBytes: number;
+  organizationId: string;
+  modifiedAt: string;
+  archived?: boolean;
+}
+
+export interface MasterDataCenterArchivePackage {
+  id: string;
+  code: string;
+  title: string;
+  organizationId: string;
+  organizationName: string;
+  scope: "full_org" | "attendance" | "incidents_drills" | "custody_signatures" | "custom";
+  fileName: string;
+  encrypted: boolean;
+  immutable: true;
+  retentionYears: number;
+  recordCount: number;
+  sizeBytes: number;
+  checksumSha256: string;
+  createdByUserId: string;
+  createdByName: string;
+  createdAt: string;
+  lastVerifiedAt?: string | null;
+  lastVerifiedOk?: boolean;
+}
+
+export interface MasterDataCenterRestoreTestRecord {
+  id: string;
+  backupId: string;
+  backupCode: string;
+  fileName: string;
+  passed: boolean;
+  checksumValid: boolean;
+  schemaValid: boolean;
+  tenantIsolationValid: boolean;
+  recordsVerified: number;
+  durationMs: number;
+  summary: string;
+  testedByUserId: string;
+  testedByName: string;
+  testedAt: string;
+}
+
+export interface MasterDataCenterIntegrityCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  severity: "ok" | "warning" | "critical";
+  detail: string;
+}
+
+export interface MasterDataCenterIntegrityRun {
+  id: string;
+  score: number;
+  passed: boolean;
+  totalChecks: number;
+  passedChecks: number;
+  checks: MasterDataCenterIntegrityCheck[];
+  triggeredByUserId: string;
+  triggeredByName: string;
+  at: string;
+}
+
+export interface MasterDataCenterAuditEntry {
+  id: string;
+  operation:
+    | "save"
+    | "backup_created"
+    | "offsite_replica_created"
+    | "restore_tested"
+    | "restore_executed"
+    | "archive_sealed"
+    | "archive_verified"
+    | "media_uploaded"
+    | "media_deleted"
+    | "integrity_checked"
+    | "encryption_verified"
+    | "key_rotated"
+    | "sync_broadcast"
+    | "capacity_updated"
+    | "policy_updated"
+    | "unauthorized_blocked";
+  section: MasterDataCenterSectionId;
+  organizationId: string;
+  actorUserId: string;
+  actorName: string;
+  actorRole: string;
+  ownerApproved: boolean;
+  summary: string;
+  at: string;
+}
+
+export interface MasterDataCenterSyncEvent {
+  id: string;
+  version: number;
+  method: string;
+  sourcePath: string;
+  resources: string[];
+  wsClients: number;
+  sseClients: number;
+  at: string;
+}
+
+export interface MasterDataCenterPolicyConfig {
+  independentVaultEnabled: boolean;
+  encryptVaultCopies: boolean;
+  autoDeleteOnFull: false; // Hard-locked false: NEVER auto-delete Raseen data
+  storageQuotaGb: number;
+  warningThresholdPercent: number;
+  periodicRestoreTestDays: number;
+  strictTenantIsolation: boolean;
+  encryptionAlgorithm: "AES-256-GCM";
+  keyVersion: number;
+  keyFingerprint: string;
+  keyRotatedAt?: string | null;
+  lastPeriodicRestoreTestAt?: string | null;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface MasterDataCenterState {
+  policy: MasterDataCenterPolicyConfig;
+  archives: MasterDataCenterArchivePackage[];
+  restoreTests: MasterDataCenterRestoreTestRecord[];
+  integrityRuns: MasterDataCenterIntegrityRun[];
+  auditLogs: MasterDataCenterAuditEntry[];
+}
 

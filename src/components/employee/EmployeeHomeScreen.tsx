@@ -23,13 +23,17 @@ import { useAuth } from "../../context/AuthContext";
 import { useEmployeeChat } from "../../context/EmployeeChatContext";
 import { useSyncRefresh } from "../../utils/syncBus";
 import { safeReadJson } from "../../utils/fetchSessionInterceptor";
-import { DynamicModuleDefinition } from "../../types";
+import { DynamicModuleDefinition, VisibleDevCenterModuleDTO, VisibleRaseenAddonDTO } from "../../types";
 import { getDynamicModuleLucideIcon } from "../DynamicModuleView";
+import { getRaseenAddonIcon } from "../addons/addonIcons";
+import { getDevCenterModuleIcon } from "../devcenter/devCenterIcons";
 import { EmployeeBottomWave } from "./EmployeeBottomWave";
 
 interface EmployeeHomeScreenProps {
   onNavigate: (tab: ExecutiveTab) => void;
   dynamicModules?: DynamicModuleDefinition[];
+  visibleAddons?: VisibleRaseenAddonDTO[];
+  visibleDevModules?: VisibleDevCenterModuleDTO[];
 }
 
 interface HomeMetrics {
@@ -51,6 +55,8 @@ const DEFAULT_MONTHLY_BARS = [
 export const EmployeeHomeScreen: React.FC<EmployeeHomeScreenProps> = ({
   onNavigate,
   dynamicModules = [],
+  visibleAddons = [],
+  visibleDevModules = [],
 }) => {
   const { user } = useAuth();
   const { chatEnabled, unreadCount: chatUnreadCount } = useEmployeeChat();
@@ -371,6 +377,60 @@ export const EmployeeHomeScreen: React.FC<EmployeeHomeScreenProps> = ({
             );
           })}
         </div>
+
+        {/* Published Approved Add-ons & Operational Units from Owner Center */}
+        {visibleAddons.length > 0 && (
+          <div className="pt-1 space-y-1.5">
+            <div className="text-[11px] font-black text-[#0b5345] px-0.5">
+              الوحدات والإضافات المعتمدة
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {visibleAddons.map((addon) => {
+                const Icon = getRaseenAddonIcon(addon.id);
+                return (
+                  <button
+                    key={addon.id}
+                    type="button"
+                    onClick={() => onNavigate(`addon:${addon.id}`)}
+                    className="rounded-xl bg-white border border-[#dceae6] py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-center cursor-pointer active:scale-95"
+                  >
+                    <Icon className="w-5 h-5 text-[#0b5345]" />
+                    <span className="text-[10px] font-bold text-[#0a3c32] line-clamp-1">
+                      {addon.shortTitle || addon.title}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Owner-Published Engineering & Dev Center Tools (Hidden by default) */}
+        {visibleDevModules.length > 0 && (
+          <div className="pt-1 space-y-1.5">
+            <div className="text-[11px] font-black text-[#0b5345] px-0.5">
+              أدوات الهندسة والتطوير المعتمدة
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {visibleDevModules.map((mod) => {
+                const Icon = getDevCenterModuleIcon(mod.id);
+                return (
+                  <button
+                    key={mod.id}
+                    type="button"
+                    onClick={() => onNavigate(`dev:${mod.id}`)}
+                    className="rounded-xl bg-white border border-[#dceae6] py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-center cursor-pointer active:scale-95"
+                  >
+                    <Icon className="w-5 h-5 text-[#0b5345]" />
+                    <span className="text-[10px] font-bold text-[#0a3c32] line-clamp-1">
+                      {mod.shortTitle || mod.title}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Published Dynamic Modules from Owner Center */}
         {publishedDynamicModules.length > 0 && (

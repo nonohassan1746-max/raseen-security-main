@@ -54,6 +54,7 @@ import {
   UserCheck,
   Users,
   Video,
+  Wand2,
   Wrench,
   X,
 } from "lucide-react";
@@ -83,20 +84,34 @@ import {
   OwnerUnifiedActivityItem,
 } from "../types";
 import { useAuth } from "../context/AuthContext";
+import { useSettings } from "../context/SettingsContext";
+import { OwnerRecoveryCodeManager } from "./OwnerRecoveryCodeManager";
 import { extractApiErrorMessage, safeReadJson } from "../utils/fetchSessionInterceptor";
 import { useSyncRefresh } from "../utils/syncBus";
 import { OwnerAppDesignStudio } from "./OwnerAppDesignStudio";
 import { OwnerEmployeeChatPanel } from "./OwnerEmployeeChatPanel";
 import { OwnerMaintenancePanel } from "./OwnerMaintenancePanel";
+import { OwnerDrillsAiPanel } from "./OwnerDrillsAiPanel";
+import { OwnerAttendancePolicyPanel } from "./OwnerAttendancePolicyPanel";
+import { OwnerAddonsCenterPanel } from "./OwnerAddonsCenterPanel";
+import { OwnerDevCenterPanel } from "./OwnerDevCenterPanel";
+import { OwnerMasterDataCenterPanel } from "./OwnerMasterDataCenterPanel";
 import { OwnerOrganizationsHub } from "./OwnerOrganizationsHub";
+import { RaseenUltimateDesignStudio } from "./RaseenUltimateDesignStudio";
 
 type OwnerSubTab =
   | "overview"
+  | "master_data_center"
+  | "ultimate_studio"
   | "organizations"
   | "builder"
+  | "addons_center"
+  | "dev_center"
   | "apps_management"
   | "employee_chat_mgmt"
   | "maintenance_mgmt"
+  | "drills_ai_mgmt"
+  | "attendance_policy"
   | "changelogs"
   | "versions"
   | "backups"
@@ -809,7 +824,9 @@ function getSeverityBadgeClasses(sev: "info" | "success" | "warning" | "critical
 
 export const OwnerCenterView: React.FC = () => {
   const { user, syncOwnerSession } = useAuth();
+  const { ultimateRuntime, refreshUltimateRuntime, refreshBranding, refreshUnifiedOrganizations } = useSettings();
   const [activeSubTab, setActiveSubTab] = useState<OwnerSubTab>("overview");
+  const [studioSelectedOrgId, setStudioSelectedOrgId] = useState<string>("raseen-default");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -824,6 +841,11 @@ export const OwnerCenterView: React.FC = () => {
 
   // Feedback
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  // Post-Temporary-Recovery Official Password Reset Banner State
+  const [recoveryNewPassword, setRecoveryNewPassword] = useState("");
+  const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState("");
+  const [savingRecoveryPassword, setSavingRecoveryPassword] = useState(false);
 
   // Automated Daily Backup Config State
   const [autoBackupCfg, setAutoBackupCfg] = useState<AutoBackupConfig>({
@@ -2183,13 +2205,91 @@ export const OwnerCenterView: React.FC = () => {
     }
   };
 
+  // Complete Official Password Recovery (after One-Time Temporary Code Login)
+  const handleCompletePasswordRecovery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    if (recoveryNewPassword.length < 8) {
+      showToast("error", "كلمة المرور الرسمية الجديدة يجب ألا تقل عن 8 خانات.");
+      return;
+    }
+    if (recoveryNewPassword !== recoveryConfirmPassword) {
+      showToast("error", "كلمة المرور الرسمية وتأكيدها غير متطابقتين.");
+      return;
+    }
+    setSavingRecoveryPassword(true);
+    try {
+      const res = await fetch("/api/owner/complete-password-recovery", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          newPassword: recoveryNewPassword,
+          confirmPassword: recoveryConfirmPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast("error", data.error || "تعذر حفظ كلمة المرور الرسمية الجديدة.");
+        return;
+      }
+      if (data.user) {
+        syncOwnerSession(data.user, data.ownerToken);
+      }
+      setRecoveryNewPassword("");
+      setRecoveryConfirmPassword("");
+      showToast(
+        "success",
+        data.message ||
+          "تم حفظ كلمة المرور الرسمية الجديدة وإلغاء الرمز المؤقت نهائياً. أصبح الدخول بكلمة المرور الجديدة فقط."
+      );
+      await loadAllOwnerData(true);
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم.");
+    } finally {
+      setSavingRecoveryPassword(false);
+    }
+  };
+
+  const getSecurityActionLabel = (actionType: OwnerSecurityLogRecord["actionType"]): string => {
+    switch (actionType) {
+      case "owner_recovery_code_issued":
+        return "إصدار رمز استعادة مؤقت";
+      case "owner_recovery_code_revoked":
+        return "إلغاء رمز الدخول المؤقت";
+      case "owner_recovery_login":
+        return "دخول مؤقت للمالك (لمرة واحدة)";
+      case "owner_recovery_login_failed":
+        return "فشل دخول برمز مؤقت";
+      case "owner_password_recovered":
+        return "تعيين كلمة مرور رسمية وإلغاء المؤقت";
+      case "owner_login":
+        return "دخول رسمي للمالك";
+      case "owner_login_failed":
+        return "فشل دخول للمالك";
+      case "unauthorized_owner_api_attempt":
+        return "محاولة وصول غير مصرح بها";
+      case "owner_password_rotated":
+        return "تحديث كلمة مرور المالك";
+      case "owner_profile_updated":
+        return "تحديث بيانات المالك";
+      default:
+        return actionType;
+    }
+  };
+
   const navTabs: { id: OwnerSubTab; label: string; icon: React.ElementType; badge?: number }[] = [
     { id: "overview", label: "لوحة المالك", icon: ShieldCheck },
+    { id: "master_data_center", label: "مركز البيانات المركزي (12)", icon: Database, badge: 12 },
+    { id: "ultimate_studio", label: "استديو رَصِين الشامل AI", icon: Wand2 },
     { id: "organizations", label: "الجهات والشركات", icon: Building2 },
     { id: "builder", label: "منشئ الأقسام والخانات الديناميكي", icon: FolderPlus, badge: dynamicModules.length },
+    { id: "addons_center", label: "الإضافات والوحدات (9)", icon: Layers, badge: 9 },
+    { id: "dev_center", label: "مركز الهندسة والبرمجة (16)", icon: Code2, badge: 16 },
     { id: "apps_management", label: "إدارة التطبيقات", icon: Palette },
     { id: "employee_chat_mgmt", label: "إدارة شات الموظفين", icon: MessageSquare },
     { id: "maintenance_mgmt", label: "إدارة الصيانة", icon: Wrench },
+    { id: "drills_ai_mgmt", label: "محلل الفرضيات RASEEN AI", icon: Sparkles },
+    { id: "attendance_policy", label: "سياسة التأخير والغياب", icon: CalendarClock },
     { id: "versions", label: "التحديث والاستعادة", icon: GitBranch, badge: versions.length },
     { id: "backups", label: "النسخ الاحتياطي التلقائي", icon: Database, badge: backups.length },
     { id: "changelogs", label: "التعديلات البرمجية", icon: Code2, badge: changelogs.length },
@@ -2197,10 +2297,19 @@ export const OwnerCenterView: React.FC = () => {
     { id: "security", label: "حماية وأمان المالك", icon: KeyRound },
   ];
 
+  const ownerThemeDesign = ultimateRuntime?.ownerInterfaceDesign;
+
   return (
     <div dir="rtl" className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5">
       {/* Top Executive Bar */}
-      <header className="bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <header
+        className="bg-white dark:bg-[#081d33] border border-[#cadce9] dark:border-[#184468] rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+        style={
+          ownerThemeDesign?.accentColor
+            ? { borderTopWidth: "3px", borderTopColor: ownerThemeDesign.accentColor }
+            : undefined
+        }
+      >
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[#0891b2] dark:text-cyan-300">
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#0a2540] text-white border border-cyan-500/40">
@@ -2216,10 +2325,11 @@ export const OwnerCenterView: React.FC = () => {
             </span>
           </div>
           <h1 className="text-lg sm:text-xl font-black text-[#0a2540] dark:text-white tracking-tight">
-            مركز المالك — التحديث الفوري، النسخ التلقائي، ومنشئ التطبيق الديناميكي
+            {ownerThemeDesign?.customHeaderTitle?.trim() ||
+              "مركز المالك — التحديث الفوري، النسخ التلقائي، واستديو التصميم الشامل"}
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            تحديث ونشر مباشر دون تغيير الرابط، استعادة فورية للإصدار السابق، نسخ احتياطي يومي آلي، وبناء أقسام وخانات مرتبطة بقاعدة البيانات.
+            تحديث ونشر مباشر دون تغيير الرابط، استعادة فورية للإصدار السابق، نسخ احتياطي يومي آلي، واستديو ذكي لتصميم وتطوير جميع واجهات التطبيق.
           </p>
         </div>
 
@@ -2271,6 +2381,19 @@ export const OwnerCenterView: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setActiveSubTab("ultimate_studio")}
+            className={`h-9 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              activeSubTab === "ultimate_studio"
+                ? "bg-gradient-to-l from-cyan-500 to-teal-500 text-slate-950 shadow-sm"
+                : "bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-900 dark:text-cyan-200 border border-cyan-400/50"
+            }`}
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            <span>استديو التصميم الشامل AI</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveSubTab("organizations")}
             className={`h-9 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
               activeSubTab === "organizations"
@@ -2292,6 +2415,83 @@ export const OwnerCenterView: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {/* Mandatory Post-Recovery Official Password Update Notice (Shown ONLY after Temporary Code Login) */}
+      {user?.requiresOwnerPasswordReset && (
+        <section
+          aria-label="تحديث كلمة المرور الرسمية بعد الدخول المؤقت"
+          className="bg-gradient-to-l from-[#0a2540] via-[#0b2b4a] to-[#06182c] border-2 border-amber-400/75 rounded-2xl p-4 sm:p-5 text-white shadow-lg space-y-3.5"
+        >
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-300/50 text-amber-300 flex items-center justify-center shrink-0">
+              <KeyRound className="w-5 h-5" />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm sm:text-base font-black text-amber-200">
+                  تم الدخول المؤقت — يرجى تعيين كلمة المرور الرسمية الجديدة الآن
+                </h2>
+                <span className="px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[10.5px] font-bold">
+                  جلسة استعادة مؤقتة
+                </span>
+              </div>
+              <p className="text-xs text-cyan-100/90 leading-relaxed">
+                لإكمال استعادة حساب المالك الرئيسي وحماية المركز بشكل دائم، قم بتعيين كلمة المرور الرسمية الجديدة وحفظها أدناه. فور الحفظ سيتم <strong>إلغاء بيانات الدخول المؤقتة نهائياً</strong> وتوثيق الاستعادة في سجل الأمان، ليصبح الدخول مستقبلاً بكلمة المرور الرسمية الجديدة فقط.
+              </p>
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleCompletePasswordRecovery}
+            className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-end"
+          >
+            <div>
+              <label className="block text-[11px] font-bold text-amber-200 mb-1">
+                كلمة المرور الرسمية الجديدة (8 خانات على الأقل)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                autoComplete="new-password"
+                value={recoveryNewPassword}
+                onChange={(e) => setRecoveryNewPassword(e.target.value)}
+                placeholder="أدخل كلمة المرور الرسمية الجديدة"
+                className="w-full h-10 px-3.5 rounded-xl bg-[#041222] border border-cyan-400/45 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-amber-200 mb-1">
+                تأكيد كلمة المرور الرسمية الجديدة
+              </label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                autoComplete="new-password"
+                value={recoveryConfirmPassword}
+                onChange={(e) => setRecoveryConfirmPassword(e.target.value)}
+                placeholder="أعد كتابة كلمة المرور الرسمية"
+                className="w-full h-10 px-3.5 rounded-xl bg-[#041222] border border-cyan-400/45 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingRecoveryPassword}
+              className="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
+            >
+              <Save className="w-4 h-4" />
+              <span>
+                {savingRecoveryPassword
+                  ? "جارٍ الحفظ وإلغاء المؤقت..."
+                  : "حفظ كلمة المرور الرسمية وإلغاء الرمز المؤقت"}
+              </span>
+            </button>
+          </form>
+        </section>
+      )}
 
       {/* Feedback Banner */}
       {feedback && (
@@ -4190,6 +4390,22 @@ export const OwnerCenterView: React.FC = () => {
       )}
 
       {/* ================================================================= */}
+      {/* TAB 1A-STUDIO: RASEEN ULTIMATE DESIGN STUDIO (FREE LOCAL AI)      */}
+      {/* ================================================================= */}
+      {activeSubTab === "ultimate_studio" && (
+        <RaseenUltimateDesignStudio
+          initialOrgId={studioSelectedOrgId}
+          onNotify={showToast}
+          onChanged={() => {
+            void loadAllOwnerData(true);
+            void refreshUltimateRuntime(user);
+            void refreshBranding(user);
+            void refreshUnifiedOrganizations();
+          }}
+        />
+      )}
+
+      {/* ================================================================= */}
       {/* TAB 1C: OWNER-EXCLUSIVE APPS MANAGEMENT (MANAGER/EMPLOYEE/SHARED) */}
       {/* ================================================================= */}
       {activeSubTab === "apps_management" && (
@@ -4211,8 +4427,13 @@ export const OwnerCenterView: React.FC = () => {
       {activeSubTab === "organizations" && (
         <OwnerOrganizationsHub
           onNotify={showToast}
+          onOpenInDesignStudio={(orgId) => {
+            setStudioSelectedOrgId(orgId);
+            setActiveSubTab("ultimate_studio");
+          }}
           onChanged={() => {
             void loadAllOwnerData(true);
+            void refreshUnifiedOrganizations();
           }}
         />
       )}
@@ -4234,6 +4455,66 @@ export const OwnerCenterView: React.FC = () => {
       {/* ================================================================= */}
       {activeSubTab === "maintenance_mgmt" && (
         <OwnerMaintenancePanel
+          onNotify={showToast}
+          onChanged={() => {
+            void loadAllOwnerData(true);
+          }}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1F: OWNER-CONTROLLED RASEEN AI DRILLS ANALYZER MANAGEMENT     */}
+      {/* ================================================================= */}
+      {activeSubTab === "drills_ai_mgmt" && (
+        <OwnerDrillsAiPanel
+          onNotify={showToast}
+          onChanged={() => {
+            void loadAllOwnerData(true);
+          }}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1G: OWNER-CONTROLLED AUTOMATIC TARDINESS & ABSENCE POLICY     */}
+      {/* ================================================================= */}
+      {activeSubTab === "attendance_policy" && (
+        <OwnerAttendancePolicyPanel
+          onNotify={showToast}
+          onChanged={() => {
+            void loadAllOwnerData(true);
+          }}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1H: APPROVED 5 SMART ADD-ONS + 4 OPERATIONAL UNITS CENTER     */}
+      {/* ================================================================= */}
+      {activeSubTab === "addons_center" && (
+        <OwnerAddonsCenterPanel
+          onNotify={showToast}
+          onChanged={() => {
+            void loadAllOwnerData(true);
+          }}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1I: RASEEN AI DEVELOPMENT CENTER (11 ENGINEERING MODULES)     */}
+      {/* ================================================================= */}
+      {activeSubTab === "dev_center" && (
+        <OwnerDevCenterPanel
+          onNotify={showToast}
+          onChanged={() => {
+            void loadAllOwnerData(true);
+          }}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1J: RASEEN MASTER DATA CENTER (OWNER-EXCLUSIVE 12 SECTIONS)   */}
+      {/* ================================================================= */}
+      {activeSubTab === "master_data_center" && (
+        <OwnerMasterDataCenterPanel
           onNotify={showToast}
           onChanged={() => {
             void loadAllOwnerData(true);
@@ -5021,7 +5302,13 @@ export const OwnerCenterView: React.FC = () => {
       {/* TAB 6: OWNER ACCOUNT & SECURITY                                   */}
       {/* ================================================================= */}
       {activeSubTab === "security" && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="space-y-4">
+          <OwnerRecoveryCodeManager
+            ownerEmployeeId={user?.employeeId}
+            ownerPhone={user?.phone}
+            onSecurityUpdated={() => void loadAllOwnerData(true)}
+          />
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Owner Profile & Password Rotation */}
           <form
             onSubmit={handleSaveOwnerSecurity}
@@ -5087,15 +5374,19 @@ export const OwnerCenterView: React.FC = () => {
 
               <div className="pt-2 border-t border-[#cadce9] dark:border-[#184468] space-y-2.5">
                 <div className="font-bold text-[#0a2540] dark:text-cyan-200">
-                  تغيير كلمة مرور المالك (اختياري — يُبطل جميع الجلسات القديمة تلقائياً)
+                  {user?.requiresOwnerPasswordReset
+                    ? "تعيين كلمة المرور الرسمية الجديدة (جلسة استعادة — لا حاجة لكلمة المرور السابقة)"
+                    : "تغيير كلمة مرور المالك (اختياري — يُبطل جميع الجلسات القديمة تلقائياً)"}
                 </div>
-                <input
-                  type="password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  placeholder="كلمة المرور الحالية (مطلوبة عند التغيير)"
-                  className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
-                />
+                {!user?.requiresOwnerPasswordReset && (
+                  <input
+                    type="password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="كلمة المرور الحالية (مطلوبة عند التغيير)"
+                    className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-slate-900 dark:text-white focus:outline-none focus:border-[#0891b2]"
+                  />
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
                     type="password"
@@ -5145,7 +5436,7 @@ export const OwnerCenterView: React.FC = () => {
                           log.severity
                         )}`}
                       >
-                        {log.actionType}
+                        {getSecurityActionLabel(log.actionType)}
                       </span>
                       <span
                         className="font-mono tabular-nums text-[10.5px] text-slate-500 dark:text-slate-400"
@@ -5162,6 +5453,7 @@ export const OwnerCenterView: React.FC = () => {
                 ))
               )}
             </div>
+          </div>
           </div>
         </div>
       )}

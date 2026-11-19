@@ -8,6 +8,7 @@ import { ExecutiveSidebar, ExecutiveTab } from "./components/ExecutiveSidebar";
 import { ExecutiveFooter } from "./components/ExecutiveFooter";
 import { CommandCenterDashboard } from "./components/CommandCenterDashboard";
 import { PWAInstallModal } from "./components/PWAInstallModal";
+import { WelcomeSplashOverlay } from "./components/WelcomeSplashOverlay";
 import { EmployeeChatProvider, useEmployeeChat } from "./context/EmployeeChatContext";
 import { canAccessTab, getDefaultLandingTabForUser, isOwnerUser, isPrimaryManagerUser } from "./utils/permissions";
 import { useWebPush } from "./hooks/useWebPush";
@@ -15,7 +16,14 @@ import { useRadarExitMonitor } from "./hooks/useRadarExitMonitor";
 import { useMinistryGeofenceMonitor } from "./hooks/useMinistryGeofenceMonitor";
 import { useSyncRefresh } from "./utils/syncBus";
 import { safeReadJson } from "./utils/fetchSessionInterceptor";
-import { DynamicModuleDefinition, RadarNotification } from "./types";
+import {
+  DevCenterModuleId,
+  DynamicModuleDefinition,
+  RadarNotification,
+  RaseenAddonId,
+  VisibleDevCenterModuleDTO,
+  VisibleRaseenAddonDTO,
+} from "./types";
 
 const ShiftsView = lazy(() => import("./components/ShiftsView").then((m) => ({ default: m.ShiftsView })));
 const LocationRadarView = lazy(() => import("./components/LocationRadarView").then((m) => ({ default: m.LocationRadarView })));
@@ -36,6 +44,7 @@ const OfficialCircularsView = lazy(() => import("./components/OfficialCircularsV
 const SiteHandoverView = lazy(() => import("./components/SiteHandoverView").then((m) => ({ default: m.SiteHandoverView })));
 const FireExtinguishersView = lazy(() => import("./components/FireExtinguishersView").then((m) => ({ default: m.FireExtinguishersView })));
 const FireSafetyTrainingView = lazy(() => import("./components/FireSafetyTrainingView").then((m) => ({ default: m.FireSafetyTrainingView })));
+const DrillsPerformanceCenterView = lazy(() => import("./components/DrillsPerformanceCenterView").then((m) => ({ default: m.DrillsPerformanceCenterView })));
 const ViolationMonitoringView = lazy(() => import("./components/ViolationMonitoringView").then((m) => ({ default: m.ViolationMonitoringView })));
 const LeavePermissionsView = lazy(() => import("./components/LeavePermissionsView").then((m) => ({ default: m.LeavePermissionsView })));
 const FingerprintCorrectionsView = lazy(() => import("./components/FingerprintCorrectionsView").then((m) => ({ default: m.FingerprintCorrectionsView })));
@@ -47,6 +56,8 @@ const ManagerReviewView = lazy(() => import("./components/ManagerReviewView").th
 const OwnerCenterView = lazy(() => import("./components/OwnerCenterView").then((m) => ({ default: m.OwnerCenterView })));
 const MinistryGeofenceView = lazy(() => import("./components/MinistryGeofenceView").then((m) => ({ default: m.MinistryGeofenceView })));
 const DynamicModuleView = lazy(() => import("./components/DynamicModuleView").then((m) => ({ default: m.DynamicModuleView })));
+const RaseenAddonsWorkspace = lazy(() => import("./components/addons/RaseenAddonsWorkspace").then((m) => ({ default: m.RaseenAddonsWorkspace })));
+const DevCenterWorkspace = lazy(() => import("./components/devcenter/DevCenterWorkspace").then((m) => ({ default: m.DevCenterWorkspace })));
 const EmployeeChatView = lazy(() => import("./components/EmployeeChatView").then((m) => ({ default: m.EmployeeChatView })));
 const KeyManagementView = lazy(() => import("./components/KeyManagementView").then((m) => ({ default: m.KeyManagementView })));
 const MaintenanceView = lazy(() => import("./components/MaintenanceView").then((m) => ({ default: m.MaintenanceView })));
@@ -113,6 +124,7 @@ const BOTTOM_TAB_META: Record<
   settings: { label: "الإعدادات", shortLabel: "الإعدادات", icon: Settings },
   key_management: { label: "المفاتيح", shortLabel: "المفاتيح", icon: KeyRound },
   maintenance: { label: "الصيانة", shortLabel: "الصيانة", icon: Wrench },
+  drills_center: { label: "مركز الفرضيات AI", shortLabel: "الفرضيات", icon: Shield },
 };
 
 const IsolatedMaintenanceOfficerShell: React.FC = () => {
@@ -455,7 +467,16 @@ function MainDashboard() {
     openAuthModal,
     closeAuthModal,
   } = useAuth();
-  const { refreshBranding, refreshSettings, activeAppDesign, sharedSettings, refreshAppDesign } = useSettings();
+  const {
+    refreshBranding,
+    refreshSettings,
+    activeAppDesign,
+    sharedSettings,
+    refreshAppDesign,
+    ultimateRuntime,
+    refreshUltimateRuntime,
+  } = useSettings();
+  const [dismissedWelcomeKey, setDismissedWelcomeKey] = useState<string | null>(null);
   useWebPush();
   const radarExitMonitor = useRadarExitMonitor();
   const ministryGeofenceMonitor = useMinistryGeofenceMonitor();
@@ -468,6 +489,10 @@ function MainDashboard() {
   const isApprovedActiveUser = Boolean(user && user.status === "active" && !user.isArchived);
   const [dynamicModules, setDynamicModules] = useState<DynamicModuleDefinition[]>([]);
   const [dynamicModulesLoaded, setDynamicModulesLoaded] = useState(false);
+  const [visibleAddons, setVisibleAddons] = useState<VisibleRaseenAddonDTO[]>([]);
+  const [visibleAddonsLoaded, setVisibleAddonsLoaded] = useState(false);
+  const [visibleDevModules, setVisibleDevModules] = useState<VisibleDevCenterModuleDTO[]>([]);
+  const [visibleDevModulesLoaded, setVisibleDevModulesLoaded] = useState(false);
 
   const fetchDynamicModules = React.useCallback(async () => {
     if (!isApprovedActiveUser || !user?.id) {
@@ -487,27 +512,84 @@ function MainDashboard() {
     }
   }, [isApprovedActiveUser, user?.id]);
 
+  const fetchVisibleAddons = React.useCallback(async () => {
+    if (!isApprovedActiveUser || !user?.id) {
+      setVisibleAddons([]);
+      setVisibleAddonsLoaded(false);
+      return;
+    }
+    try {
+      const res = await fetch("/api/addons/visible", { cache: "no-store" });
+      if (res.ok) {
+        const data = await safeReadJson<any>(res, {});
+        setVisibleAddons(Array.isArray(data.addons) ? data.addons : []);
+        setVisibleAddonsLoaded(true);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, [isApprovedActiveUser, user?.id]);
+
+  const fetchVisibleDevModules = React.useCallback(async () => {
+    if (!isApprovedActiveUser || !user?.id) {
+      setVisibleDevModules([]);
+      setVisibleDevModulesLoaded(false);
+      return;
+    }
+    try {
+      const res = await fetch("/api/dev-center/visible", { cache: "no-store" });
+      if (res.ok) {
+        const data = await safeReadJson<any>(res, {});
+        setVisibleDevModules(Array.isArray(data.modules) ? data.modules : []);
+        setVisibleDevModulesLoaded(true);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, [isApprovedActiveUser, user?.id]);
+
   useEffect(() => {
     if (isApprovedActiveUser && user?.id) {
       void refreshBranding(user);
       void refreshAppDesign(user);
+      void refreshUltimateRuntime(user);
       void fetchDynamicModules();
+      void fetchVisibleAddons();
+      void fetchVisibleDevModules();
     } else {
       void refreshBranding(null);
       void refreshAppDesign(null);
+      void refreshUltimateRuntime(null);
       setDynamicModules([]);
       setDynamicModulesLoaded(false);
+      setVisibleAddons([]);
+      setVisibleAddonsLoaded(false);
+      setVisibleDevModules([]);
+      setVisibleDevModulesLoaded(false);
     }
-  }, [isApprovedActiveUser, user?.id, user?.role, refreshBranding, refreshAppDesign, fetchDynamicModules]);
+  }, [
+    isApprovedActiveUser,
+    user?.id,
+    user?.role,
+    refreshBranding,
+    refreshAppDesign,
+    refreshUltimateRuntime,
+    fetchDynamicModules,
+    fetchVisibleAddons,
+    fetchVisibleDevModules,
+  ]);
 
   useSyncRefresh(
-    ["dynamic_modules", "settings", "branding", "app_design", "*"],
+    ["dev_center", "addons", "dynamic_modules", "settings", "branding", "app_design", "employees", "*"],
     () => {
       if (isApprovedActiveUser && user?.id) {
         void fetchDynamicModules();
+        void fetchVisibleAddons();
+        void fetchVisibleDevModules();
         void refreshSettings();
         void refreshBranding(user);
         void refreshAppDesign(user);
+        void refreshUltimateRuntime(user);
       }
     },
     isApprovedActiveUser
@@ -698,10 +780,40 @@ function MainDashboard() {
       }
       return;
     }
+    if (typeof activeTab === "string" && activeTab.startsWith("addon:")) {
+      if (visibleAddonsLoaded && user?.role !== "owner") {
+        const addonId = activeTab.slice("addon:".length);
+        const allowed = visibleAddons.some((a) => a.id === addonId);
+        if (!allowed) {
+          setActiveTab(getDefaultLandingTabForUser(user));
+        }
+      }
+      return;
+    }
+    if (typeof activeTab === "string" && activeTab.startsWith("dev:")) {
+      if (visibleDevModulesLoaded && user?.role !== "owner") {
+        const devId = activeTab.slice("dev:".length);
+        const allowed = visibleDevModules.some((m) => m.id === devId);
+        if (!allowed) {
+          setActiveTab(getDefaultLandingTabForUser(user));
+        }
+      }
+      return;
+    }
     if (user && !canAccessTab(user, activeTab)) {
       setActiveTab(getDefaultLandingTabForUser(user));
     }
-  }, [isApprovedActiveUser, user, activeTab, dynamicModules, dynamicModulesLoaded]);
+  }, [
+    isApprovedActiveUser,
+    user,
+    activeTab,
+    dynamicModules,
+    dynamicModulesLoaded,
+    visibleAddons,
+    visibleAddonsLoaded,
+    visibleDevModules,
+    visibleDevModulesLoaded,
+  ]);
 
   // Handle Service Worker notification click message when app is already open
   React.useEffect(() => {
@@ -1041,6 +1153,47 @@ function MainDashboard() {
 
     const defaultHome = getDefaultLandingTabForUser(user);
 
+    if (typeof activeTab === "string" && activeTab.startsWith("dev:")) {
+      const devId = activeTab.slice("dev:".length) as DevCenterModuleId;
+      const isAllowed = user?.role === "owner" || visibleDevModules.some((m) => m.id === devId);
+      if (isAllowed) {
+        return (
+          <DevCenterWorkspace
+            key={devId}
+            moduleId={devId}
+            onBack={() => navigateTo(defaultHome)}
+          />
+        );
+      }
+      return (
+        <CommandCenterDashboard
+          onNavigate={navigateTo}
+          onOpenAlertDetails={() => navigateTo("incidents")}
+        />
+      );
+    }
+
+    if (typeof activeTab === "string" && activeTab.startsWith("addon:")) {
+      const addonId = activeTab.slice("addon:".length) as RaseenAddonId;
+      const isAllowed = user?.role === "owner" || visibleAddons.some((a) => a.id === addonId);
+      if (isAllowed) {
+        return (
+          <RaseenAddonsWorkspace
+            key={addonId}
+            addonId={addonId}
+            onBack={() => navigateTo(defaultHome)}
+            onNavigate={navigateTo}
+          />
+        );
+      }
+      return (
+        <CommandCenterDashboard
+          onNavigate={navigateTo}
+          onOpenAlertDetails={() => navigateTo("incidents")}
+        />
+      );
+    }
+
     if (typeof activeTab === "string" && activeTab.startsWith("dynamic:")) {
       const modId = activeTab.slice("dynamic:".length);
       const matchedModule = dynamicModules.find(
@@ -1124,7 +1277,12 @@ function MainDashboard() {
         return <EmployeeDirectoryScreen onNavigate={navigateTo} />;
       case "dashboard":
         return isEmployeeAppExperience ? (
-          <EmployeeHomeScreen onNavigate={navigateTo} dynamicModules={dynamicModules} />
+          <EmployeeHomeScreen
+            onNavigate={navigateTo}
+            dynamicModules={dynamicModules}
+            visibleAddons={visibleAddons}
+            visibleDevModules={visibleDevModules}
+          />
         ) : (
           <CommandCenterDashboard
             onNavigate={navigateTo}
@@ -1182,6 +1340,8 @@ function MainDashboard() {
         return <FireExtinguishersView onBack={() => navigateTo(defaultHome)} />;
       case "fire_training":
         return <FireSafetyTrainingView onBack={() => navigateTo(defaultHome)} />;
+      case "drills_center":
+        return <DrillsPerformanceCenterView onBack={() => navigateTo(defaultHome)} />;
       case "first_aid_center":
         return <FirstAidCenterView onBack={() => navigateTo(defaultHome)} />;
       case "ai_intelligence_center":
@@ -1397,6 +1557,8 @@ function MainDashboard() {
             activeTab={activeTab}
             onNavigate={navigateTo}
             dynamicModules={dynamicModules}
+            visibleAddons={visibleAddons}
+            visibleDevModules={visibleDevModules}
             isPreviewAsEmployee={isPreviewAsEmployee}
             onExitEmployeePreview={
               isPreviewAsEmployee
@@ -1543,6 +1705,8 @@ function MainDashboard() {
                 onTabChange={navigateTo}
                 forceEmployeePreview={isPreviewAsEmployee}
                 dynamicModules={dynamicModules}
+                visibleAddons={visibleAddons}
+                visibleDevModules={visibleDevModules}
               />
             </div>
 
@@ -1587,6 +1751,8 @@ function MainDashboard() {
               onCloseMobileDrawer={() => setShowMobileMenu(false)}
               forceEmployeePreview={isPreviewAsEmployee}
               dynamicModules={dynamicModules}
+              visibleAddons={visibleAddons}
+              visibleDevModules={visibleDevModules}
             />
           </div>
         </div>
@@ -1597,6 +1763,34 @@ function MainDashboard() {
         isOpen={isInstallModalOpen}
         onClose={() => setIsInstallModalOpen(false)}
       />
+
+      {/* Ultimate Design Studio Published Welcome & Startup Splash Screen */}
+      {(() => {
+        const ws = ultimateRuntime?.welcomeScreen;
+        if (!ws?.enabled) return null;
+        const welcomeKey = `raseen_ultimate_welcome_v${ultimateRuntime?.versionNumber ?? 1}_${ws.updatedAt || "0"}_${user?.role || "guest"}`;
+        if (dismissedWelcomeKey === welcomeKey) return null;
+        try {
+          if (sessionStorage.getItem(welcomeKey) === "1") return null;
+        } catch {
+          // ignore storage errors
+        }
+        return (
+          <WelcomeSplashOverlay
+            config={ws}
+            userRole={user?.role}
+            userName={user?.name}
+            onFinish={() => {
+              try {
+                sessionStorage.setItem(welcomeKey, "1");
+              } catch {
+                // ignore storage errors
+              }
+              setDismissedWelcomeKey(welcomeKey);
+            }}
+          />
+        );
+      })()}
 
       {/* Login / Self-Registration Modal */}
       {authModalOpen && (

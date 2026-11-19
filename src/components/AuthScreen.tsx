@@ -57,6 +57,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const {
     login,
     loginOwner,
+    loginOwnerWithRecoveryCode,
     register,
     pendingRegistration,
     checkPendingRegistrationStatus,
@@ -68,7 +69,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     resetPassword,
     isLoading,
   } = useAuth();
-  const { branding, sharedSettings, activeOrganization } = useSettings();
+  const {
+    branding,
+    sharedSettings,
+    activeOrganization,
+    isStandaloneOrgMode,
+    unifiedOrganizations,
+    selectUnifiedOrganization,
+    scopedOrgSlug,
+    ultimateRuntime,
+  } = useSettings();
   const allowSelfRegistration =
     sharedSettings?.allowSelfRegistration !== false &&
     branding.allowSelfRegistration !== false &&
@@ -77,15 +87,32 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const isOrgSuspended =
     branding.organizationStatus === "suspended" || activeOrganization?.status === "suspended";
   const loginBgUrl =
-    branding.loginBgImageUrl || activeOrganization?.loginDesign?.loginBgImageUrl || null;
+    branding.loginBgImageUrl ||
+    activeOrganization?.loginDesign?.loginBgImageUrl ||
+    ultimateRuntime?.loginDesign?.loginBgImageUrl ||
+    null;
   const loginOverlayOpacity = Math.min(
     90,
-    Math.max(15, Number(branding.loginOverlayOpacity ?? activeOrganization?.loginDesign?.loginOverlayOpacity ?? 62))
+    Math.max(
+      15,
+      Number(
+        branding.loginOverlayOpacity ??
+          activeOrganization?.loginDesign?.loginOverlayOpacity ??
+          ultimateRuntime?.loginDesign?.loginOverlayOpacity ??
+          62
+      )
+    )
   );
   const loginWelcomeTitle =
-    branding.loginWelcomeTitle || activeOrganization?.loginDesign?.loginWelcomeTitle || "";
+    branding.loginWelcomeTitle ||
+    activeOrganization?.loginDesign?.loginWelcomeTitle ||
+    ultimateRuntime?.loginDesign?.loginWelcomeTitle ||
+    "";
   const loginWelcomeSubtitle =
-    branding.loginWelcomeSubtitle || activeOrganization?.loginDesign?.loginWelcomeSubtitle || "";
+    branding.loginWelcomeSubtitle ||
+    activeOrganization?.loginDesign?.loginWelcomeSubtitle ||
+    ultimateRuntime?.loginDesign?.loginWelcomeSubtitle ||
+    "";
 
   const localBinding = getLocalBiometricBinding();
 
@@ -114,6 +141,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [password, setPassword] = useState("");
   const [ownerIdentityInput, setOwnerIdentityInput] = useState("");
   const [ownerPasswordInput, setOwnerPasswordInput] = useState("");
+  const [ownerLoginMethod, setOwnerLoginMethod] = useState<"password" | "recovery_code">("password");
+  const [ownerRecoveryCodeInput, setOwnerRecoveryCodeInput] = useState("");
   const [rememberMe] = useState(() => localStorage.getItem("remember_me") === "true");
   const [biometricScanningModality, setBiometricScanningModality] =
     useState<BiometricModality | null>(null);
@@ -247,6 +276,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setSuccessMessage(null);
 
     const cleanId = ownerIdentityInput.trim();
+    if (ownerLoginMethod === "recovery_code") {
+      const cleanCode = ownerRecoveryCodeInput.trim();
+      if (!cleanId || !cleanCode) {
+        setError("يرجى إدخال معرّف المالك ورمز الدخول المؤقت.");
+        return;
+      }
+      const result = await loginOwnerWithRecoveryCode(cleanId, cleanCode);
+      if (!result.success) {
+        setError(
+          result.error ||
+            "تعذر الدخول بالرمز المؤقت. يرجى التحقق من معرّف المالك وصلاحية الرمز المؤقت."
+        );
+        return;
+      }
+      setOwnerRecoveryCodeInput("");
+      onClose?.();
+      return;
+    }
+
     if (!cleanId || !ownerPasswordInput.trim()) {
       setError("يرجى إدخال معرّف المالك وكلمة المرور.");
       return;
@@ -465,7 +513,54 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             {loginWelcomeSubtitle}
           </p>
         )}
+        {isStandaloneOrgMode && activeOrganization && (
+          <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300/70 dark:border-emerald-500/40 text-[10.5px] font-black text-emerald-800 dark:text-emerald-200">
+            <Building2 className="w-3.5 h-3.5" />
+            <span>تطبيق مستقل — {activeOrganization.name}</span>
+          </div>
+        )}
       </div>
+
+      {/* Unified Multi-Tenant Organization Selector (hidden in Standalone Mode) */}
+      {!isStandaloneOrgMode && mode === "login" && unifiedOrganizations.length > 1 && (
+        <div className="mb-3.5 p-2.5 rounded-2xl bg-[#f1f8fc] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468]">
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <span className="text-[11px] font-black text-[#0a2540] dark:text-cyan-200 flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-[#0891b2]" />
+              <span>التطبيق الموحد — اختر جهتك</span>
+            </span>
+            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+              أو سجّل دخولك للتعرف التلقائي
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {unifiedOrganizations.map((orgItem) => {
+              const isSelected =
+                (scopedOrgSlug && scopedOrgSlug.toLowerCase() === orgItem.slug.toLowerCase()) ||
+                (!scopedOrgSlug && activeOrganization?.id === orgItem.id) ||
+                (!scopedOrgSlug && !activeOrganization && orgItem.isDefaultRaseen);
+              return (
+                <button
+                  key={orgItem.id}
+                  type="button"
+                  onClick={() => void selectUnifiedOrganization(orgItem.slug)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                    isSelected
+                      ? "bg-[#0a2540] text-white border-[#0891b2] shadow-xs"
+                      : "bg-white dark:bg-[#09213a] text-slate-700 dark:text-slate-200 border-[#cadce9] dark:border-[#184468] hover:border-[#0891b2]"
+                  }`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: orgItem.secondaryColor || orgItem.primaryColor }}
+                  />
+                  <span className="truncate max-w-[140px]">{orgItem.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {isOrgSuspended && (
         <div className="mb-3 p-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-500/40 rounded-xl text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
@@ -1259,10 +1354,46 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         )}
 
+        {/* Owner Login Method Switcher: Official Password vs One-Time Temporary Recovery Code */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#041222] border border-cyan-400/25 mb-4">
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              setSuccessMessage(null);
+              setOwnerLoginMethod("password");
+            }}
+            className={`py-2 px-2.5 rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              ownerLoginMethod === "password"
+                ? "bg-amber-400 text-slate-950 shadow-sm"
+                : "text-slate-300 hover:bg-white/10"
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>كلمة المرور الرسمية</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              setSuccessMessage(null);
+              setOwnerLoginMethod("recovery_code");
+            }}
+            className={`py-2 px-2.5 rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              ownerLoginMethod === "recovery_code"
+                ? "bg-cyan-400 text-slate-950 shadow-sm"
+                : "text-slate-300 hover:bg-white/10"
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>رمز دخول مؤقت</span>
+          </button>
+        </div>
+
         <form onSubmit={handleOwnerLoginSubmit} className="space-y-3.5">
           <div>
             <label className="block text-[11px] font-bold text-amber-200/95 mb-1.5">
-              معرّف المالك (رقم الجوال أو المعرف الوظيفي أو البريد)
+              معرّف المالك (رقم الجوال أو المعرف الوظيفي أو اسم المستخدم)
             </label>
             <div className="relative">
               <input
@@ -1271,49 +1402,94 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 autoComplete="username"
                 value={ownerIdentityInput}
                 onChange={(e) => setOwnerIdentityInput(e.target.value)}
-                placeholder="مثال: 05XXXXXXXX أو OWN-001"
+                placeholder="مثال: OWN-001 أو 05XXXXXXXX"
                 className="w-full h-12 bg-[#041222] border border-cyan-500/35 rounded-xl px-4 pl-11 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400 text-right font-medium"
               />
               <div className="absolute left-3.5 top-3.5 text-amber-300/80">
-                <KeyRound className="w-4 h-4" />
+                <User className="w-4 h-4" />
               </div>
             </div>
           </div>
 
-          <div>
-            <label className="block text-[11px] font-bold text-amber-200/95 mb-1.5">
-              كلمة مرور المالك
-            </label>
-            <div className="relative">
-              <input
-                type="password"
-                required
-                autoComplete="current-password"
-                value={ownerPasswordInput}
-                onChange={(e) => setOwnerPasswordInput(e.target.value)}
-                placeholder="أدخل كلمة مرور حساب المالك"
-                className="w-full h-12 bg-[#041222] border border-cyan-500/35 rounded-xl px-4 pl-11 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400 text-right font-medium"
-              />
-              <div className="absolute left-3.5 top-3.5 text-amber-300/80">
-                <Lock className="w-4 h-4" />
+          {ownerLoginMethod === "password" ? (
+            <div>
+              <label className="block text-[11px] font-bold text-amber-200/95 mb-1.5">
+                كلمة مرور المالك الرسمية
+              </label>
+              <div className="relative">
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={ownerPasswordInput}
+                  onChange={(e) => setOwnerPasswordInput(e.target.value)}
+                  placeholder="أدخل كلمة مرور حساب المالك"
+                  className="w-full h-12 bg-[#041222] border border-cyan-500/35 rounded-xl px-4 pl-11 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400 text-right font-medium"
+                />
+                <div className="absolute left-3.5 top-3.5 text-amber-300/80">
+                  <Lock className="w-4 h-4" />
+                </div>
               </div>
             </div>
-          </div>
+          ) : (
+            <div>
+              <label className="block text-[11px] font-bold text-cyan-200 mb-1.5">
+                رمز الدخول المؤقت (صالح لمرة واحدة فقط)
+              </label>
+              <div className="relative">
+                <input
+                  type="text"
+                  dir="ltr"
+                  required
+                  autoComplete="one-time-code"
+                  value={ownerRecoveryCodeInput}
+                  onChange={(e) => setOwnerRecoveryCodeInput(e.target.value.toUpperCase())}
+                  placeholder="RSN-XXXX-XXXX"
+                  className="w-full h-12 bg-[#041222] border border-cyan-400/50 rounded-xl px-4 pl-11 text-sm font-mono tracking-widest uppercase text-cyan-200 placeholder-slate-500 focus:outline-none focus:border-cyan-300 text-center font-bold"
+                />
+                <div className="absolute left-3.5 top-3.5 text-cyan-300">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="p-2.5 rounded-xl bg-amber-400/10 border border-amber-400/25 text-[10.5px] text-amber-100/90 leading-relaxed flex items-start gap-2">
             <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
             <span>
-              الدخول عبر هذه الواجهة متاح <strong>لحساب المالك فقط</strong>. يتم رفض أي محاولة دخول بحسابات الموظفين أو المدراء وتسجيلها في سجل الأمان.
+              {ownerLoginMethod === "recovery_code" ? (
+                <>
+                  الرمز المؤقت مخصص <strong>لحساب المالك الرئيسي فقط</strong>، صالح لمرة واحدة ولمدة محدودة. فور نجاح الدخول سيُطلب تعيين كلمة مرور رسمية جديدة وإلغاء الرمز المؤقت نهائياً مع توثيق العملية في سجل الأمان.
+                </>
+              ) : (
+                <>
+                  الدخول عبر هذه الواجهة متاح <strong>لحساب المالك فقط</strong>. يتم رفض أي محاولة دخول بحسابات الموظفين أو المدراء وتسجيلها في سجل الأمان.
+                </>
+              )}
             </span>
           </div>
 
           <button
             type="submit"
             disabled={isLoading}
-            className="w-full h-12 rounded-xl bg-gradient-to-l from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-300 active:scale-[0.99] text-slate-950 text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer disabled:opacity-60"
+            className={`w-full h-12 rounded-xl active:scale-[0.99] text-slate-950 text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer disabled:opacity-60 ${
+              ownerLoginMethod === "recovery_code"
+                ? "bg-gradient-to-l from-cyan-400 via-sky-300 to-cyan-400 hover:from-cyan-300 hover:to-sky-200"
+                : "bg-gradient-to-l from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-300"
+            }`}
           >
-            <Crown className="w-4 h-4" />
-            <span>{isLoading ? "جارٍ التحقق من حساب المالك..." : "الدخول إلى مركز المالك"}</span>
+            {ownerLoginMethod === "recovery_code" ? (
+              <KeyRound className="w-4 h-4" />
+            ) : (
+              <Crown className="w-4 h-4" />
+            )}
+            <span>
+              {isLoading
+                ? "جارٍ التحقق الأمني..."
+                : ownerLoginMethod === "recovery_code"
+                ? "الدخول المؤقت واستعادة كلمة المرور الرسمية"
+                : "الدخول إلى مركز المالك"}
+            </span>
           </button>
 
           {ownerSetupAvailable && (

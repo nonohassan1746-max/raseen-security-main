@@ -5,7 +5,9 @@ import {
   BrandingAuditLogRecord,
   OrganizationBranding,
   PublicOrganizationInfo,
+  PublicUnifiedOrgItem,
   SharedAppSettingsConfig,
+  UltimateStudioRuntimePayload,
   AuthUser as User,
 } from "../types";
 import {
@@ -161,6 +163,37 @@ function buildAuthHeaders(actor?: Partial<User> | null): Record<string, string> 
 }
 
 export const SCOPED_ORG_STORAGE_KEY = "raseen_scoped_org_slug";
+export const SCOPED_STANDALONE_KEY = "raseen_standalone_org_mode";
+
+export function getStandaloneOrgModeParam(): boolean {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const modeParam = (params.get("mode") || "").trim().toLowerCase();
+    const hasOrgParam = Boolean((params.get("org") || params.get("tenant") || "").trim());
+    if (modeParam === "standalone" && hasOrgParam) {
+      try {
+        sessionStorage.setItem(SCOPED_STANDALONE_KEY, "1");
+      } catch {
+        // ignore storage errors
+      }
+      return true;
+    }
+    if (modeParam === "unified") {
+      try {
+        sessionStorage.removeItem(SCOPED_STANDALONE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      return false;
+    }
+    return (
+      sessionStorage.getItem(SCOPED_STANDALONE_KEY) === "1" &&
+      Boolean(sessionStorage.getItem(SCOPED_ORG_STORAGE_KEY))
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function getScopedTenantParam(): string {
   try {
@@ -394,8 +427,14 @@ interface SettingsContextType {
   activeAppDesign: AppDesignConfig | null;
   sharedSettings: SharedAppSettingsConfig | null;
   scopedOrgSlug: string;
+  isStandaloneOrgMode: boolean;
+  unifiedOrganizations: PublicUnifiedOrgItem[];
+  refreshUnifiedOrganizations: () => Promise<void>;
+  selectUnifiedOrganization: (slug: string | null) => Promise<void>;
   activeOrganization: PublicOrganizationInfo | null;
   refreshAppDesign: (actor?: Partial<User> | null) => Promise<void>;
+  ultimateRuntime: UltimateStudioRuntimePayload | null;
+  refreshUltimateRuntime: (actor?: Partial<User> | null) => Promise<void>;
   unifiedRealtimeSync: (options?: {
     resources?: SyncResource[];
     actor?: Partial<User> | null;
@@ -442,7 +481,10 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [brandingLoading, setBrandingLoading] = useState<boolean>(true);
   const [activeAppDesign, setActiveAppDesign] = useState<AppDesignConfig | null>(null);
   const [sharedSettings, setSharedSettings] = useState<SharedAppSettingsConfig | null>(null);
+  const [ultimateRuntime, setUltimateRuntime] = useState<UltimateStudioRuntimePayload | null>(null);
   const [scopedOrgSlug, setScopedOrgSlug] = useState<string>(() => getScopedTenantParam());
+  const [isStandaloneOrgMode, setIsStandaloneOrgMode] = useState<boolean>(() => getStandaloneOrgModeParam());
+  const [unifiedOrganizations, setUnifiedOrganizations] = useState<PublicUnifiedOrgItem[]>([]);
   const [activeOrganization, setActiveOrganization] = useState<PublicOrganizationInfo | null>(null);
   const lastActorRef = useRef<Partial<User> | null>(null);
   const unifiedSyncRef = useRef<UnifiedRealtimeSyncController | null>(null);
@@ -585,6 +627,69 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, []);
 
+  const refreshUnifiedOrganizations = useCallback(async () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    try {
+      const res = await fetch("/api/public/organizations", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data?.organizations)) {
+        setUnifiedOrganizations(data.organizations as PublicUnifiedOrgItem[]);
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
+
+  const refreshUltimateRuntime = useCallback(async (actor?: Partial<User> | null) => {
+    if (actor !== undefined) {
+      lastActorRef.current = actor;
+    }
+    const targetActor = actor !== undefined ? actor : lastActorRef.current;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    try {
+      const scopedTenant = getScopedTenantParam();
+      const url =
+        scopedTenant && (!targetActor?.id || targetActor.role === "owner")
+          ? `/api/ultimate-studio/runtime?org=${encodeURIComponent(scopedTenant)}`
+          : "/api/ultimate-studio/runtime";
+      const res = await fetch(url, {
+        cache: "no-store",
+        headers: buildAuthHeaders(targetActor),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && typeof data === "object" && data.welcomeScreen) {
+        setUltimateRuntime(data as UltimateStudioRuntimePayload);
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
+
+  const selectUnifiedOrganization = useCallback(
+    async (slug: string | null) => {
+      const clean = (slug || "").trim();
+      try {
+        sessionStorage.removeItem(SCOPED_STANDALONE_KEY);
+        if (clean) {
+          sessionStorage.setItem(SCOPED_ORG_STORAGE_KEY, clean);
+        } else {
+          sessionStorage.removeItem(SCOPED_ORG_STORAGE_KEY);
+        }
+      } catch {
+        // ignore storage errors
+      }
+      setIsStandaloneOrgMode(false);
+      setScopedOrgSlug(clean);
+      await Promise.all([
+        refreshBranding(lastActorRef.current),
+        refreshUltimateRuntime(lastActorRef.current),
+      ]);
+    },
+    [refreshBranding, refreshUltimateRuntime]
+  );
+
   useEffect(() => {
     applyActiveAppDesignVariables(activeAppDesign, branding);
     if (typeof document !== "undefined") {
@@ -621,16 +726,24 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     refreshBranding();
     refreshSettings();
     void refreshAppDesign();
-  }, [refreshBranding, refreshSettings, refreshAppDesign]);
+    void refreshUltimateRuntime();
+    void refreshUnifiedOrganizations();
+  }, [refreshBranding, refreshSettings, refreshAppDesign, refreshUltimateRuntime, refreshUnifiedOrganizations]);
 
   // الدالة الموحدة للمزامنة الفورية (WebSockets + Polling التكيفي)
   useEffect(() => {
     const controller = createUnifiedRealtimeSync({
-      resources: ["settings", "branding", "app_design"],
+      resources: ["settings", "branding", "app_design", "dynamic_modules"],
       fallbackPollIntervalMs: 15000,
       heartbeatPollIntervalMs: 60000,
       onSync: async () => {
-        await Promise.all([refreshSettings(), refreshBranding(), refreshAppDesign()]);
+        await Promise.all([
+          refreshSettings(),
+          refreshBranding(),
+          refreshAppDesign(),
+          refreshUltimateRuntime(),
+          refreshUnifiedOrganizations(),
+        ]);
         const current = syncBus.getStatus();
         setRealtimeSyncStatus((prev) => ({
           ...prev,
@@ -656,7 +769,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         unifiedSyncRef.current = null;
       }
     };
-  }, [refreshBranding, refreshSettings, refreshAppDesign]);
+  }, [refreshBranding, refreshSettings, refreshAppDesign, refreshUltimateRuntime, refreshUnifiedOrganizations]);
 
   const unifiedRealtimeSync = useCallback(
     async (options?: {
@@ -957,8 +1070,14 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         activeAppDesign,
         sharedSettings,
         scopedOrgSlug,
+        isStandaloneOrgMode,
+        unifiedOrganizations,
+        refreshUnifiedOrganizations,
+        selectUnifiedOrganization,
         activeOrganization,
         refreshAppDesign,
+        ultimateRuntime,
+        refreshUltimateRuntime,
         unifiedRealtimeSync,
         realtimeSyncStatus,
       }}

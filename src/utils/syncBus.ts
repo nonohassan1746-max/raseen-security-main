@@ -36,6 +36,9 @@ export type SyncResource =
   | "employee_chat"
   | "key_management"
   | "maintenance"
+  | "drills"
+  | "addons"
+  | "dev_center"
   | "notifications";
 
 export type SyncTransportMode = "websocket" | "sse" | "polling";

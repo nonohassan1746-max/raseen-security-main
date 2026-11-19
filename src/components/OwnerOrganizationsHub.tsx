@@ -39,6 +39,7 @@ import {
   Upload,
   UserPlus,
   Users,
+  Wand2,
   X,
 } from "lucide-react";
 import {
@@ -52,6 +53,7 @@ import {
   OrganizationAnalyticsReport,
   OrganizationCategory,
   OrganizationConfigPayload,
+  OrganizationOperationMode,
   OrganizationRecord,
   OrganizationReportPeriod,
   OrganizationSectionRule,
@@ -70,7 +72,14 @@ type PreviewMode = "login" | "manager" | "employee";
 interface OwnerOrganizationsHubProps {
   onNotify: (type: "success" | "error", text: string) => void;
   onChanged?: () => void;
+  onOpenInDesignStudio?: (orgId: string) => void;
 }
+
+const OPERATION_MODE_LABELS: Record<OrganizationOperationMode, string> = {
+  both: "تطبيق موحد + تطبيق مستقل",
+  unified: "تطبيق موحد فقط",
+  standalone: "تطبيق مستقل فقط",
+};
 
 const CATEGORY_LABELS: Record<OrganizationCategory, string> = {
   government: "جهة حكومية / وزارة",
@@ -178,9 +187,10 @@ function downloadTextFile(filename: string, content: string, mime: string) {
 export const OwnerOrganizationsHub: React.FC<OwnerOrganizationsHubProps> = ({
   onNotify,
   onChanged,
+  onOpenInDesignStudio,
 }) => {
   const { user } = useAuth();
-  const { refreshBranding, refreshAppDesign } = useSettings();
+  const { refreshBranding, refreshAppDesign, refreshUnifiedOrganizations } = useSettings();
 
   const [subTab, setSubTab] = useState<HubSubTab>("monitor");
   const [organizations, setOrganizations] = useState<OrganizationRecord[]>([]);
@@ -189,6 +199,7 @@ export const OwnerOrganizationsHub: React.FC<OwnerOrganizationsHubProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "suspended">("all");
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
+  const [updatingModeOrgId, setUpdatingModeOrgId] = useState<string | null>(null);
 
   // Create Organization Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -198,6 +209,7 @@ export const OwnerOrganizationsHub: React.FC<OwnerOrganizationsHubProps> = ({
     englishName: "",
     slug: "",
     category: "company" as OrganizationCategory,
+    operationMode: "both" as OrganizationOperationMode,
     departmentName: "إدارة الأمن والسلامة",
     primaryColor: "#0a2540",
     secondaryColor: "#0891b2",
@@ -453,20 +465,54 @@ export const OwnerOrganizationsHub: React.FC<OwnerOrganizationsHubProps> = ({
     });
   }, [organizations, searchQuery, statusFilter]);
 
-  const buildOrgUrl = (slug: string) => {
+  const buildOrgUrl = (slug: string, standalone = false) => {
     const origin = typeof window !== "undefined" ? window.location.origin : "";
+    if (standalone) {
+      return `${origin}/?org=${encodeURIComponent(slug)}&mode=standalone`;
+    }
     return slug === "raseen" ? `${origin}/` : `${origin}/?org=${encodeURIComponent(slug)}`;
   };
 
-  const handleCopyOrgUrl = async (slug: string) => {
-    const url = buildOrgUrl(slug);
+  const handleCopyOrgUrl = async (slug: string, standalone = false) => {
+    const url = buildOrgUrl(slug, standalone);
+    const key = standalone ? `${slug}:standalone` : slug;
     try {
       await navigator.clipboard.writeText(url);
-      setCopiedSlug(slug);
-      onNotify("success", `تم نسخ رابط الجهة: ${url}`);
-      setTimeout(() => setCopiedSlug((prev) => (prev === slug ? null : prev)), 2200);
+      setCopiedSlug(key);
+      onNotify("success", `تم نسخ ${standalone ? "رابط التطبيق المستقل" : "رابط الجهة"}: ${url}`);
+      setTimeout(() => setCopiedSlug((prev) => (prev === key ? null : prev)), 2200);
     } catch {
       onNotify("error", "تعذر النسخ التلقائي — يمكنك نسخ الرابط يدوياً.");
+    }
+  };
+
+  const handleUpdateOperationMode = async (
+    org: OrganizationRecord,
+    nextMode: OrganizationOperationMode
+  ) => {
+    setUpdatingModeOrgId(org.id);
+    try {
+      const res = await fetch(`/api/owner/organizations/${encodeURIComponent(org.id)}`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: JSON.stringify({ operationMode: nextMode }),
+      });
+      const data = await safeReadJson<any>(res, {});
+      if (!res.ok) {
+        onNotify("error", extractApiErrorMessage(res, data, "تعذر تحديث طريقة تشغيل الجهة."));
+        return;
+      }
+      onNotify(
+        "success",
+        `تم تحديث طريقة تشغيل "${org.name}" إلى: ${OPERATION_MODE_LABELS[nextMode]}.`
+      );
+      await loadOrganizations(true);
+      await refreshUnifiedOrganizations();
+      onChanged?.();
+    } catch (err: any) {
+      onNotify("error", err?.message || "تعذر الاتصال بالخادم.");
+    } finally {
+      setUpdatingModeOrgId(null);
     }
   };
 
@@ -486,6 +532,7 @@ export const OwnerOrganizationsHub: React.FC<OwnerOrganizationsHubProps> = ({
           englishName: newOrgForm.englishName.trim(),
           slug: newOrgForm.slug.trim(),
           category: newOrgForm.category,
+          operationMode: newOrgForm.operationMode,
           departmentName: newOrgForm.departmentName.trim(),
           primaryColor: newOrgForm.primaryColor,
           secondaryColor: newOrgForm.secondaryColor,
@@ -1306,32 +1353,68 @@ export const OwnerOrganizationsHub: React.FC<OwnerOrganizationsHubProps> = ({
                       </td>
 
                       <td className="py-3 px-3">
-                        <div className="flex items-center gap-1.5">
-                          <code dir="ltr" className="text-[11px] font-mono text-[#0891b2] dark:text-cyan-300 bg-[#f4f9fd] dark:bg-[#06182c] px-2 py-0.5 rounded border border-[#cadce9] dark:border-[#184468]">
-                            {org.isDefaultRaseen ? "/" : `/?org=${org.slug}`}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyOrgUrl(org.slug)}
-                            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#103050] text-slate-500 dark:text-slate-300 cursor-pointer"
-                            title="نسخ الرابط الكامل"
-                          >
-                            {copiedSlug === org.slug ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-500" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          <a
-                            href={buildOrgUrl(org.slug)}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#103050] text-slate-500 dark:text-slate-300"
-                            title="فتح بوابة الجهة"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        </div>
+                        {(() => {
+                          const opMode: OrganizationOperationMode =
+                            org.operationMode === "unified" ||
+                            org.operationMode === "standalone" ||
+                            org.operationMode === "both"
+                              ? org.operationMode
+                              : "both";
+                          const supportsStandalone = opMode === "standalone" || opMode === "both";
+                          return (
+                            <div className="space-y-1.5 min-w-[195px]">
+                              <select
+                                value={opMode}
+                                disabled={updatingModeOrgId === org.id}
+                                onChange={(e) =>
+                                  void handleUpdateOperationMode(
+                                    org,
+                                    e.target.value as OrganizationOperationMode
+                                  )
+                                }
+                                className="w-full h-7 px-2 rounded-lg bg-[#f4f9fd] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] text-[10.5px] font-bold text-[#0a2540] dark:text-cyan-200 cursor-pointer"
+                                title="تحديد طريقة تشغيل الجهة"
+                              >
+                                <option value="both">موحد + مستقل معاً</option>
+                                <option value="unified">تطبيق موحد فقط</option>
+                                <option value="standalone">تطبيق مستقل فقط</option>
+                              </select>
+                              <div className="flex items-center gap-1">
+                                <code
+                                  dir="ltr"
+                                  className="text-[10.5px] font-mono text-[#0891b2] dark:text-cyan-300 bg-[#f4f9fd] dark:bg-[#06182c] px-2 py-0.5 rounded border border-[#cadce9] dark:border-[#184468] truncate max-w-[155px]"
+                                >
+                                  {supportsStandalone
+                                    ? `/?org=${org.slug}&mode=standalone`
+                                    : org.isDefaultRaseen
+                                    ? "/"
+                                    : `/?org=${org.slug}`}
+                                </code>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyOrgUrl(org.slug, supportsStandalone)}
+                                  className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-[#103050] text-slate-500 dark:text-slate-300 cursor-pointer"
+                                  title={supportsStandalone ? "نسخ رابط التطبيق المستقل" : "نسخ رابط الجهة"}
+                                >
+                                  {copiedSlug === (supportsStandalone ? `${org.slug}:standalone` : org.slug) ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <a
+                                  href={buildOrgUrl(org.slug, supportsStandalone)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-[#103050] text-slate-500 dark:text-slate-300"
+                                  title={supportsStandalone ? "تشغيل كتطبيق مستقل" : "فتح بوابة الجهة"}
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       <td className="py-3 px-3">
@@ -1403,6 +1486,18 @@ export const OwnerOrganizationsHub: React.FC<OwnerOrganizationsHubProps> = ({
 
                       <td className="py-3 px-4">
                         <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          {onOpenInDesignStudio && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenInDesignStudio(org.id)}
+                              className="h-8 px-2.5 rounded-lg bg-[#0a2540] hover:bg-[#0d3154] border border-cyan-400/40 text-[11px] font-black text-white flex items-center gap-1 cursor-pointer shadow-xs"
+                              title="تخصيص كامل الهوية والواجهات والشعارات في استديو التصميم الشامل AI"
+                            >
+                              <Wand2 className="w-3.5 h-3.5 text-amber-300" />
+                              <span>استديو التصميم AI</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => {
@@ -3272,6 +3367,54 @@ export const OwnerOrganizationsHub: React.FC<OwnerOrganizationsHubProps> = ({
                     className="w-full h-10 px-3 rounded-xl bg-[#f7fbfe] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] font-mono text-slate-900 dark:text-white"
                   />
                 </label>
+              </div>
+
+              {/* Operation Mode Selection */}
+              <div className="p-3 rounded-xl bg-[#f4f9fd] dark:bg-[#06182c] border border-[#cadce9] dark:border-[#184468] space-y-2">
+                <div className="font-black text-[#0a2540] dark:text-white flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-[#0891b2]" />
+                  <span>طريقة تشغيل الجهة في منظومة رَصِين</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(
+                    [
+                      {
+                        value: "both" as const,
+                        title: "موحد + مستقل معاً",
+                        desc: "تظهر في التطبيق الموحد ولها رابط مستقل خاص بها",
+                      },
+                      {
+                        value: "unified" as const,
+                        title: "تطبيق موحد فقط",
+                        desc: "تعمل ضمن تطبيق رَصِين الموحد بهويتها الخاصة",
+                      },
+                      {
+                        value: "standalone" as const,
+                        title: "تطبيق مستقل فقط",
+                        desc: "تعمل عبر رابطها المستقل فقط ولا تظهر للجهات الأخرى",
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = newOrgForm.operationMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setNewOrgForm((p) => ({ ...p, operationMode: opt.value }))}
+                        className={`p-2.5 rounded-xl border text-right cursor-pointer transition-all ${
+                          active
+                            ? "bg-[#0a2540] text-white border-[#0891b2] shadow-xs"
+                            : "bg-white dark:bg-[#081d33] text-slate-700 dark:text-slate-200 border-[#cadce9] dark:border-[#184468] hover:border-[#0891b2]"
+                        }`}
+                      >
+                        <div className="font-black text-[11.5px]">{opt.title}</div>
+                        <div className={`text-[10px] mt-0.5 ${active ? "text-cyan-200" : "text-slate-500 dark:text-slate-400"}`}>
+                          {opt.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="grid grid-cols-3 gap-2">

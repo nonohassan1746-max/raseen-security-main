@@ -34,6 +34,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onBack }) => {
 
   const [violations, setViolations] = useState<any[]>([]);
   const [attendance, setAttendance] = useState<any[]>([]);
+  const [attendancePolicy, setAttendancePolicy] = useState<any>(null);
   const [inspections, setInspections] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -59,6 +60,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onBack }) => {
         ]);
         setViolations(vData.violations || []);
         setAttendance(aData.attendance || []);
+        if (aData.policy) setAttendancePolicy(aData.policy);
         setInspections(iData.inspections || []);
       } catch {
         // silent
@@ -112,10 +114,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onBack }) => {
     }))
     .sort((a, b) => b.count - a.count);
 
-  // Dynamic commitment rate
+  // Dynamic commitment rate with automatic tardiness & absence rules
   const totalAtt = scopedAttendance.length;
-  const onTimeAtt = scopedAttendance.filter((a) => a.status === "present").length;
-  const attendanceCommitment = totalAtt > 0 ? Math.round((onTimeAtt / totalAtt) * 100) : 0;
+  const isLateAtt = (a: any) =>
+    a.status !== "excused" &&
+    a.status !== "absent" &&
+    a.status !== "provisional_absent" &&
+    (a.status === "late" || a.arrivalStatus === "late" || (a.status === "left" && (a.delayMinutes || 0) > 0));
+  const lateAttRecords = scopedAttendance.filter(isLateAtt);
+  const lateAttCount = lateAttRecords.length;
+  const totalDelayMinutes = lateAttRecords.reduce((sum, a) => sum + Math.max(0, Number(a.delayMinutes || 0)), 0);
+  const confirmedAbsCount = scopedAttendance.filter((a) => !a.checkInTime && a.status === "absent").length;
+  const provisionalAbsCount = scopedAttendance.filter((a) => !a.checkInTime && a.status === "provisional_absent").length;
+  const excusedAttCount = scopedAttendance.filter((a) => a.status === "excused").length;
+  const onTimeAtt = scopedAttendance.filter((a) => Boolean(a.checkInTime) && !isLateAtt(a)).length;
+  const evaluatedAttDenom = Math.max(0, totalAtt - excusedAttCount);
+  const attendanceCommitment =
+    evaluatedAttDenom > 0 ? Math.round((onTimeAtt / evaluatedAttDenom) * 100) : totalAtt > 0 ? 100 : 0;
   const commitmentRate =
     totalAtt === 0 && totalViolations === 0
       ? 0
@@ -228,6 +243,39 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onBack }) => {
           <div className="bg-white dark:bg-[#081d33] rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 p-3 text-center shadow-xs">
             <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">جولات الفحص</div>
             <div className="text-xl font-black text-emerald-600 dark:text-emerald-400 font-mono mt-1">{inspections.length}</div>
+          </div>
+        </div>
+
+        {/* Tardiness & Absence Automated Summary Card */}
+        <div className="bg-white dark:bg-[#081d33] rounded-2xl border border-[#cadce9] dark:border-cyan-500/25 p-4 shadow-xs space-y-2.5 print:border-slate-300">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-bold text-slate-800 dark:text-white">
+              تقرير التأخير والغياب التلقائي والاستثناءات
+            </h3>
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-cyan-50 dark:bg-cyan-500/15 text-[#0891b2] dark:text-cyan-300 border border-cyan-200 dark:border-cyan-500/30">
+              مهلة السماح المعتمدة: {attendancePolicy?.gracePeriodMinutes ?? 10} دقائق
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+            <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-700/40">
+              <div className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300">حضور بالموعد</div>
+              <div className="text-lg font-black font-mono text-emerald-700 dark:text-emerald-300">{onTimeAtt}</div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-700/40">
+              <div className="text-[10px] font-bold text-amber-800 dark:text-amber-300">حالات التأخر</div>
+              <div className="text-lg font-black font-mono text-amber-700 dark:text-amber-300">{lateAttCount}</div>
+              <div className="text-[9px] text-amber-700/90 dark:text-amber-300/80">إجمالي {totalDelayMinutes} دقيقة</div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-rose-50/70 dark:bg-rose-950/35 border border-rose-200/80 dark:border-rose-700/40">
+              <div className="text-[10px] font-bold text-rose-800 dark:text-rose-300">الغياب</div>
+              <div className="text-lg font-black font-mono text-rose-700 dark:text-rose-300">{confirmedAbsCount}</div>
+              <div className="text-[9px] text-rose-700/90 dark:text-rose-300/80">مؤكد · {provisionalAbsCount} مبدئي</div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/35 border border-indigo-200/80 dark:border-indigo-700/40">
+              <div className="text-[10px] font-bold text-indigo-800 dark:text-indigo-300">استثناءات معتمدة</div>
+              <div className="text-lg font-black font-mono text-indigo-700 dark:text-indigo-300">{excusedAttCount}</div>
+              <div className="text-[9px] text-indigo-700/90 dark:text-indigo-300/80">إجازة / استئذان / تكليف</div>
+            </div>
           </div>
         </div>
 

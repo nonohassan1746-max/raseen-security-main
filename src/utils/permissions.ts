@@ -207,6 +207,7 @@ export const TAB_REQUIRED_PERMISSION: Partial<Record<ExecutiveTab, ManagerPermis
   fire_extinguishers: "equipment",
   equipment: "equipment",
   fire_training: "training_first_aid",
+  drills_center: "training_first_aid",
   first_aid_center: "training_first_aid",
   ai_intelligence_center: "ai_center",
   ai_assistant: "ai_center",
@@ -266,11 +267,11 @@ export function canAccessTab(
   if (tab === "maintenance") {
     return true;
   }
-  if (typeof tab === "string" && tab.startsWith("dynamic:")) {
+  if (typeof tab === "string" && (tab.startsWith("dynamic:") || tab.startsWith("addon:") || tab.startsWith("dev:"))) {
     return true;
   }
   if (user.role === "owner") {
-    return tab === "support";
+    return tab === "support" || tab === "drills_center";
   }
   if (tab === "managers_permissions" || tab === "manager_review") {
     return isPrimaryManagerUser(user);
@@ -335,6 +336,7 @@ export function getDefaultLandingTabForUser(
     "reports",
     "ai_intelligence_center",
     "fire_training",
+    "drills_center",
     "first_aid_center",
     "settings",
     "support",
